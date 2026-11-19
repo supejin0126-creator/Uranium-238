@@ -304,6 +304,11 @@ pub fn parse_length(val: &str) -> Option<Length> {
     if t == "0" {
         return Some(Length::Px(0.0));
     }
+    if starts_with_ci(t, "calc(") {
+        if let Some(c) = super::calc::parse_calc(t) {
+            return Some(Length::Calc(c));
+        }
+    }
     if let Some(num) = strip_suffix_ci(t, "px") {
         return num.trim().parse::<f32>().ok().map(Length::Px);
     }
@@ -334,13 +339,16 @@ pub fn parse_length(val: &str) -> Option<Length> {
 }
 
 pub(super) fn parse_four_lengths(val: &str) -> Option<[Length; 4]> {
-    let parts: Vec<Length> = val.split_whitespace().filter_map(parse_length).collect();
+    let parts: Vec<Length> = split_ws_respecting_parens(val)
+        .into_iter()
+        .filter_map(parse_length)
+        .collect();
     expand_four(&parts)
 }
 
 pub(super) fn parse_four_lengths_or_auto(val: &str) -> Option<[LengthOrAuto; 4]> {
-    let parts: Vec<LengthOrAuto> = val
-        .split_whitespace()
+    let parts: Vec<LengthOrAuto> = split_ws_respecting_parens(val)
+        .into_iter()
         .filter_map(parse_length_or_auto)
         .collect();
     expand_four(&parts)
@@ -399,7 +407,7 @@ pub(super) fn split_top_level(input: &str, delim: char) -> Vec<&str> {
     parts
 }
 
-fn split_ws_respecting_parens(input: &str) -> Vec<&str> {
+pub(super) fn split_ws_respecting_parens(input: &str) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut start: Option<usize> = None;
     let mut paren = 0usize;

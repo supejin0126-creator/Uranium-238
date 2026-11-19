@@ -1,5 +1,6 @@
 mod builtin;
 mod fetch;
+mod lab;
 #[cfg(test)]
 mod tests;
 mod url;

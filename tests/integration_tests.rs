@@ -406,3 +406,242 @@ fn phase2_image_aspect_ratio_relayout_and_colspan_table() {
     shell.navigate("twfwb://history");
     assert!(shell.active().title.contains("History"));
 }
+
+#[test]
+fn twfwb_lab_renders_grid_calc_shaders_svg_and_batches_on_gpu() {
+    let shell = BrowserShell::new("twfwb://lab", 1280.0, 800.0);
+    assert!(shell.active().title.contains("Lab"));
+
+    let dl = shell.active().doc.display_list();
+    assert!(
+        dl.iter()
+            .any(|c| matches!(c, DisplayCommand::LinearGradient { .. })),
+        "twfwb://lab must emit LinearGradient commands"
+    );
+    assert!(
+        dl.iter()
+            .any(|c| matches!(c, DisplayCommand::BoxShadow { .. })),
+        "twfwb://lab must emit BoxShadow commands"
+    );
+    assert!(
+        dl.iter().any(|c| matches!(c, DisplayCommand::Circle { .. })),
+        "twfwb://lab inline SVG must emit Circle commands"
+    );
+    assert!(
+        dl.iter().any(|c| matches!(c, DisplayCommand::Line { .. })),
+        "twfwb://lab inline SVG must emit Line commands"
+    );
+
+    // Verify 3-column CSS Grid cards align horizontally on row 1
+    let find_text_rect = |needle: &str| {
+        dl.iter()
+            .find_map(|c| match c {
+                DisplayCommand::Text { rect, text, .. } if text.contains(needle) => Some(*rect),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expected text containing '{needle}' on twfwb://lab"))
+    };
+    let card1 = find_text_rect("1. CSS Grid");
+    let card2 = find_text_rect("2. Inline Vector");
+    let card3 = find_text_rect("3. Inner Scroll");
+    assert!(
+        card2.x > card1.x + 100.0 && card3.x > card2.x + 100.0,
+        "repeat(3, 1fr) cards should lay out into 3 columns: x1={} x2={} x3={}",
+        card1.x,
+        card2.x,
+        card3.x
+    );
+    assert!(
+        (card1.y - card2.y).abs() < 12.0 && (card2.y - card3.y).abs() < 12.0,
+        "grid row 1 cards should share baseline"
+    );
+
+    // Flatten full frame into GPU instances and verify shader modes 4, 5, 6, 7 are emitted
+    let frame_cmds = shell.build_frame_commands();
+    let pushes = frame_cmds
+        .iter()
+        .filter(|c| matches!(c, DisplayCommand::PushClip { .. }))
+        .count();
+    let pops = frame_cmds
+        .iter()
+        .filter(|c| matches!(c, DisplayCommand::PopClip))
+        .count();
+    assert_eq!(pushes, pops, "clip stack must stay balanced on twfwb://lab");
+
+    let mut atlas = FontAtlas::new();
+    let mut batcher = BatchBuffer::new();
+    batcher.build(
+        &frame_cmds,
+        &mut atlas,
+        ViewportMetrics {
+            logical_w: 1280.0,
+            logical_h: 800.0,
+            phys_w: 1280,
+            phys_h: 800,
+            scale_factor: 1.0,
+        },
+    );
+    assert!(batcher.instances.iter().any(|i| i.params[0] == 4.0));
+    assert!(batcher.instances.iter().any(|i| i.params[0] == 5.0));
+    assert!(batcher.instances.iter().any(|i| i.params[0] == 6.0));
+    assert!(batcher.instances.iter().any(|i| i.params[0] == 7.0));
+
+    // Welcome page links directly to twfwb://lab
+    let welcome = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    let has_lab_link = welcome
+        .active()
+        .doc
+        .display_list()
+        .iter()
+        .any(|c| matches!(c, DisplayCommand::Text { text, .. } if text.contains("Modern CSS")));
+    assert!(has_lab_link, "twfwb://welcome must link to twfwb://lab");
+}
+
+#[test]
+fn inner_overflow_scroll_and_fallback_to_outer_page() {
+    let html = r#"<!DOCTYPE html>
+<html><body style="margin: 0; padding: 16px;">
+  <div style="width: 320px; height: 90px; overflow: auto; border: 1px solid #334155;">
+    <p>Row Alpha 01</p><p>Row Beta 02</p><p>Row Gamma 03</p>
+    <p>Row Delta 04</p><p>Row Epsilon 05</p><p>Row Zeta 06</p>
+    <p>Row Eta 07</p><p>Row Theta 08</p><p>Row Iota 09</p>
+  </div>
+  <div style="height: 1400px; background-color: #1e293b;">Tall Outer Spacer</div>
+</body></html>"#;
+
+    let mut shell = BrowserShell::new("twfwb://welcome", 1024.0, 768.0);
+    shell.active_mut().doc = PageDocument::render_page(html, "", 1024.0, 666.0);
+
+    let y_before = shell
+        .active()
+        .doc
+        .display_list()
+        .iter()
+        .find_map(|c| match c {
+            DisplayCommand::Text { rect, text, .. } if text.contains("Row Alpha 01") => Some(rect.y),
+            _ => None,
+        })
+        .expect("Row Alpha 01 must render");
+
+    shell.handle_mouse_move(60.0, CHROME_TOP_HEIGHT + 45.0);
+    assert_eq!(shell.handle_scroll(-60.0), ShellAction::Redraw);
+    assert_eq!(shell.active().scroll_y, 0.0);
+
+    let y_after = shell
+        .active()
+        .doc
+        .display_list()
+        .iter()
+        .find_map(|c| match c {
+            DisplayCommand::Text { rect, text, .. } if text.contains("Row Alpha 01") => Some(rect.y),
+            _ => None,
+        })
+        .expect("Row Alpha 01 must remain in display list");
+    assert!(y_after < y_before - 10.0);
+
+    for _ in 0..20 {
+        shell.handle_scroll(-120.0);
+    }
+    assert!(shell.active().scroll_y > 0.0);
+}
+
+#[test]
+fn checkbox_radio_select_interactive_controls_and_submit() {
+    let html = r#"<!DOCTYPE html>
+<html><body style="margin: 0; padding: 20px;">
+  <form action="twfwb://search" method="GET">
+    <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
+      <span>CHK_ROW</span><input type="checkbox" name="opt" value="yes" />
+    </div>
+    <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
+      <span>RADA_ROW</span><input type="radio" name="mode" value="a" checked />
+    </div>
+    <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
+      <span>RADB_ROW</span><input type="radio" name="mode" value="b" />
+    </div>
+    <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
+      <span>SEL_ROW</span>
+      <select name="tier">
+        <option value="fast">Fast</option>
+        <option value="ultra">Ultra</option>
+      </select>
+    </div>
+    <button type="submit">SendForm</button>
+  </form>
+</body></html>"#;
+
+    let mut shell = BrowserShell::new("twfwb://welcome", 1024.0, 768.0);
+    shell.active_mut().doc = PageDocument::render_page(html, "", 1024.0, 666.0);
+
+    // Find control center on the same flex row immediately to the right of its label text
+    let find_control_center = |sh: &BrowserShell, label: &str| {
+        let dl = sh.active().doc.display_list();
+        let lbl = dl
+            .iter()
+            .find_map(|c| match c {
+                DisplayCommand::Text { rect, text, .. } if text == label => Some(*rect),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("label '{label}' must render"));
+        let min_x = lbl.x + lbl.width + 2.0;
+        let row_cy = lbl.y + lbl.height * 0.5;
+        dl.iter()
+            .find_map(|c| match c {
+                DisplayCommand::SolidRect { rect, .. } | DisplayCommand::Border { rect, .. }
+                    if rect.x >= min_x && (rect.y + rect.height * 0.5 - row_cy).abs() <= 14.0 =>
+                {
+                    Some((rect.x + rect.width * 0.5, CHROME_TOP_HEIGHT + rect.y + rect.height * 0.5))
+                }
+                DisplayCommand::Circle { cx, cy, .. }
+                    if *cx >= min_x && (*cy - row_cy).abs() <= 14.0 =>
+                {
+                    Some((*cx, CHROME_TOP_HEIGHT + *cy))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("control box to right of '{label}' must render"))
+    };
+
+    let (chk_x, chk_y) = find_control_center(&shell, "CHK_ROW");
+    let (rad_x, rad_y) = find_control_center(&shell, "RADB_ROW");
+    let (sel_x, sel_y) = find_control_center(&shell, "SEL_ROW");
+
+    shell.handle_click(chk_x, chk_y);
+    shell.handle_click(rad_x, rad_y);
+    shell.handle_click(sel_x, sel_y);
+
+    // Verify <select> now displays "Ultra" in the updated display list
+    let select_cycled = shell
+        .active()
+        .doc
+        .display_list()
+        .iter()
+        .any(|c| matches!(c, DisplayCommand::Text { text, .. } if text.contains("Ultra")));
+    assert!(select_cycled, "clicking <select> should cycle visible option to Ultra");
+
+    let btn_rect = shell
+        .active()
+        .doc
+        .display_list()
+        .iter()
+        .find_map(|c| match c {
+            DisplayCommand::Text { rect, text, .. } if text == "SendForm" => Some(*rect),
+            _ => None,
+        })
+        .expect("submit button must render");
+    shell.handle_click(btn_rect.x + 8.0, CHROME_TOP_HEIGHT + btn_rect.y + 6.0);
+
+    let submitted = &shell.active().url;
+    assert!(submitted.contains("opt=yes"), "checked checkbox missing: {submitted}");
+    assert!(
+        submitted.contains("mode=b") && !submitted.contains("mode=a"),
+        "radio group exclusivity failed: {submitted}"
+    );
+    assert!(submitted.contains("tier=ultra"), "cycled <select> missing: {submitted}");
+
+    // Verify twfwb://search echoes submitted parameters in HTML
+    let echoed = shell.active().doc.display_list().iter().any(|c| {
+        matches!(c, DisplayCommand::Text { text, .. } if text.contains("tier=ultra"))
+    });
+    assert!(echoed, "twfwb://search must echo submitted form parameters");
+}

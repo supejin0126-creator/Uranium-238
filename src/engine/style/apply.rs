@@ -4,8 +4,8 @@ use std::rc::Rc;
 use super::{ComputedStyle, StyleContext};
 use crate::engine::css::{
     expand_property_resolved, resolve_css_vars_fast, AlignItems, AlignSelf, BoxSizing, Declaration,
-    Display, FlexDirection, FlexWrap, JustifyContent, Length, LengthOrAuto, Overflow, Position,
-    Property, ZIndex,
+    Display, FlexDirection, FlexWrap, GridAutoRepeat, GridTemplate, GridTrack, GridTrackBound,
+    JustifyContent, Length, LengthOrAuto, Overflow, Position, Property, ZIndex,
 };
 use crate::engine::dom::DomTree;
 use crate::engine::Color;
@@ -13,6 +13,7 @@ use crate::engine::Color;
 impl ComputedStyle {
     /// Creates a child style inheriting inheritable CSS properties from `parent`
     /// without allocating an intermediate `HashMap` for `custom_vars`.
+    #[inline]
     pub(super) fn inherit_from(parent: &ComputedStyle) -> Self {
         Self {
             display: Display::Inline,
@@ -45,6 +46,8 @@ impl ComputedStyle {
             border_color: Color::rgba(0, 0, 0, 255),
             border_radius: Length::zero(),
             background_color: Color::rgba(0, 0, 0, 0),
+            background_image: None,
+            box_shadow: None,
             color: parent.color,
             effective_opacity: parent.effective_opacity,
             font_size: parent.font_size,
@@ -67,6 +70,10 @@ impl ComputedStyle {
             flex_basis: LengthOrAuto::Auto,
             row_gap: Length::zero(),
             column_gap: Length::zero(),
+            grid_template_columns: None,
+            grid_template_rows: None,
+            grid_column: Default::default(),
+            grid_row: Default::default(),
             custom_vars: Rc::clone(&parent.custom_vars),
         }
     }
@@ -76,17 +83,28 @@ impl ComputedStyle {
 /// background, clearing body's background so semi-transparent colors do not double-blend.
 pub(super) fn propagate_body_background(dom: &DomTree, styles: &mut [ComputedStyle]) {
     if let Some(html_id) = dom.find_first_tag(dom.root, "html") {
-        if styles[html_id.0].background_color.a == 0 {
-            let body_bg = dom.find_first_tag(html_id, "body").and_then(|bid| {
+        if styles[html_id.0].background_color.a == 0 && styles[html_id.0].background_image.is_none()
+        {
+            let mut body_bg = None;
+            let mut body_img = None;
+            if let Some(bid) = dom.find_first_tag(html_id, "body") {
                 let c = styles[bid.0].background_color;
                 if c.a > 0 {
                     styles[bid.0].background_color = Color::rgba(0, 0, 0, 0);
-                    Some(c)
-                } else {
-                    None
+                    body_bg = Some(c);
                 }
-            });
-            styles[html_id.0].background_color = body_bg.unwrap_or(Color::rgb(255, 255, 255));
+                if let Some(img) = styles[bid.0].background_image.take() {
+                    body_img = Some(img);
+                }
+            }
+            if body_img.is_some() {
+                styles[html_id.0].background_image = body_img;
+                if let Some(c) = body_bg {
+                    styles[html_id.0].background_color = c;
+                }
+            } else {
+                styles[html_id.0].background_color = body_bg.unwrap_or(Color::rgb(255, 255, 255));
+            }
         }
     }
 }
@@ -151,6 +169,7 @@ pub(super) fn apply_font_size_from_decls(
 #[inline]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_decls_pass(
+    ctx: &StyleContext<'_>,
     decls: &[Declaration],
     important: bool,
     style: &mut ComputedStyle,
@@ -183,12 +202,22 @@ pub(super) fn apply_decls_pass(
                                 own_opacity,
                                 own_fs,
                                 root_fs,
+                                ctx.vw,
+                                ctx.vh,
                             );
                         }
                     }
                 }
             }
-            _ => apply_declaration(&d.property, style, own_opacity, own_fs, root_fs),
+            _ => apply_declaration(
+                &d.property,
+                style,
+                own_opacity,
+                own_fs,
+                root_fs,
+                ctx.vw,
+                ctx.vh,
+            ),
         }
     }
 }
@@ -206,6 +235,7 @@ impl LengthExt for Length {
     }
 }
 
+#[inline]
 fn resolve_font_size(len: Length, parent_fs: f32, root_fs: f32, vw: f32, vh: f32) -> f32 {
     match len {
         Length::Px(px) => px,
@@ -214,30 +244,113 @@ fn resolve_font_size(len: Length, parent_fs: f32, root_fs: f32, vw: f32, vh: f32
         Length::Rem(r) => root_fs * r,
         Length::Vw(v) => vw * (v / 100.0),
         Length::Vh(v) => vh * (v / 100.0),
+        Length::Calc(c) => {
+            let r = c.resolve_units(parent_fs, root_fs, vw, vh);
+            r.px + parent_fs * (r.percent / 100.0)
+        }
     }
 }
 
-pub(super) fn resolve_em_rem(len: Length, own_fs: f32, root_fs: f32) -> Length {
+#[inline]
+pub(super) fn resolve_em_rem(
+    len: Length,
+    own_fs: f32,
+    root_fs: f32,
+    vw: f32,
+    vh: f32,
+) -> Length {
     match len {
         Length::Em(e) => Length::Px(own_fs * e),
         Length::Rem(r) => Length::Px(root_fs * r),
+        Length::Calc(c) => Length::Calc(c.resolve_units(own_fs, root_fs, vw, vh)),
         other => other,
     }
 }
 
-fn resolve_em_rem_auto(len: LengthOrAuto, own_fs: f32, root_fs: f32) -> LengthOrAuto {
+#[inline]
+fn resolve_em_rem_auto(
+    len: LengthOrAuto,
+    own_fs: f32,
+    root_fs: f32,
+    vw: f32,
+    vh: f32,
+) -> LengthOrAuto {
     match len {
         LengthOrAuto::Auto => LengthOrAuto::Auto,
-        LengthOrAuto::Length(l) => LengthOrAuto::Length(resolve_em_rem(l, own_fs, root_fs)),
+        LengthOrAuto::Length(l) => LengthOrAuto::Length(resolve_em_rem(l, own_fs, root_fs, vw, vh)),
     }
 }
 
+fn resolve_grid_track(
+    t: GridTrack,
+    own_fs: f32,
+    root_fs: f32,
+    vw: f32,
+    vh: f32,
+) -> GridTrack {
+    match t {
+        GridTrack::Length(l) => GridTrack::Length(resolve_em_rem(l, own_fs, root_fs, vw, vh)),
+        GridTrack::MinMax(a, b) => GridTrack::MinMax(
+            resolve_grid_bound(a, own_fs, root_fs, vw, vh),
+            resolve_grid_bound(b, own_fs, root_fs, vw, vh),
+        ),
+        other => other,
+    }
+}
+
+fn resolve_grid_bound(
+    b: GridTrackBound,
+    own_fs: f32,
+    root_fs: f32,
+    vw: f32,
+    vh: f32,
+) -> GridTrackBound {
+    match b {
+        GridTrackBound::Length(l) => {
+            GridTrackBound::Length(resolve_em_rem(l, own_fs, root_fs, vw, vh))
+        }
+        other => other,
+    }
+}
+
+fn resolve_grid_template(
+    gt: &GridTemplate,
+    own_fs: f32,
+    root_fs: f32,
+    vw: f32,
+    vh: f32,
+) -> GridTemplate {
+    GridTemplate {
+        tracks: gt
+            .tracks
+            .iter()
+            .map(|&t| resolve_grid_track(t, own_fs, root_fs, vw, vh))
+            .collect(),
+        auto_repeat: gt.auto_repeat.as_ref().map(|ar| match ar {
+            GridAutoRepeat::None => GridAutoRepeat::None,
+            GridAutoRepeat::AutoFill(v) => GridAutoRepeat::AutoFill(
+                v.iter()
+                    .map(|&t| resolve_grid_track(t, own_fs, root_fs, vw, vh))
+                    .collect(),
+            ),
+            GridAutoRepeat::AutoFit(v) => GridAutoRepeat::AutoFit(
+                v.iter()
+                    .map(|&t| resolve_grid_track(t, own_fs, root_fs, vw, vh))
+                    .collect(),
+            ),
+        }),
+    }
+}
+
+#[inline]
 fn apply_declaration(
     prop: &Property,
     style: &mut ComputedStyle,
     own_opacity: &mut f32,
     own_fs: f32,
     root_fs: f32,
+    vw: f32,
+    vh: f32,
 ) {
     match *prop {
         Property::CustomVar { .. } | Property::DeferredVar { .. } => {}
@@ -246,37 +359,57 @@ fn apply_declaration(
         Property::Position(p) => style.position = p,
         Property::ZIndex(z) => style.z_index = z,
         Property::Cursor(c) => style.cursor = c,
-        Property::Top(v) => style.top = resolve_em_rem_auto(v, own_fs, root_fs),
-        Property::Right(v) => style.right = resolve_em_rem_auto(v, own_fs, root_fs),
-        Property::Bottom(v) => style.bottom = resolve_em_rem_auto(v, own_fs, root_fs),
-        Property::Left(v) => style.left = resolve_em_rem_auto(v, own_fs, root_fs),
-        Property::Width(v) => style.width = resolve_em_rem_auto(v, own_fs, root_fs),
-        Property::Height(v) => style.height = resolve_em_rem_auto(v, own_fs, root_fs),
-        Property::MinWidth(v) => style.min_width = resolve_em_rem(v, own_fs, root_fs),
-        Property::MaxWidth(v) => style.max_width = v.map(|l| resolve_em_rem(l, own_fs, root_fs)),
-        Property::MinHeight(v) => style.min_height = resolve_em_rem(v, own_fs, root_fs),
-        Property::MaxHeight(v) => style.max_height = v.map(|l| resolve_em_rem(l, own_fs, root_fs)),
-        Property::MarginTop(v) => style.margin_top = resolve_em_rem_auto(v, own_fs, root_fs),
-        Property::MarginRight(v) => style.margin_right = resolve_em_rem_auto(v, own_fs, root_fs),
-        Property::MarginBottom(v) => style.margin_bottom = resolve_em_rem_auto(v, own_fs, root_fs),
-        Property::MarginLeft(v) => style.margin_left = resolve_em_rem_auto(v, own_fs, root_fs),
-        Property::PaddingTop(v) => style.padding_top = resolve_em_rem(v, own_fs, root_fs),
-        Property::PaddingRight(v) => style.padding_right = resolve_em_rem(v, own_fs, root_fs),
-        Property::PaddingBottom(v) => style.padding_bottom = resolve_em_rem(v, own_fs, root_fs),
-        Property::PaddingLeft(v) => style.padding_left = resolve_em_rem(v, own_fs, root_fs),
-        Property::BorderTopWidth(v) => style.border_top_width = resolve_em_rem(v, own_fs, root_fs),
+        Property::Top(v) => style.top = resolve_em_rem_auto(v, own_fs, root_fs, vw, vh),
+        Property::Right(v) => style.right = resolve_em_rem_auto(v, own_fs, root_fs, vw, vh),
+        Property::Bottom(v) => style.bottom = resolve_em_rem_auto(v, own_fs, root_fs, vw, vh),
+        Property::Left(v) => style.left = resolve_em_rem_auto(v, own_fs, root_fs, vw, vh),
+        Property::Width(v) => style.width = resolve_em_rem_auto(v, own_fs, root_fs, vw, vh),
+        Property::Height(v) => style.height = resolve_em_rem_auto(v, own_fs, root_fs, vw, vh),
+        Property::MinWidth(v) => style.min_width = resolve_em_rem(v, own_fs, root_fs, vw, vh),
+        Property::MaxWidth(v) => {
+            style.max_width = v.map(|l| resolve_em_rem(l, own_fs, root_fs, vw, vh))
+        }
+        Property::MinHeight(v) => style.min_height = resolve_em_rem(v, own_fs, root_fs, vw, vh),
+        Property::MaxHeight(v) => {
+            style.max_height = v.map(|l| resolve_em_rem(l, own_fs, root_fs, vw, vh))
+        }
+        Property::MarginTop(v) => {
+            style.margin_top = resolve_em_rem_auto(v, own_fs, root_fs, vw, vh)
+        }
+        Property::MarginRight(v) => {
+            style.margin_right = resolve_em_rem_auto(v, own_fs, root_fs, vw, vh)
+        }
+        Property::MarginBottom(v) => {
+            style.margin_bottom = resolve_em_rem_auto(v, own_fs, root_fs, vw, vh)
+        }
+        Property::MarginLeft(v) => {
+            style.margin_left = resolve_em_rem_auto(v, own_fs, root_fs, vw, vh)
+        }
+        Property::PaddingTop(v) => style.padding_top = resolve_em_rem(v, own_fs, root_fs, vw, vh),
+        Property::PaddingRight(v) => {
+            style.padding_right = resolve_em_rem(v, own_fs, root_fs, vw, vh)
+        }
+        Property::PaddingBottom(v) => {
+            style.padding_bottom = resolve_em_rem(v, own_fs, root_fs, vw, vh)
+        }
+        Property::PaddingLeft(v) => style.padding_left = resolve_em_rem(v, own_fs, root_fs, vw, vh),
+        Property::BorderTopWidth(v) => {
+            style.border_top_width = resolve_em_rem(v, own_fs, root_fs, vw, vh)
+        }
         Property::BorderRightWidth(v) => {
-            style.border_right_width = resolve_em_rem(v, own_fs, root_fs)
+            style.border_right_width = resolve_em_rem(v, own_fs, root_fs, vw, vh)
         }
         Property::BorderBottomWidth(v) => {
-            style.border_bottom_width = resolve_em_rem(v, own_fs, root_fs)
+            style.border_bottom_width = resolve_em_rem(v, own_fs, root_fs, vw, vh)
         }
         Property::BorderLeftWidth(v) => {
-            style.border_left_width = resolve_em_rem(v, own_fs, root_fs)
+            style.border_left_width = resolve_em_rem(v, own_fs, root_fs, vw, vh)
         }
         Property::BorderColor(c) => style.border_color = c,
-        Property::BorderRadius(v) => style.border_radius = resolve_em_rem(v, own_fs, root_fs),
+        Property::BorderRadius(v) => style.border_radius = resolve_em_rem(v, own_fs, root_fs, vw, vh),
         Property::BackgroundColor(c) => style.background_color = c,
+        Property::BackgroundImage(lg) => style.background_image = lg.map(Box::new),
+        Property::BoxShadow(sh) => style.box_shadow = sh.map(Box::new),
         Property::Color(c) => style.color = c,
         Property::Opacity(op) => *own_opacity = op,
         Property::FontSize(_) => {}
@@ -295,8 +428,18 @@ fn apply_declaration(
         Property::AlignSelf(aself) => style.align_self = aself,
         Property::FlexGrow(g) => style.flex_grow = g,
         Property::FlexShrink(s) => style.flex_shrink = s,
-        Property::FlexBasis(b) => style.flex_basis = resolve_em_rem_auto(b, own_fs, root_fs),
-        Property::RowGap(g) => style.row_gap = resolve_em_rem(g, own_fs, root_fs),
-        Property::ColumnGap(g) => style.column_gap = resolve_em_rem(g, own_fs, root_fs),
+        Property::FlexBasis(b) => style.flex_basis = resolve_em_rem_auto(b, own_fs, root_fs, vw, vh),
+        Property::RowGap(g) => style.row_gap = resolve_em_rem(g, own_fs, root_fs, vw, vh),
+        Property::ColumnGap(g) => style.column_gap = resolve_em_rem(g, own_fs, root_fs, vw, vh),
+        Property::GridTemplateColumns(ref gt) => {
+            style.grid_template_columns =
+                Some(Box::new(resolve_grid_template(gt, own_fs, root_fs, vw, vh)));
+        }
+        Property::GridTemplateRows(ref gt) => {
+            style.grid_template_rows =
+                Some(Box::new(resolve_grid_template(gt, own_fs, root_fs, vw, vh)));
+        }
+        Property::GridColumn(gp) => style.grid_column = gp,
+        Property::GridRow(gp) => style.grid_row = gp,
     }
 }

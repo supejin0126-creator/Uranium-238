@@ -1,7 +1,8 @@
 use super::block::layout_out_of_flow_node;
 use super::geometry::{
-    clamp_border_width, compute_box_geometry, compute_relative_offset, is_out_of_flow,
-    resolve_definite_content_height, resolve_edges, resolve_explicit_height, resolve_len, z_info,
+    clamp_border_width, compute_box_geometry, compute_relative_offset, finalize_scroll_extent,
+    is_out_of_flow, resolve_definite_content_height, resolve_edges, resolve_explicit_height,
+    resolve_len, z_info,
 };
 use super::text::measure_text;
 use super::{layout_node, BoxType, EdgeOffsets, InlineFragment, LayoutBox, LayoutContext};
@@ -17,6 +18,13 @@ use crate::engine::Rect;
 fn resolve_flex_len(len: Length, main_pct_base: Option<f32>, ctx: &LayoutContext) -> Option<f32> {
     match len {
         Length::Percent(p) => main_pct_base.map(|b| b * (p / 100.0)),
+        Length::Calc(c) => {
+            if c.percent != 0.0 {
+                main_pct_base.map(|b| c.eval(b, ctx.viewport_width, ctx.viewport_height))
+            } else {
+                Some(c.eval(0.0, ctx.viewport_width, ctx.viewport_height))
+            }
+        }
         _ => Some(resolve_len(len, 0.0, ctx)),
     }
 }
@@ -159,6 +167,7 @@ pub(super) fn layout_flex_node(
                     is_fixed: false,
                     z_index: 0,
                     has_z_index: false,
+                    max_scroll_y: 0.0,
                     image_src: None,
                     children: Vec::new(),
                     inline_items: vec![InlineFragment::Text {
@@ -585,11 +594,13 @@ pub(super) fn layout_flex_node(
         is_fixed: style.position == Position::Fixed,
         z_index,
         has_z_index,
+        max_scroll_y: 0.0,
         image_src: None,
         children: children_boxes,
         inline_items: Vec::new(),
     };
 
+    finalize_scroll_extent(&mut lb, style);
     let (dx, dy) = compute_relative_offset(style, containing_width, border_h, ctx);
     lb.translate(dx, dy);
     lb

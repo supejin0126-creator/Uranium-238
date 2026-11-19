@@ -458,6 +458,7 @@ fn parse_compound_selector(input: &str, mut pos: usize) -> Option<(CompoundSelec
                         "link" => PseudoClass::Link,
                         "hover" => PseudoClass::Hover,
                         "focus" => PseudoClass::Focus,
+                        "checked" => PseudoClass::Checked,
                         "nth-child" => parse_nth_child(arg.unwrap_or("")),
                         _ => PseudoClass::NeverMatch,
                     }

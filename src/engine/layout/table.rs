@@ -282,6 +282,7 @@ pub(super) fn layout_table_node(
             is_fixed: false,
             z_index: rz,
             has_z_index: rhas_z,
+            max_scroll_y: 0.0,
             image_src: None,
             children: cell_boxes,
             inline_items: Vec::new(),
@@ -320,10 +321,12 @@ pub(super) fn layout_table_node(
         is_fixed: style.position == Position::Fixed,
         z_index,
         has_z_index,
+        max_scroll_y: 0.0,
         image_src: None,
         children: row_boxes,
         inline_items: Vec::new(),
     };
+    super::geometry::finalize_scroll_extent(&mut lb, style);
     let (dx, dy) = compute_relative_offset(style, containing_width, border_h, ctx);
     lb.translate(dx, dy);
     lb

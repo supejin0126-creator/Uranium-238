@@ -6,7 +6,19 @@ use super::{
 };
 
 impl BrowserShell {
+    /// Scroll at `last_mouse_pos` (inner scrollable container first, else outer document scroll).
     pub fn handle_scroll(&mut self, delta_y_px: f32) -> ShellAction {
+        let (mx, my) = self.last_mouse_pos;
+        let content_bottom = self.viewport_h - STATUS_BAR_HEIGHT;
+        if my >= CHROME_TOP_HEIGHT && my < content_bottom && mx >= 0.0 && mx <= self.viewport_w {
+            let vp_y = my - CHROME_TOP_HEIGHT;
+            let tab = &mut self.tabs[self.active_tab];
+            // PageDocument::scroll_element_at uses positive delta_y = scroll down.
+            if tab.doc.scroll_element_at(mx, vp_y, tab.scroll_y, -delta_y_px) {
+                return ShellAction::Redraw;
+            }
+        }
+
         let (_, ch) = Self::content_dimensions(self.viewport_w, self.viewport_h);
         let tab = &mut self.tabs[self.active_tab];
         let max_scroll = (tab.doc.content_height() - ch).max(0.0);
@@ -17,6 +29,12 @@ impl BrowserShell {
         } else {
             ShellAction::None
         }
+    }
+
+    /// Update pointer coordinates and scroll at `(x, y)` (inner scrollable container first).
+    pub fn handle_scroll_at(&mut self, x: f32, y: f32, delta_y_px: f32) -> ShellAction {
+        self.last_mouse_pos = (x, y);
+        self.handle_scroll(delta_y_px)
     }
 
     /// Hit-test document/fixed coordinates under screen `(x, y)` if inside the page viewport.
@@ -31,6 +49,7 @@ impl BrowserShell {
     }
 
     pub fn handle_mouse_move(&mut self, x: f32, y: f32) -> ShellAction {
+        self.last_mouse_pos = (x, y);
         if self.dragging_selection {
             let dx = x - self.drag_start_screen.0;
             let dy = y - self.drag_start_screen.1;
@@ -86,6 +105,7 @@ impl BrowserShell {
     }
 
     pub fn handle_mouse_down(&mut self, x: f32, y: f32) -> ShellAction {
+        self.last_mouse_pos = (x, y);
         let content_bottom = self.viewport_h - STATUS_BAR_HEIGHT;
         let in_viewport =
             y >= CHROME_TOP_HEIGHT && y < content_bottom && x >= 0.0 && x <= self.viewport_w;
@@ -100,6 +120,7 @@ impl BrowserShell {
     }
 
     pub fn handle_mouse_up(&mut self, x: f32, y: f32) -> ShellAction {
+        self.last_mouse_pos = (x, y);
         if !self.dragging_selection {
             return ShellAction::None;
         }
@@ -134,6 +155,7 @@ impl BrowserShell {
     }
 
     pub fn handle_click(&mut self, x: f32, y: f32) -> ShellAction {
+        self.last_mouse_pos = (x, y);
         // 1. Tab bar clicks
         if (0.0..TAB_BAR_HEIGHT).contains(&y) {
             self.address_focused = false;
@@ -236,6 +258,7 @@ impl BrowserShell {
             let submission = {
                 let tab = &mut self.tabs[self.active_tab];
                 tab.doc.focus_node(Some(node_id));
+                let _ = tab.doc.activate_control(node_id);
                 tab.doc.submit_form_for_node(node_id)
             };
             if let Some(sub) = submission {

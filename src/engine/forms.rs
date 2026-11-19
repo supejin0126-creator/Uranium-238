@@ -1,10 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::{FormSubmission, InputKey, PageDocument};
 use crate::engine::arena::NodeId;
 use crate::engine::dom::DomTree;
 use crate::engine::layout::{
-    is_button_input_type, is_check_input_type, is_non_text_input_type, FormFieldState,
+    collect_select_options, is_button_input_type, is_check_input_type, is_non_text_input_type,
+    FormFieldState,
 };
 
 impl PageDocument {
@@ -133,6 +134,79 @@ impl PageDocument {
         None
     }
 
+    /// Toggle checkbox, select radio (exclusive within form+name), or cycle `<select>` option.
+    pub fn activate_control(&mut self, node_id: usize) -> bool {
+        let nid = NodeId(node_id);
+        let Some((tag, ty, name, disabled)) = self
+            .dom
+            .get(nid)
+            .and_then(|n| n.as_element())
+            .filter(|el| el.attr("disabled").is_none())
+            .map(|el| {
+                (
+                    el.tag.clone(),
+                    el.attr("type").unwrap_or("text").to_owned(),
+                    el.attr("name").map(str::to_owned),
+                    el.attr("disabled").is_some(),
+                )
+            })
+        else {
+            return false;
+        };
+        if disabled {
+            return false;
+        }
+        if tag == "input" && ty.eq_ignore_ascii_case("checkbox") {
+            if !self.checked_nodes.remove(&nid) {
+                self.checked_nodes.insert(nid);
+            }
+            self.focused_node = Some(nid);
+            self.recompute_styles_and_layout();
+            return true;
+        }
+        if tag == "input" && ty.eq_ignore_ascii_case("radio") {
+            let group_form = enclosing_form(&self.dom, nid);
+            if let Some(ref gname) = name.filter(|n| !n.is_empty()) {
+                let mut to_remove = Vec::new();
+                for &existing in &self.checked_nodes {
+                    if existing != nid {
+                        if let Some(eel) = self.dom.node(existing).as_element() {
+                            if eel.tag == "input"
+                                && eel
+                                    .attr("type")
+                                    .is_some_and(|t| t.eq_ignore_ascii_case("radio"))
+                                && eel.attr("name") == Some(gname.as_str())
+                                && enclosing_form(&self.dom, existing) == group_form
+                            {
+                                to_remove.push(existing);
+                            }
+                        }
+                    }
+                }
+                for r in to_remove {
+                    self.checked_nodes.remove(&r);
+                }
+            }
+            self.checked_nodes.insert(nid);
+            self.focused_node = Some(nid);
+            self.recompute_styles_and_layout();
+            return true;
+        }
+        if tag == "select" {
+            let (opts, init_idx) = collect_select_options(&self.dom, nid);
+            if opts.is_empty() {
+                return false;
+            }
+            let cur = self.select_values.get(&nid).copied().unwrap_or(init_idx);
+            let next = (cur + 1) % opts.len();
+            self.select_values.insert(nid, next);
+            self.focused_node = Some(nid);
+            self.recompute_styles_and_layout();
+            return true;
+        }
+        false
+    }
+
     pub fn submit_form_for_node(&self, node_id: usize) -> Option<FormSubmission> {
         let node = self.dom.get(NodeId(node_id))?;
         let el = node.as_element()?;
@@ -158,18 +232,7 @@ impl PageDocument {
         let target = NodeId(node_id);
         self.dom.get(target)?;
 
-        let mut form_id = None;
-        let mut cur = Some(target);
-        while let Some(id) = cur {
-            if let Some(el) = self.dom.node(id).as_element() {
-                if el.tag == "form" {
-                    form_id = Some(id);
-                    break;
-                }
-            }
-            cur = self.dom.node(id).parent;
-        }
-        let form_id = form_id?;
+        let form_id = enclosing_form(&self.dom, target)?;
         let form_el = self.dom.node(form_id).as_element()?;
         let action = form_el.attr("action").unwrap_or("").to_owned();
         let method = if form_el
@@ -186,7 +249,9 @@ impl PageDocument {
         let mut stack = vec![form_id];
         while let Some(id) = stack.pop() {
             if let Some(el) = self.dom.node(id).as_element() {
-                if (el.tag == "input" || el.tag == "textarea") && el.attr("disabled").is_none() {
+                if (el.tag == "input" || el.tag == "textarea" || el.tag == "select")
+                    && el.attr("disabled").is_none()
+                {
                     if let Some(name) = el.attr("name").filter(|n| !n.is_empty()) {
                         if el.tag == "textarea" {
                             let val = self
@@ -195,6 +260,12 @@ impl PageDocument {
                                 .map(|s| s.value.clone())
                                 .unwrap_or_else(|| self.dom.collect_text(id));
                             params.push((name.to_owned(), val));
+                        } else if el.tag == "select" {
+                            let (opts, init_idx) = collect_select_options(&self.dom, id);
+                            let idx = self.select_values.get(&id).copied().unwrap_or(init_idx);
+                            if let Some((val, _)) = opts.get(idx) {
+                                params.push((name.to_owned(), val.clone()));
+                            }
                         } else {
                             let ty = el.attr("type").unwrap_or("text");
                             if is_button_input_type(ty) {
@@ -205,7 +276,7 @@ impl PageDocument {
                                     ));
                                 }
                             } else if is_check_input_type(ty) {
-                                if el.attr("checked").is_some() {
+                                if self.checked_nodes.contains(&id) {
                                     params.push((
                                         name.to_owned(),
                                         el.attr("value").unwrap_or("on").to_owned(),
@@ -286,6 +357,68 @@ pub(super) fn init_form_values(dom: &DomTree) -> HashMap<NodeId, FormFieldState>
         }
     }
     map
+}
+
+pub(super) fn init_control_states(dom: &DomTree) -> (HashSet<NodeId>, HashMap<NodeId, usize>) {
+    let mut checked = HashSet::new();
+    let mut selects = HashMap::new();
+    let mut stack = vec![dom.root];
+    while let Some(id) = stack.pop() {
+        if let Some(el) = dom.node(id).as_element() {
+            if el.tag == "input" {
+                let ty = el.attr("type").unwrap_or("text");
+                if ty.eq_ignore_ascii_case("checkbox") && el.attr("checked").is_some() {
+                    checked.insert(id);
+                } else if ty.eq_ignore_ascii_case("radio") && el.attr("checked").is_some() {
+                    let group_form = enclosing_form(dom, id);
+                    if let Some(gname) = el.attr("name").filter(|n| !n.is_empty()) {
+                        let to_remove: Vec<NodeId> = checked
+                            .iter()
+                            .copied()
+                            .filter(|&prev| {
+                                dom.node(prev).as_element().is_some_and(|pel| {
+                                    pel.tag == "input"
+                                        && pel
+                                            .attr("type")
+                                            .is_some_and(|t| t.eq_ignore_ascii_case("radio"))
+                                        && pel.attr("name") == Some(gname)
+                                        && enclosing_form(dom, prev) == group_form
+                                })
+                            })
+                            .collect();
+                        for r in to_remove {
+                            checked.remove(&r);
+                        }
+                    }
+                    checked.insert(id);
+                }
+            } else if el.tag == "select" {
+                let (opts, init_idx) = collect_select_options(dom, id);
+                if !opts.is_empty() {
+                    selects.insert(id, init_idx);
+                }
+            }
+        }
+        let mut c = dom.node(id).last_child;
+        while let Some(cid) = c {
+            stack.push(cid);
+            c = dom.node(cid).prev_sibling;
+        }
+    }
+    (checked, selects)
+}
+
+#[inline]
+fn enclosing_form(dom: &DomTree, mut cur: NodeId) -> Option<NodeId> {
+    while let Some(p) = dom.node(cur).parent {
+        if let Some(el) = dom.node(p).as_element() {
+            if el.tag == "form" {
+                return Some(p);
+            }
+        }
+        cur = p;
+    }
+    None
 }
 
 #[inline]

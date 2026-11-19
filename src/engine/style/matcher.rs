@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::StyleContext;
 use crate::engine::arena::NodeId;
@@ -86,6 +86,19 @@ pub fn hover_chain_could_match(
     vh: f32,
     focused: Option<NodeId>,
 ) -> bool {
+    let empty = HashSet::new();
+    hover_chain_could_match_with_state(dom, stylesheet, node, vw, vh, focused, &empty)
+}
+
+pub fn hover_chain_could_match_with_state(
+    dom: &DomTree,
+    stylesheet: &Stylesheet,
+    node: NodeId,
+    vw: f32,
+    vh: f32,
+    focused: Option<NodeId>,
+    checked: &HashSet<NodeId>,
+) -> bool {
     if stylesheet.hover_segments.is_empty() {
         return false;
     }
@@ -96,6 +109,7 @@ pub fn hover_chain_could_match(
         vh,
         hovered_chain: Vec::new(),
         focused,
+        checked,
         force_hover: true,
     };
     let mut cur = Some(node);
@@ -278,6 +292,11 @@ fn matches_compound(
             }
             PseudoClass::Focus => {
                 if ctx.focused != Some(id) {
+                    return false;
+                }
+            }
+            PseudoClass::Checked => {
+                if !ctx.checked.contains(&id) {
                     return false;
                 }
             }

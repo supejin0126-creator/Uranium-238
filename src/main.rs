@@ -144,7 +144,9 @@ fn run_gui(initial_url: &str) -> Result<(), String> {
                             pos.y as f32 / window.scale_factor().max(1.0) as f32
                         }
                     };
-                    if shell.handle_scroll(dy) == ShellAction::Redraw {
+                    if shell.handle_scroll_at(cursor_logical.0, cursor_logical.1, dy)
+                        == ShellAction::Redraw
+                    {
                         window.request_redraw();
                     }
                 }

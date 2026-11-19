@@ -5,9 +5,9 @@ mod ua;
 #[cfg(test)]
 mod tests;
 
-pub use matcher::hover_chain_could_match;
+pub use matcher::{hover_chain_could_match, hover_chain_could_match_with_state};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use apply::{
@@ -19,10 +19,10 @@ use ua::apply_ua_defaults;
 
 use crate::engine::arena::NodeId;
 use crate::engine::css::{
-    parse_inline_declarations, AlignItems, AlignSelf, BoxSizing, Cursor, Declaration, Display,
-    FlexDirection, FlexWrap, JustifyContent, Length, LengthOrAuto, LineHeightValue, ListStyleType,
-    Overflow, Position, Specificity, Stylesheet, TextAlign, TextDecoration, Visibility, WhiteSpace,
-    ZIndex,
+    parse_inline_declarations, AlignItems, AlignSelf, BoxShadowSpec, BoxSizing, Cursor,
+    Declaration, Display, FlexDirection, FlexWrap, GridPlacement, GridTemplate, JustifyContent,
+    Length, LengthOrAuto, LineHeightValue, LinearGradient, ListStyleType, Overflow, Position,
+    Specificity, Stylesheet, TextAlign, TextDecoration, Visibility, WhiteSpace, ZIndex,
 };
 use crate::engine::dom::{DomTree, NodeKind};
 use crate::engine::Color;
@@ -60,6 +60,8 @@ pub struct ComputedStyle {
     pub border_color: Color,
     pub border_radius: Length,
     pub background_color: Color,
+    pub background_image: Option<Box<LinearGradient>>,
+    pub box_shadow: Option<Box<BoxShadowSpec>>,
     pub color: Color,
     pub effective_opacity: f32,
     pub font_size: f32,
@@ -82,6 +84,10 @@ pub struct ComputedStyle {
     pub flex_basis: LengthOrAuto,
     pub row_gap: Length,
     pub column_gap: Length,
+    pub grid_template_columns: Option<Box<GridTemplate>>,
+    pub grid_template_rows: Option<Box<GridTemplate>>,
+    pub grid_column: GridPlacement,
+    pub grid_row: GridPlacement,
     pub custom_vars: Rc<HashMap<String, String>>,
 }
 
@@ -118,6 +124,8 @@ impl Default for ComputedStyle {
             border_color: Color::rgba(0, 0, 0, 255),
             border_radius: Length::zero(),
             background_color: Color::rgba(0, 0, 0, 0),
+            background_image: None,
+            box_shadow: None,
             color: Color::rgb(17, 24, 39),
             effective_opacity: 1.0,
             font_size: 16.0,
@@ -140,6 +148,10 @@ impl Default for ComputedStyle {
             flex_basis: LengthOrAuto::Auto,
             row_gap: Length::zero(),
             column_gap: Length::zero(),
+            grid_template_columns: None,
+            grid_template_rows: None,
+            grid_column: GridPlacement::default(),
+            grid_row: GridPlacement::default(),
             custom_vars: Rc::new(HashMap::new()),
         }
     }
@@ -152,6 +164,7 @@ pub(super) struct StyleContext<'a> {
     pub(super) vh: f32,
     pub(super) hovered_chain: Vec<NodeId>,
     pub(super) focused: Option<NodeId>,
+    pub(super) checked: &'a HashSet<NodeId>,
     pub(super) force_hover: bool,
 }
 
@@ -168,6 +181,28 @@ pub fn resolve_styles_ex(
     viewport_height: f32,
     hovered: Option<NodeId>,
     focused: Option<NodeId>,
+) -> Vec<ComputedStyle> {
+    let default_checked = collect_dom_checked(dom);
+    resolve_styles_with_state(
+        dom,
+        stylesheet,
+        viewport_width,
+        viewport_height,
+        hovered,
+        focused,
+        &default_checked,
+    )
+}
+
+/// Resolves computed styles with viewport dimensions and live `:hover`, `:focus`, and `:checked` state.
+pub fn resolve_styles_with_state(
+    dom: &DomTree,
+    stylesheet: &Stylesheet,
+    viewport_width: f32,
+    viewport_height: f32,
+    hovered: Option<NodeId>,
+    focused: Option<NodeId>,
+    checked: &HashSet<NodeId>,
 ) -> Vec<ComputedStyle> {
     let mut styles = vec![ComputedStyle::default(); dom.node_count()];
     let index = RuleIndex::build(stylesheet);
@@ -190,6 +225,7 @@ pub fn resolve_styles_ex(
         vh: viewport_height,
         hovered_chain,
         focused,
+        checked,
         force_hover: false,
     };
 
@@ -210,6 +246,24 @@ pub fn resolve_styles_ex(
     propagate_body_background(dom, &mut styles);
 
     styles
+}
+
+fn collect_dom_checked(dom: &DomTree) -> HashSet<NodeId> {
+    let mut set = HashSet::new();
+    for idx in 0..dom.node_count() {
+        let nid = NodeId(idx);
+        if let Some(el) = dom.node(nid).as_element() {
+            if el.tag == "input"
+                && el
+                    .attr("type")
+                    .is_some_and(|t| t.eq_ignore_ascii_case("checkbox") || t.eq_ignore_ascii_case("radio"))
+                && el.attr("checked").is_some()
+            {
+                set.insert(nid);
+            }
+        }
+    }
+    set
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -326,6 +380,7 @@ fn resolve_node<'a, 'idx>(
         // Pass 2: normal author -> normal inline -> !important author -> !important inline
         for &(_, _, decls) in matched.iter() {
             apply_decls_pass(
+                ctx,
                 decls,
                 false,
                 &mut style,
@@ -337,6 +392,7 @@ fn resolve_node<'a, 'idx>(
             );
         }
         apply_decls_pass(
+            ctx,
             &inline_decls,
             false,
             &mut style,
@@ -348,6 +404,7 @@ fn resolve_node<'a, 'idx>(
         );
         for &(_, _, decls) in matched.iter() {
             apply_decls_pass(
+                ctx,
                 decls,
                 true,
                 &mut style,
@@ -359,6 +416,7 @@ fn resolve_node<'a, 'idx>(
             );
         }
         apply_decls_pass(
+            ctx,
             &inline_decls,
             true,
             &mut style,
@@ -375,7 +433,7 @@ fn resolve_node<'a, 'idx>(
             LineHeightValue::Normal => own_fs * 1.4,
             LineHeightValue::Multiplier(m) => own_fs * m,
             LineHeightValue::Length(len) => {
-                resolve_em_rem(len, own_fs, root_font_size).to_px_or(own_fs * 1.4)
+                resolve_em_rem(len, own_fs, root_font_size, ctx.vw, ctx.vh).to_px_or(own_fs * 1.4)
             }
         };
     }

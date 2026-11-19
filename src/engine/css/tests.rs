@@ -184,3 +184,109 @@ fn malformed_background_inverted_parens_never_panic() {
             if *color == Color::rgb(0x38, 0xbd, 0xf8)
     )));
 }
+
+#[test]
+fn calc_grid_box_shadow_linear_gradient_and_checked_parsing() {
+    let sheet = parse_stylesheet(
+        r#"
+        .box {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr) minmax(120px, 1fr);
+            grid-template-rows: 40px auto;
+            gap: calc(8px + 4px) 16px;
+            width: calc(100% - 24px);
+            padding: calc((10px + 2em) * 2 / 4);
+            box-shadow: 0 10px 24px 2px rgba(0, 0, 0, 0.45);
+            background: linear-gradient(135deg, #1d4ed8, #0891b2);
+        }
+        .spanner {
+            display: inline-grid;
+            grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+            grid-column: span 2;
+            grid-row: 1 / -1;
+            box-shadow: 4px 6px;
+            background-image: linear-gradient(to right, #ff0000 0%, #0000ff 100%);
+        }
+        .bad {
+            width: calc(10px / 0);
+            height: calc(10px * 2px);
+            box-shadow: inset 0 2px 4px #000000;
+        }
+        input:checked { border-color: #10b981; }
+    "#,
+    );
+    assert_eq!(sheet.rules.len(), 4);
+
+    let r0 = &sheet.rules[0].declarations;
+    assert!(r0
+        .iter()
+        .any(|d| matches!(d.property, Property::Display(Display::Grid))));
+    assert!(r0.iter().any(|d| matches!(
+        d.property,
+        Property::Width(LengthOrAuto::Length(Length::Calc(c)))
+            if (c.percent - 100.0).abs() < 0.01 && (c.px + 24.0).abs() < 0.01
+    )));
+    assert!(r0.iter().any(|d| matches!(
+        d.property,
+        Property::PaddingTop(Length::Calc(c))
+            if (c.px - 5.0).abs() < 0.01 && (c.em - 1.0).abs() < 0.01
+    )));
+    assert!(r0.iter().any(|d| matches!(
+        d.property,
+        Property::RowGap(Length::Calc(c)) if (c.px - 12.0).abs() < 0.01
+    )));
+    assert!(r0.iter().any(|d| matches!(
+        d.property,
+        Property::GridTemplateColumns(ref gt) if gt.tracks.len() == 4
+    )));
+    assert!(r0.iter().any(|d| matches!(
+        d.property,
+        Property::BoxShadow(Some(sh)) if (sh.blur_radius - 24.0).abs() < 0.01 && (sh.spread_radius - 2.0).abs() < 0.01
+    )));
+    assert!(r0.iter().any(|d| matches!(
+        d.property,
+        Property::BackgroundImage(Some(lg))
+            if (lg.angle_deg - 135.0).abs() < 0.01 && lg.start_color == Color::rgb(0x1d, 0x4e, 0xd8)
+    )));
+
+    let r1 = &sheet.rules[1].declarations;
+    assert!(r1
+        .iter()
+        .any(|d| matches!(d.property, Property::Display(Display::InlineGrid))));
+    assert!(r1.iter().any(|d| matches!(
+        d.property,
+        Property::GridColumn(GridPlacement { span: Some(2), .. })
+    )));
+    assert!(r1.iter().any(|d| matches!(
+        d.property,
+        Property::GridRow(GridPlacement {
+            start: Some(1),
+            end: Some(-1),
+            ..
+        })
+    )));
+    assert!(r1.iter().any(|d| matches!(
+        d.property,
+        Property::BoxShadow(Some(sh)) if sh.color.is_none()
+    )));
+    assert!(r1.iter().any(|d| matches!(
+        d.property,
+        Property::BackgroundImage(Some(lg))
+            if (lg.angle_deg - 90.0).abs() < 0.01 && lg.end_color == Color::rgb(0, 0, 255)
+    )));
+
+    // Division by zero & length*length fail safely; inset shadow is safely ignored (None)
+    let r2 = &sheet.rules[2].declarations;
+    assert!(!r2
+        .iter()
+        .any(|d| matches!(d.property, Property::Width(_) | Property::Height(_))));
+    assert!(r2
+        .iter()
+        .any(|d| matches!(d.property, Property::BoxShadow(None))));
+
+    assert!(sheet.rules[3].selectors[0]
+        .subject()
+        .unwrap()
+        .pseudos
+        .contains(&PseudoClass::Checked));
+}

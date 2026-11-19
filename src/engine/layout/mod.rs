@@ -1,9 +1,12 @@
 mod block;
 mod flex;
 mod geometry;
+mod grid;
 mod hit_test;
 mod inline;
 mod replaced;
+mod selection;
+mod svg;
 mod table;
 mod text;
 
@@ -11,25 +14,31 @@ mod text;
 mod tests;
 
 pub use hit_test::{
-    collect_fixed_boxes, find_node_rect, find_text_matches_in_display_list, hit_test_layout,
-    hit_test_raw_element_viewport, hit_test_viewport, hover_href_for_node, ordered_child_indices,
-    select_text_in_display_list, ChildPaintOrder,
+    collect_fixed_boxes, find_node_rect, find_node_rect_with_scroll,
+    find_scrollable_chain_at_viewport, hit_test_layout, hit_test_layout_with_scroll,
+    hit_test_raw_element_viewport, hit_test_raw_element_viewport_with_scroll, hit_test_viewport,
+    hit_test_viewport_with_scroll, hover_href_for_node, ordered_child_indices, ChildPaintOrder,
 };
-pub(crate) use replaced::{is_button_input_type, is_check_input_type, is_non_text_input_type};
+pub(crate) use replaced::{
+    collect_select_options, is_button_input_type, is_check_input_type, is_non_text_input_type,
+};
+pub use selection::{find_text_matches_in_display_list, select_text_in_display_list};
 pub use text::{char_advance, measure_text};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use block::layout_block_node;
 use flex::layout_flex_node;
+use grid::layout_grid_node;
 use replaced::{layout_form_control_node, layout_image_node};
+use svg::layout_svg_node;
 use table::layout_table_node;
 
 use crate::engine::arena::NodeId;
 use crate::engine::css::Display;
 use crate::engine::dom::DomTree;
 use crate::engine::style::ComputedStyle;
-use crate::engine::{Color, Rect};
+use crate::engine::{Color, DisplayCommand, Rect};
 
 #[derive(Debug, Clone)]
 pub struct FormFieldState {
@@ -81,12 +90,14 @@ pub enum InlineFragment {
         line_through: bool,
     },
     InlineBox(LayoutBox),
+    Vector(DisplayCommand),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoxType {
     Block,
     Flex,
+    Grid,
     InlineBlock,
     AnonymousBlock,
     Table,
@@ -94,6 +105,7 @@ pub enum BoxType {
     TableRow,
     TableCell,
     Image,
+    Svg,
     FormControl,
 }
 
@@ -110,6 +122,7 @@ pub struct LayoutBox {
     pub is_fixed: bool,
     pub z_index: i32,
     pub has_z_index: bool,
+    pub max_scroll_y: f32,
     pub image_src: Option<String>,
     pub children: Vec<LayoutBox>,
     pub inline_items: Vec<InlineFragment>,
@@ -149,8 +162,36 @@ impl LayoutBox {
                     rect.y += dy;
                 }
                 InlineFragment::InlineBox(b) => b.translate(dx, dy),
+                InlineFragment::Vector(cmd) => translate_display_cmd(cmd, dx, dy),
             }
         }
+    }
+}
+
+#[inline]
+fn translate_display_cmd(cmd: &mut DisplayCommand, dx: f32, dy: f32) {
+    match cmd {
+        DisplayCommand::SolidRect { rect, .. }
+        | DisplayCommand::Border { rect, .. }
+        | DisplayCommand::Text { rect, .. }
+        | DisplayCommand::Image { rect, .. }
+        | DisplayCommand::BoxShadow { rect, .. }
+        | DisplayCommand::LinearGradient { rect, .. }
+        | DisplayCommand::PushClip { rect } => {
+            rect.x += dx;
+            rect.y += dy;
+        }
+        DisplayCommand::Circle { cx, cy, .. } => {
+            *cx += dx;
+            *cy += dy;
+        }
+        DisplayCommand::Line { x1, y1, x2, y2, .. } => {
+            *x1 += dx;
+            *y1 += dy;
+            *x2 += dx;
+            *y2 += dy;
+        }
+        DisplayCommand::PopClip | DisplayCommand::PushFixed | DisplayCommand::PopFixed => {}
     }
 }
 
@@ -162,6 +203,8 @@ pub struct LayoutContext<'a> {
     pub image_sizes: &'a HashMap<String, (u32, u32)>,
     pub form_values: &'a HashMap<NodeId, FormFieldState>,
     pub focused_node: Option<NodeId>,
+    pub checked_nodes: &'a HashSet<NodeId>,
+    pub select_values: &'a HashMap<NodeId, usize>,
 }
 
 pub struct LayoutResult {
@@ -189,6 +232,7 @@ pub fn layout_document(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn layout_document_ex(
     dom: &DomTree,
     styles: &[ComputedStyle],
@@ -198,6 +242,44 @@ pub fn layout_document_ex(
     form_values: &HashMap<NodeId, FormFieldState>,
     focused_node: Option<NodeId>,
 ) -> LayoutResult {
+    let mut default_checked = HashSet::new();
+    for idx in 0..dom.node_count() {
+        let nid = NodeId(idx);
+        if let Some(el) = dom.node(nid).as_element() {
+            if el.tag == "input"
+                && el.attr("type").is_some_and(is_check_input_type)
+                && el.attr("checked").is_some()
+            {
+                default_checked.insert(nid);
+            }
+        }
+    }
+    let empty_selects = HashMap::new();
+    layout_document_with_state(
+        dom,
+        styles,
+        viewport_width,
+        viewport_height,
+        image_sizes,
+        form_values,
+        focused_node,
+        &default_checked,
+        &empty_selects,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn layout_document_with_state(
+    dom: &DomTree,
+    styles: &[ComputedStyle],
+    viewport_width: f32,
+    viewport_height: f32,
+    image_sizes: &HashMap<String, (u32, u32)>,
+    form_values: &HashMap<NodeId, FormFieldState>,
+    focused_node: Option<NodeId>,
+    checked_nodes: &HashSet<NodeId>,
+    select_values: &HashMap<NodeId, usize>,
+) -> LayoutResult {
     let ctx = LayoutContext {
         dom,
         styles,
@@ -206,6 +288,8 @@ pub fn layout_document_ex(
         image_sizes,
         form_values,
         focused_node,
+        checked_nodes,
+        select_values,
     };
 
     let target = dom.find_first_tag(dom.root, "html").unwrap_or(dom.root);
@@ -267,7 +351,20 @@ pub(super) fn layout_node(
                 forced_border_height,
             );
         }
-        if el.tag == "input" || el.tag == "textarea" {
+        if el.tag == "svg" {
+            return layout_svg_node(
+                ctx,
+                node_id,
+                el,
+                origin_x,
+                origin_y,
+                containing_width,
+                containing_height,
+                forced_border_width,
+                forced_border_height,
+            );
+        }
+        if el.tag == "input" || el.tag == "textarea" || el.tag == "select" {
             return layout_form_control_node(
                 ctx,
                 node_id,
@@ -294,6 +391,18 @@ pub(super) fn layout_node(
             forced_border_width,
             forced_border_height,
             shrink_to_fit || style.display == Display::InlineFlex,
+        ),
+        Display::Grid | Display::InlineGrid => layout_grid_node(
+            ctx,
+            node_id,
+            origin_x,
+            origin_y,
+            containing_width,
+            containing_height,
+            positioned_cb,
+            forced_border_width,
+            forced_border_height,
+            shrink_to_fit || style.display == Display::InlineGrid,
         ),
         Display::Table => layout_table_node(
             ctx,

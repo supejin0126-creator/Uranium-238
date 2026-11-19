@@ -247,3 +247,95 @@ fn hover_state_at_and_stylesheet_precheck_fast_paths() {
             if text == "Go" && *color == Color::rgb(0x11, 0x11, 0x11)
     )));
 }
+
+#[test]
+fn inner_overflow_scroll_and_interactive_checkbox_radio_select_pipeline() {
+    let html = r#"
+        <html><head><style>
+            body { margin: 0; padding: 10px; }
+            .scroller { width: 280px; height: 80px; overflow: auto; }
+            .row { height: 40px; }
+            input:checked { border-color: #10b981; }
+        </style></head>
+        <body>
+            <div class="scroller">
+                <div class="row"><a href="twfwb://r1">RowOne</a></div>
+                <div class="row"><a href="twfwb://r2">RowTwo</a></div>
+                <div class="row"><a href="twfwb://r3">RowThree</a></div>
+                <div class="row"><a href="twfwb://r4">RowFour</a></div>
+            </div>
+            <form action="twfwb://search" method="GET">
+                <input type="checkbox" name="chk" value="yes" />
+                <input type="radio" name="grp" value="a" checked />
+                <input type="radio" name="grp" value="b" />
+                <select name="sel">
+                    <option value="fast">Fast</option>
+                    <option value="ultra">Ultra</option>
+                </select>
+                <button type="submit">Go</button>
+            </form>
+        </body></html>
+    "#;
+    let mut doc = PageDocument::render_page(html, "", 800.0, 600.0);
+
+    // At scroll=0, top row is at (20, 20), and scrolling UP (delta < 0) returns false
+    assert!(!doc.scroll_element_at(40.0, 30.0, 0.0, -20.0));
+    assert_eq!(
+        doc.hit_test_viewport(30.0, 20.0, 0.0)
+            .and_then(|h| h.href),
+        Some("twfwb://r1".to_owned())
+    );
+
+    // Scroll down 80px inside .scroller -> RowThree moves to (y ~ 20)!
+    assert!(doc.scroll_element_at(40.0, 30.0, 0.0, 80.0));
+    assert_eq!(
+        doc.hit_test_viewport(30.0, 20.0, 0.0)
+            .and_then(|h| h.href),
+        Some("twfwb://r3".to_owned())
+    );
+    // Clamps cleanly and returns false once at bottom
+    doc.scroll_element_at(40.0, 30.0, 0.0, 500.0);
+    assert!(!doc.scroll_element_at(40.0, 30.0, 0.0, 50.0));
+
+    // Find checkbox, radio b, select, and submit button nodes
+    let mut chk_id = None;
+    let mut rad_b_id = None;
+    let mut sel_id = None;
+    let mut btn_id = None;
+    for i in 0..doc.dom_node_count() {
+        if let Some(el) = doc.dom.node(NodeId(i)).as_element() {
+            match el.tag.as_str() {
+                "input" if el.attr("type") == Some("checkbox") => chk_id = Some(i),
+                "input" if el.attr("type") == Some("radio") && el.attr("value") == Some("b") => {
+                    rad_b_id = Some(i);
+                }
+                "select" => sel_id = Some(i),
+                "button" => btn_id = Some(i),
+                _ => {}
+            }
+        }
+    }
+    let (chk_id, rad_b_id, sel_id, btn_id) =
+        (chk_id.unwrap(), rad_b_id.unwrap(), sel_id.unwrap(), btn_id.unwrap());
+
+    assert!(doc.activate_control(chk_id));
+    assert!(doc.activate_control(rad_b_id));
+    assert!(doc.activate_control(sel_id));
+    assert!(!doc.activate_control(btn_id));
+
+    // Select renders "Ultra ▾" and checkbox has :checked border + checkmark Line
+    assert!(doc
+        .display_list()
+        .iter()
+        .any(|c| matches!(c, DisplayCommand::Text { text, .. } if text == "Ultra ▾")));
+    assert!(doc
+        .display_list()
+        .iter()
+        .any(|c| matches!(c, DisplayCommand::Line { .. })));
+
+    let sub = doc.submit_form_for_node(btn_id).unwrap();
+    assert!(sub.params.contains(&("chk".into(), "yes".into())));
+    assert!(sub.params.contains(&("grp".into(), "b".into())));
+    assert!(!sub.params.contains(&("grp".into(), "a".into())));
+    assert!(sub.params.contains(&("sel".into(), "ultra".into())));
+}

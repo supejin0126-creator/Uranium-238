@@ -1,7 +1,7 @@
 use super::geometry::{
-    clamp_border_width, compute_box_geometry, compute_relative_offset, is_out_of_flow,
-    resolve_definite_content_height, resolve_edges, resolve_explicit_height, resolve_len_auto,
-    z_info,
+    clamp_border_width, compute_box_geometry, compute_relative_offset, finalize_scroll_extent,
+    is_out_of_flow, resolve_definite_content_height, resolve_edges, resolve_explicit_height,
+    resolve_len_auto, z_info,
 };
 use super::inline::layout_inline_range;
 use super::text::measure_text;
@@ -315,6 +315,7 @@ pub(super) fn layout_block_node(
                             is_fixed: false,
                             z_index: 0,
                             has_z_index: false,
+                            max_scroll_y: 0.0,
                             image_src: None,
                             children: Vec::new(),
                             inline_items: frags,
@@ -394,11 +395,13 @@ pub(super) fn layout_block_node(
         is_fixed: style.position == Position::Fixed,
         z_index,
         has_z_index,
+        max_scroll_y: 0.0,
         image_src: None,
         children: children_boxes,
         inline_items,
     };
 
+    finalize_scroll_extent(&mut lb, style);
     let (dx, dy) = compute_relative_offset(style, containing_width, border_h, ctx);
     lb.translate(dx, dy);
     lb
@@ -410,7 +413,10 @@ fn is_in_flow_block_level(ctx: &LayoutContext, id: NodeId) -> bool {
         NodeKind::Element(_) => {
             let st = &ctx.styles[id.0];
             !is_out_of_flow(st)
-                && matches!(st.display, Display::Block | Display::Flex | Display::Table)
+                && matches!(
+                    st.display,
+                    Display::Block | Display::Flex | Display::Grid | Display::Table
+                )
         }
         _ => false,
     }

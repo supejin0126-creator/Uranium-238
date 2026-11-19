@@ -96,6 +96,7 @@ pub(super) fn builtin_page(page: &str) -> Option<String> {
         "welcome" | "" => Some(BUILTIN_WELCOME_HTML.to_string()),
         "bench" => Some(build_bench_html()),
         "arch" => Some(BUILTIN_ARCH_HTML.to_string()),
+        "lab" => Some(super::lab::BUILTIN_LAB_HTML.to_string()),
         "search" => Some(build_search_html(query_raw)),
         _ => None,
     }
@@ -103,20 +104,46 @@ pub(super) fn builtin_page(page: &str) -> Option<String> {
 
 fn build_search_html(query: &str) -> String {
     let mut term = String::new();
+    let mut echoed_params: Vec<(String, String)> = Vec::new();
     for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
         if let Some((k, v)) = pair.split_once('=') {
-            if k == "q" {
-                term = percent_decode_form(v);
-                break;
+            let dk = percent_decode_form(k);
+            let dv = percent_decode_form(v);
+            if k == "q" && term.is_empty() {
+                term = dv.clone();
+            }
+            if !dk.is_empty() {
+                echoed_params.push((dk, dv));
             }
         }
     }
     let safe_term = escape_html(term.trim());
+    let query_echo_html = if echoed_params.is_empty() {
+        String::new()
+    } else {
+        let mut pills = String::new();
+        for (k, v) in &echoed_params {
+            pills.push_str(&format!(
+                "<span class=\"param\">{}={}</span> ",
+                escape_html(k),
+                escape_html(v)
+            ));
+        }
+        format!("<div class=\"params\">Submitted Query Params: {pills}</div>")
+    };
     let catalog = [
         (
             "twfwb://welcome",
             "tWFWB 홈 (Welcome)",
             "Arena DOM, Flexbox, GPU SDF, Form, Table, Image",
+        ),
+        (
+            "twfwb://lab",
+            "tWFWB Modern CSS Lab",
+            "CSS Grid, calc(), linear-gradient, box-shadow, inline SVG, inner scroll, checkbox/radio/select",
         ),
         (
             "twfwb://bench",
@@ -171,6 +198,8 @@ fn build_search_html(query: &str) -> String {
     form {{ display: flex; gap: 10px; }}
     input {{ background-color: #0f172a; color: #f8fafc; border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; width: 320px; }}
     button {{ background-color: #2563eb; color: #ffffff; border: 0; border-radius: 6px; padding: 8px 16px; font-weight: bold; }}
+    .params {{ margin-top: 12px; color: #94a3b8; font-size: 12px; }}
+    .param {{ background-color: #0f172a; border: 1px solid var(--border); border-radius: 5px; padding: 3px 8px; color: #93c5fd; }}
     table {{ width: 100%; background-color: var(--card); border: 1px solid var(--border); border-radius: 8px; }}
     th {{ background-color: #1e293b; padding: 10px 12px; color: #f8fafc; }}
     td {{ padding: 10px 12px; border-top: 1px solid #1e293b; color: #cbd5e1; }}
@@ -185,6 +214,7 @@ fn build_search_html(query: &str) -> String {
       <button type="submit">다시 검색 (Search)</button>
       <a href="twfwb://welcome">홈으로</a>
     </form>
+    {query_echo_html}
   </div>
   <table>
     <thead><tr><th>페이지</th><th>설명</th></tr></thead>
@@ -302,6 +332,7 @@ const BUILTIN_WELCOME_HTML: &str = r#"<!DOCTYPE html>
     }
     .nav {
       display: flex;
+      flex-wrap: wrap;
       gap: 12px;
     }
     .btn {
@@ -407,6 +438,7 @@ const BUILTIN_WELCOME_HTML: &str = r#"<!DOCTYPE html>
     </form>
     <div class="nav">
       <a class="btn" href="twfwb://bench">성능 벤치마크 페이지 (Benchmark)</a>
+      <a class="btn-secondary" href="twfwb://lab">Modern CSS 랩 (Grid/SVG/Forms)</a>
       <a class="btn-secondary" href="twfwb://arch">엔진 아키텍처 (Architecture)</a>
       <a class="btn-secondary" href="twfwb://bookmarks">★ 북마크 (Bookmarks)</a>
       <a class="btn-secondary" href="twfwb://history">방문 기록 (History)</a>

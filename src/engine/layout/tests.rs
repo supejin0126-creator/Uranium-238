@@ -251,3 +251,144 @@ fn table_colspan_spans_all_covered_columns() {
     let r_span2 = find_node_rect(&dom, &res.root, dom.find_by_id("span2").unwrap()).unwrap();
     assert!((r_span2.width - 400.0).abs() < 0.5);
 }
+
+#[test]
+fn css_grid_repeat_span_minmax_calc_and_inline_svg_layout() {
+    let html = r##"
+        <html>
+          <style>
+            body { margin: 0; }
+            .g {
+              display: grid;
+              grid-template-columns: repeat(3, 1fr);
+              gap: 15px;
+              width: calc(600px + 30px);
+            }
+            .a, .b, .c, .wide, .full { height: 40px; }
+            .wide { grid-column: span 2; }
+            .full { grid-column: 1 / -1; }
+            .auto {
+              display: grid;
+              grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+              gap: 10px;
+              width: 400px;
+            }
+          </style>
+          <body>
+            <div class="g">
+              <div id="g1" class="a">One</div>
+              <div id="g2" class="b">Two</div>
+              <div id="g3" class="c">Three</div>
+              <div id="g4" class="wide">Wide</div>
+              <div id="g5" class="full">Full</div>
+            </div>
+            <div class="auto">
+              <div id="af1">A</div>
+              <div id="af2">B</div>
+            </div>
+            <svg id="icon" width="200" height="100" viewBox="0 0 100 50">
+              <g transform="translate(5, 5)" stroke="#ffffff" stroke-width="2">
+                <rect x="2" y="2" width="20" height="10" rx="2" fill="#2563eb" />
+                <circle cx="40" cy="20" r="8" fill="#10b981" />
+                <ellipse cx="65" cy="20" rx="10" ry="6" fill="#7c3aed" />
+                <line x1="0" y1="35" x2="80" y2="35" />
+                <polygon points="10,40 20,48 0,48" fill="#f59e0b" />
+                <polyline points="30,42 40,46 50,40" fill="none" />
+                <path d="M 60 40 l 15 0 h 5 v 6 z" fill="#06b6d4" />
+              </g>
+            </svg>
+          </body>
+        </html>
+    "##;
+    let dom = parse_html(html);
+    let sheet = parse_stylesheet(&dom.extract_styles());
+    let styles = resolve_styles(&dom, &sheet);
+    let res = layout_document(&dom, &styles, 1280.0, 800.0);
+
+    // 630px grid - 2*15px gaps = 600px / 3 = 200px per column
+    let r1 = find_node_rect(&dom, &res.root, dom.find_by_id("g1").unwrap()).unwrap();
+    let r2 = find_node_rect(&dom, &res.root, dom.find_by_id("g2").unwrap()).unwrap();
+    let r4 = find_node_rect(&dom, &res.root, dom.find_by_id("g4").unwrap()).unwrap();
+    let r5 = find_node_rect(&dom, &res.root, dom.find_by_id("g5").unwrap()).unwrap();
+    assert!((r1.width - 200.0).abs() < 0.5);
+    assert!((r2.x - (r1.x + 215.0)).abs() < 0.5);
+    assert!((r4.width - 415.0).abs() < 0.5);
+    assert!((r5.width - 630.0).abs() < 0.5);
+    assert!(r5.y > r4.y + 40.0);
+
+    let af1 = find_node_rect(&dom, &res.root, dom.find_by_id("af1").unwrap()).unwrap();
+    let af2 = find_node_rect(&dom, &res.root, dom.find_by_id("af2").unwrap()).unwrap();
+    assert!((af1.width - 195.0).abs() < 0.5);
+    assert!((af2.x - (af1.x + 205.0)).abs() < 0.5);
+
+    let cmds = build_display_list(&res.root, &styles);
+    assert!(cmds.iter().any(|c| matches!(
+        c,
+        DisplayCommand::Circle { rx, ry, .. } if (*rx - 16.0).abs() < 0.5 && (*ry - 16.0).abs() < 0.5
+    )));
+    assert!(cmds.iter().any(|c| matches!(
+        c,
+        DisplayCommand::Circle { rx, ry, .. } if (*rx - 20.0).abs() < 0.5 && (*ry - 12.0).abs() < 0.5
+    )));
+    assert!(cmds.iter().any(|c| matches!(
+        c,
+        DisplayCommand::SolidRect { rect, color, .. }
+            if *color == Color::rgb(0x25, 0x63, 0xeb) && (rect.width - 40.0).abs() < 0.5
+    )));
+    assert!(cmds.iter().any(|c| matches!(
+        c,
+        DisplayCommand::Line { color, .. } if *color == Color::rgb(255, 255, 255)
+    )));
+}
+
+#[test]
+fn svg_polygon_fill_clamps_extreme_sliver_and_offscreen_scanlines() {
+    let html = r##"
+        <html><body style="margin: 0;">
+            <svg id="sliver" width="120" height="80" viewBox="0 0 120 80">
+                <polygon points="0,-1e12 0.05,0 0,1e12" fill="#ff0000" />
+                <polygon points="10,-5000 90,-5000 90,60 10,60" fill="#10b981" stroke="none" />
+            </svg>
+        </body></html>
+    "##;
+    let dom = parse_html(html);
+    let sheet = parse_stylesheet("");
+    let styles = resolve_styles(&dom, &sheet);
+    let res = layout_document(&dom, &styles, 800.0, 600.0);
+    let cmds = build_display_list(&res.root, &styles);
+
+    let svg_r = find_node_rect(&dom, &res.root, dom.find_by_id("sliver").unwrap()).unwrap();
+    let green_scanlines: Vec<(f32, f32)> = cmds
+        .iter()
+        .filter_map(|c| match c {
+            DisplayCommand::Line {
+                y1,
+                y2,
+                color,
+                width,
+                ..
+            } if *color == Color::rgb(0x10, 0xb9, 0x81) && (*width - 1.2).abs() < 0.05 => {
+                Some((*y1, *y2))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !green_scanlines.is_empty(),
+        "visible clipped portion should emit green fill scanlines"
+    );
+    assert!(
+        green_scanlines.iter().all(|&(y1, y2)| {
+            y1 >= svg_r.y && y1 <= svg_r.y + svg_r.height + 1.0 && y2 <= svg_r.y + svg_r.height + 1.0
+        }),
+        "all scanlines must be clamped within [{}..={}] SVG height, got {:?}",
+        svg_r.y,
+        svg_r.y + svg_r.height,
+        &green_scanlines[..green_scanlines.len().min(5)]
+    );
+    assert!(
+        cmds.len() < 300,
+        "clamped scanlines must not exhaust MAX_SVG_SEGMENTS off-screen (got {})",
+        cmds.len()
+    );
+}

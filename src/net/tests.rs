@@ -10,6 +10,7 @@ fn builtin_pages_load_with_metrics() {
         "twfwb://welcome",
         "twfwb://bench",
         "twfwb://arch",
+        "twfwb://lab",
         "twfwb://search?q=bench",
     ] {
         let res = fetch_url(url).expect("built-in page must load");
@@ -17,6 +18,23 @@ fn builtin_pages_load_with_metrics() {
         assert!(res.bytes > 200);
         assert!(res.html.contains("<!DOCTYPE html>"));
     }
+    let lab = fetch_url("twfwb://lab").expect("twfwb://lab must load");
+    assert!(lab.html.contains("repeat(3, 1fr)"));
+    assert!(lab.html.contains("calc("));
+    assert!(lab.html.contains("linear-gradient("));
+    assert!(lab.html.contains("box-shadow:"));
+    assert!(lab.html.contains("<svg"));
+    assert!(lab.html.contains("overflow: auto"));
+    assert!(lab.html.contains("type=\"checkbox\""));
+    assert!(lab.html.contains("type=\"radio\""));
+    assert!(lab.html.contains("<select"));
+
+    let search = fetch_url("twfwb://search?q=lab&grid=on&mode=ultra&xss=%3Cscript%3E")
+        .expect("search with form params should load");
+    assert!(search.html.contains("grid=on"));
+    assert!(search.html.contains("mode=ultra"));
+    assert!(search.html.contains("&lt;script&gt;"));
+    assert!(!search.html.contains("xss=<script>"));
 }
 
 #[test]

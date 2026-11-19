@@ -70,8 +70,29 @@ pub(super) fn apply_ua_defaults(
                 style.bold = true;
             }
         }
-        "img" => {
+        "img" | "svg" => {
             style.display = Display::InlineBlock;
+        }
+        "select" => {
+            style.display = Display::InlineBlock;
+            style.padding_top = Length::Px(6.0);
+            style.padding_bottom = Length::Px(6.0);
+            style.padding_left = Length::Px(10.0);
+            style.padding_right = Length::Px(10.0);
+            style.background_color = Color::rgb(255, 255, 255);
+            style.color = Color::rgb(15, 23, 42);
+            style.font_size = 14.0;
+            style.border_radius = Length::Px(4.0);
+            style.cursor = Cursor::Pointer;
+            let border_col = if is_focused {
+                Color::rgb(59, 130, 246)
+            } else {
+                Color::rgb(148, 163, 184)
+            };
+            set_uniform_border(style, if is_focused { 2.0 } else { 1.0 }, border_col);
+        }
+        "option" => {
+            style.display = Display::None;
         }
         "input" => {
             let ty = el.attr("type").unwrap_or("text");
@@ -96,6 +117,11 @@ pub(super) fn apply_ua_defaults(
                 style.width = LengthOrAuto::Length(Length::Px(16.0));
                 style.height = LengthOrAuto::Length(Length::Px(16.0));
                 style.background_color = Color::rgb(255, 255, 255);
+                style.border_radius = if ty.eq_ignore_ascii_case("radio") {
+                    Length::Percent(50.0)
+                } else {
+                    Length::Px(3.0)
+                };
                 style.cursor = Cursor::Pointer;
                 set_uniform_border(style, 1.0, Color::rgb(100, 116, 139));
             } else {

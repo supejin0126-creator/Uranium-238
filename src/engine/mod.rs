@@ -16,22 +16,25 @@ pub use types::{
     TextMatch,
 };
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use forms::init_form_values;
+use forms::{init_control_states, init_form_values};
 
 use crate::engine::arena::NodeId;
 use crate::engine::css::{contains_ci, parse_stylesheet, Cursor, Stylesheet};
-use crate::engine::display_list::build_display_list;
+use crate::engine::display_list::build_display_list_ex;
 use crate::engine::dom::DomTree;
 use crate::engine::html::parse_html;
 use crate::engine::layout::{
-    find_text_matches_in_display_list, hit_test_layout, hit_test_raw_element_viewport,
-    hit_test_viewport, hover_href_for_node, layout_document_ex, select_text_in_display_list,
-    FormFieldState, LayoutBox,
+    find_scrollable_chain_at_viewport, find_text_matches_in_display_list,
+    hit_test_layout_with_scroll, hit_test_raw_element_viewport_with_scroll,
+    hit_test_viewport_with_scroll, hover_href_for_node, layout_document_with_state,
+    select_text_in_display_list, FormFieldState, LayoutBox,
 };
-use crate::engine::style::{hover_chain_could_match, resolve_styles_ex, ComputedStyle};
+use crate::engine::style::{
+    hover_chain_could_match_with_state, resolve_styles_with_state, ComputedStyle,
+};
 
 #[derive(Debug)]
 pub struct PageDocument {
@@ -47,6 +50,9 @@ pub struct PageDocument {
     viewport_height: f32,
     image_sizes: HashMap<String, (u32, u32)>,
     form_values: HashMap<NodeId, FormFieldState>,
+    checked_nodes: HashSet<NodeId>,
+    select_values: HashMap<NodeId, usize>,
+    scroll_offsets: HashMap<NodeId, f32>,
     hovered_node: Option<NodeId>,
     focused_node: Option<NodeId>,
 }
@@ -66,6 +72,7 @@ impl PageDocument {
 
         let title = dom.extract_title();
         let form_values = init_form_values(&dom);
+        let (checked_nodes, select_values) = init_control_states(&dom);
 
         let t_css = Instant::now();
         let mut combined_css = dom.extract_styles();
@@ -79,13 +86,21 @@ impl PageDocument {
         let css_parse_us = t_css.elapsed().as_micros() as u64;
 
         let t_style = Instant::now();
-        let styles =
-            resolve_styles_ex(&dom, &stylesheet, viewport_width, viewport_height, None, None);
+        let styles = resolve_styles_with_state(
+            &dom,
+            &stylesheet,
+            viewport_width,
+            viewport_height,
+            None,
+            None,
+            &checked_nodes,
+        );
         let style_us = t_style.elapsed().as_micros() as u64;
 
         let image_sizes = HashMap::new();
+        let scroll_offsets = HashMap::new();
         let t_layout = Instant::now();
-        let layout_res = layout_document_ex(
+        let layout_res = layout_document_with_state(
             &dom,
             &styles,
             viewport_width,
@@ -93,11 +108,13 @@ impl PageDocument {
             &image_sizes,
             &form_values,
             None,
+            &checked_nodes,
+            &select_values,
         );
         let layout_us = t_layout.elapsed().as_micros() as u64;
 
         let t_dl = Instant::now();
-        let display_commands = build_display_list(&layout_res.root, &styles);
+        let display_commands = build_display_list_ex(&layout_res.root, &styles, &scroll_offsets);
         let display_list_us = t_dl.elapsed().as_micros() as u64;
 
         let total_us = total_start.elapsed().as_micros() as u64;
@@ -126,6 +143,9 @@ impl PageDocument {
             viewport_height,
             image_sizes,
             form_values,
+            checked_nodes,
+            select_values,
+            scroll_offsets,
             hovered_node: None,
             focused_node: None,
         }
@@ -137,13 +157,14 @@ impl PageDocument {
 
         if self.stylesheet.has_media_queries() {
             let t_style = Instant::now();
-            self.styles = resolve_styles_ex(
+            self.styles = resolve_styles_with_state(
                 &self.dom,
                 &self.stylesheet,
                 viewport_width,
                 viewport_height,
                 self.hovered_node,
                 self.focused_node,
+                &self.checked_nodes,
             );
             self.metrics.style_us = t_style.elapsed().as_micros() as u64;
         }
@@ -153,7 +174,7 @@ impl PageDocument {
 
     fn relayout_with_current_styles(&mut self) {
         let t_layout = Instant::now();
-        let layout_res = layout_document_ex(
+        let layout_res = layout_document_with_state(
             &self.dom,
             &self.styles,
             self.viewport_width,
@@ -161,11 +182,16 @@ impl PageDocument {
             &self.image_sizes,
             &self.form_values,
             self.focused_node,
+            &self.checked_nodes,
+            &self.select_values,
         );
         let layout_us = t_layout.elapsed().as_micros() as u64;
 
+        clamp_scroll_offsets(&layout_res.root, &mut self.scroll_offsets);
+
         let t_dl = Instant::now();
-        let display_commands = build_display_list(&layout_res.root, &self.styles);
+        let display_commands =
+            build_display_list_ex(&layout_res.root, &self.styles, &self.scroll_offsets);
         let display_list_us = t_dl.elapsed().as_micros() as u64;
 
         self.layout_root = layout_res.root;
@@ -184,13 +210,14 @@ impl PageDocument {
 
     fn recompute_styles_and_layout(&mut self) {
         let t_style = Instant::now();
-        self.styles = resolve_styles_ex(
+        self.styles = resolve_styles_with_state(
             &self.dom,
             &self.stylesheet,
             self.viewport_width,
             self.viewport_height,
             self.hovered_node,
             self.focused_node,
+            &self.checked_nodes,
         );
         self.metrics.style_us = t_style.elapsed().as_micros() as u64;
         self.relayout_with_current_styles();
@@ -206,23 +233,25 @@ impl PageDocument {
             return false;
         }
         let prev_affected = prev_hover.is_some_and(|nid| {
-            hover_chain_could_match(
+            hover_chain_could_match_with_state(
                 &self.dom,
                 &self.stylesheet,
                 nid,
                 self.viewport_width,
                 self.viewport_height,
                 self.focused_node,
+                &self.checked_nodes,
             )
         });
         let new_affected = new_hover.is_some_and(|nid| {
-            hover_chain_could_match(
+            hover_chain_could_match_with_state(
                 &self.dom,
                 &self.stylesheet,
                 nid,
                 self.viewport_width,
                 self.viewport_height,
                 self.focused_node,
+                &self.checked_nodes,
             )
         });
         if !prev_affected && !new_affected {
@@ -230,13 +259,14 @@ impl PageDocument {
         }
 
         let t_style = Instant::now();
-        let new_styles = resolve_styles_ex(
+        let new_styles = resolve_styles_with_state(
             &self.dom,
             &self.stylesheet,
             self.viewport_width,
             self.viewport_height,
             self.hovered_node,
             self.focused_node,
+            &self.checked_nodes,
         );
         let style_us = t_style.elapsed().as_micros() as u64;
         if new_styles == self.styles {
@@ -268,8 +298,55 @@ impl PageDocument {
         &self.metrics
     }
 
+    /// Positive `delta_y` scrolls down; returns true if an inner scrollable container moved.
+    pub fn scroll_element_at(
+        &mut self,
+        vp_x: f32,
+        vp_y: f32,
+        page_scroll_y: f32,
+        delta_y: f32,
+    ) -> bool {
+        if delta_y.abs() <= f32::EPSILON {
+            return false;
+        }
+        let chain = find_scrollable_chain_at_viewport(
+            &self.styles,
+            &self.layout_root,
+            vp_x,
+            vp_y,
+            page_scroll_y,
+            &self.scroll_offsets,
+        );
+        for (nid, max_y) in chain {
+            let old = self
+                .scroll_offsets
+                .get(&nid)
+                .copied()
+                .unwrap_or(0.0)
+                .clamp(0.0, max_y);
+            let new = (old + delta_y).clamp(0.0, max_y);
+            if (new - old).abs() > 0.01 {
+                self.scroll_offsets.insert(nid, new);
+                let t_dl = Instant::now();
+                self.display_commands =
+                    build_display_list_ex(&self.layout_root, &self.styles, &self.scroll_offsets);
+                self.metrics.display_list_us = t_dl.elapsed().as_micros() as u64;
+                self.metrics.display_commands = self.display_commands.len();
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn hit_test(&self, doc_x: f32, doc_y: f32) -> Option<HitTestResult> {
-        hit_test_layout(&self.dom, &self.styles, &self.layout_root, doc_x, doc_y)
+        hit_test_layout_with_scroll(
+            &self.dom,
+            &self.styles,
+            &self.layout_root,
+            doc_x,
+            doc_y,
+            &self.scroll_offsets,
+        )
     }
 
     pub fn hit_test_viewport(
@@ -278,24 +355,26 @@ impl PageDocument {
         vp_y: f32,
         scroll_y: f32,
     ) -> Option<HitTestResult> {
-        hit_test_viewport(
+        hit_test_viewport_with_scroll(
             &self.dom,
             &self.styles,
             &self.layout_root,
             vp_x,
             vp_y,
             scroll_y,
+            &self.scroll_offsets,
         )
     }
 
     pub fn cursor_is_pointer_at(&self, vp_x: f32, vp_y: f32, scroll_y: f32) -> bool {
-        let Some(nid) = hit_test_raw_element_viewport(
+        let Some(nid) = hit_test_raw_element_viewport_with_scroll(
             &self.dom,
             &self.styles,
             &self.layout_root,
             vp_x,
             vp_y,
             scroll_y,
+            &self.scroll_offsets,
         ) else {
             return false;
         };
@@ -303,13 +382,14 @@ impl PageDocument {
     }
 
     pub fn set_hover_at(&mut self, vp_x: f32, vp_y: f32, scroll_y: f32) -> bool {
-        let new_hover = hit_test_raw_element_viewport(
+        let new_hover = hit_test_raw_element_viewport_with_scroll(
             &self.dom,
             &self.styles,
             &self.layout_root,
             vp_x,
             vp_y,
             scroll_y,
+            &self.scroll_offsets,
         );
         self.set_hover_target(new_hover)
     }
@@ -322,13 +402,14 @@ impl PageDocument {
         vp_y: f32,
         scroll_y: f32,
     ) -> (bool, bool, Option<String>) {
-        let hover_el = hit_test_raw_element_viewport(
+        let hover_el = hit_test_raw_element_viewport_with_scroll(
             &self.dom,
             &self.styles,
             &self.layout_root,
             vp_x,
             vp_y,
             scroll_y,
+            &self.scroll_offsets,
         );
         let visual_changed = self.set_hover_target(hover_el);
         let cursor_pointer = hover_el
@@ -437,5 +518,38 @@ impl PageDocument {
     #[inline]
     pub fn dom_node_count(&self) -> usize {
         self.dom.node_count()
+    }
+}
+
+fn clamp_scroll_offsets(root: &LayoutBox, scroll_offsets: &mut HashMap<NodeId, f32>) {
+    if scroll_offsets.is_empty() {
+        return;
+    }
+    let mut max_by_node: HashMap<NodeId, f32> = HashMap::new();
+    collect_max_scrolls(root, &mut max_by_node);
+    scroll_offsets.retain(|nid, off| {
+        if let Some(&max_y) = max_by_node.get(nid) {
+            if max_y > 0.0 {
+                *off = off.clamp(0.0, max_y);
+                return true;
+            }
+        }
+        false
+    });
+}
+
+fn collect_max_scrolls(lb: &LayoutBox, out: &mut HashMap<NodeId, f32>) {
+    if lb.max_scroll_y > 0.0 {
+        if let Some(nid) = lb.node_id {
+            out.insert(nid, lb.max_scroll_y);
+        }
+    }
+    for c in &lb.children {
+        collect_max_scrolls(c, out);
+    }
+    for frag in &lb.inline_items {
+        if let layout::InlineFragment::InlineBox(ib) = frag {
+            collect_max_scrolls(ib, out);
+        }
     }
 }

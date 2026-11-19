@@ -117,3 +117,57 @@ fn custom_vars_cascade_inheritance_and_media_queries() {
     assert_eq!(narrow[card.0].background_color, Color::rgb(0xdc, 0x26, 0x26));
     assert_eq!(narrow[inner.0].color, Color::rgb(0xdc, 0x26, 0x26));
 }
+
+#[test]
+fn checked_pseudo_calc_em_rem_and_body_gradient_propagation() {
+    let html = r#"
+    <html>
+      <style>
+        html { font-size: 20px; }
+        body { font-size: 10px; background: linear-gradient(90deg, #112233, #445566); color: #abcdef; }
+        .calc { width: calc(2em + 1rem - 10% + 5vw); box-shadow: 0 4px 8px; }
+        input { border-color: #64748b; }
+        input:checked { border-color: #10b981; }
+      </style>
+      <body>
+        <div class="calc">Box</div>
+        <input id="c1" type="checkbox" checked />
+        <input id="c2" type="checkbox" />
+      </body>
+    </html>"#;
+    let dom = parse_html(html);
+    let sheet = parse_stylesheet(&dom.extract_styles());
+    let styles = resolve_styles_ex(&dom, &sheet, 1000.0, 800.0, None, None);
+
+    let html_id = dom.find_first_tag(dom.root, "html").unwrap();
+    let body_id = dom.find_first_tag(dom.root, "body").unwrap();
+    assert!(styles[html_id.0].background_image.is_some());
+    assert!(styles[body_id.0].background_image.is_none());
+
+    let calc_id = dom.find_first_tag(dom.root, "div").unwrap();
+    // 2em(20px) + 1rem(20px) + 5vw(50px) = 90px; percent = -10%
+    assert_eq!(
+        styles[calc_id.0].width,
+        LengthOrAuto::Length(Length::Calc(crate::engine::css::CalcLength {
+            px: 90.0,
+            percent: -10.0,
+            ..crate::engine::css::CalcLength::zero()
+        }))
+    );
+    assert!(styles[calc_id.0]
+        .box_shadow
+        .as_ref()
+        .is_some_and(|sh| sh.color.is_none()));
+
+    let c1 = dom.find_by_id("c1").unwrap();
+    let c2 = dom.find_by_id("c2").unwrap();
+    assert_eq!(styles[c1.0].border_color, Color::rgb(0x10, 0xb9, 0x81));
+    assert_ne!(styles[c2.0].border_color, Color::rgb(0x10, 0xb9, 0x81));
+
+    // Toggle checked state dynamically via resolve_styles_with_state
+    let mut checked = HashSet::new();
+    checked.insert(c2);
+    let flipped = resolve_styles_with_state(&dom, &sheet, 1000.0, 800.0, None, None, &checked);
+    assert_ne!(flipped[c1.0].border_color, Color::rgb(0x10, 0xb9, 0x81));
+    assert_eq!(flipped[c2.0].border_color, Color::rgb(0x10, 0xb9, 0x81));
+}

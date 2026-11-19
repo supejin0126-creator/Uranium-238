@@ -1,4 +1,5 @@
 mod chrome;
+mod frame;
 mod input;
 mod navigation;
 #[cfg(test)]
@@ -123,6 +124,7 @@ pub struct BrowserShell {
     dragging_selection: bool,
     drag_start_screen: (f32, f32),
     drag_moved: bool,
+    last_mouse_pos: (f32, f32),
     next_tab_id: u64,
     net_pool: Option<NetWorkerPool>,
     image_dims: HashMap<String, (u32, u32)>,
@@ -176,6 +178,7 @@ impl BrowserShell {
             dragging_selection: false,
             drag_start_screen: (0.0, 0.0),
             drag_moved: false,
+            last_mouse_pos: (0.0, 0.0),
             next_tab_id: 2,
             net_pool: None,
             image_dims: HashMap::new(),

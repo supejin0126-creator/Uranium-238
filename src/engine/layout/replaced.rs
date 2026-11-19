@@ -6,9 +6,9 @@ use super::text::{char_advance, measure_text};
 use super::{BoxType, InlineFragment, LayoutBox, LayoutContext};
 use crate::engine::arena::NodeId;
 use crate::engine::css::Position;
-use crate::engine::dom::ElementData;
+use crate::engine::dom::{DomTree, ElementData};
 use crate::engine::style::ComputedStyle;
-use crate::engine::{Color, Rect};
+use crate::engine::{Color, DisplayCommand, Rect};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn layout_image_node(
@@ -112,6 +112,7 @@ pub(super) fn layout_image_node(
         is_fixed: style.position == Position::Fixed,
         z_index,
         has_z_index,
+        max_scroll_y: 0.0,
         image_src: Some(src),
         children: Vec::new(),
         inline_items: Vec::new(),
@@ -136,6 +137,52 @@ pub(crate) fn is_check_input_type(ty: &str) -> bool {
 #[inline]
 pub(crate) fn is_non_text_input_type(ty: &str) -> bool {
     ty.eq_ignore_ascii_case("hidden") || is_button_input_type(ty) || is_check_input_type(ty)
+}
+
+/// Collects `(value, label)` pairs and initial selected index for a `<select>` element.
+pub(crate) fn collect_select_options(
+    dom: &DomTree,
+    select_id: NodeId,
+) -> (Vec<(String, String)>, usize) {
+    let mut opts = Vec::new();
+    let mut initial_selected = 0usize;
+    let mut stack = vec![select_id];
+    let mut children = Vec::new();
+    while let Some(id) = stack.pop() {
+        children.clear();
+        let mut c = dom.node(id).last_child;
+        while let Some(cid) = c {
+            children.push(cid);
+            c = dom.node(cid).prev_sibling;
+        }
+        for &cid in &children {
+            stack.push(cid);
+        }
+        if id != select_id {
+            if let Some(el) = dom.node(id).as_element() {
+                if el.tag == "option" {
+                    let raw_label = dom.collect_text(id).trim().to_owned();
+                    let val = el
+                        .attr("value")
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| raw_label.clone());
+                    let display = if raw_label.is_empty() {
+                        val.clone()
+                    } else {
+                        raw_label
+                    };
+                    if el.attr("selected").is_some() {
+                        initial_selected = opts.len();
+                    }
+                    opts.push((val, display));
+                }
+            }
+        }
+    }
+    if initial_selected >= opts.len() {
+        initial_selected = 0;
+    }
+    (opts, initial_selected)
 }
 
 #[inline]
@@ -196,25 +243,98 @@ pub(super) fn layout_form_control_node(
             14.0,
             ctx,
         );
-        if el.attr("checked").is_some() {
-            inline_items.push(InlineFragment::BoxBg {
-                node_id,
-                rect: Rect::new(
-                    geom.content_x + 3.0,
-                    geom.content_y + 3.0,
-                    (final_cw - 6.0).max(4.0),
-                    (final_ch - 6.0).max(4.0),
-                ),
-                bg_color: Color::rgb(37, 99, 235),
-                border_color: Color::rgba(0, 0, 0, 0),
-                border_width: 0.0,
-                border_radius: if ty.eq_ignore_ascii_case("radio") {
-                    6.0
-                } else {
-                    2.0
-                },
-            });
+        if ctx.checked_nodes.contains(&node_id) {
+            if ty.eq_ignore_ascii_case("radio") {
+                inline_items.push(InlineFragment::Vector(DisplayCommand::Circle {
+                    cx: geom.content_x + final_cw * 0.5,
+                    cy: geom.content_y + final_ch * 0.5,
+                    rx: ((final_cw - 6.0) * 0.5).max(3.0),
+                    ry: ((final_ch - 6.0) * 0.5).max(3.0),
+                    fill: Color::rgb(37, 99, 235),
+                    stroke: Color::rgba(0, 0, 0, 0),
+                    stroke_width: 0.0,
+                }));
+            } else {
+                inline_items.push(InlineFragment::Vector(DisplayCommand::SolidRect {
+                    rect: Rect::new(
+                        geom.box_x + geom.border.left,
+                        geom.box_y + geom.border.top,
+                        final_cw + geom.padding.horizontal(),
+                        final_ch + geom.padding.vertical(),
+                    ),
+                    color: Color::rgb(37, 99, 235),
+                    border_radius: 2.0,
+                }));
+                let x1 = geom.content_x + final_cw * 0.18;
+                let y1 = geom.content_y + final_ch * 0.52;
+                let xm = geom.content_x + final_cw * 0.42;
+                let ym = geom.content_y + final_ch * 0.78;
+                let x2 = geom.content_x + final_cw * 0.84;
+                let y2 = geom.content_y + final_ch * 0.24;
+                let chk_col = Color::rgb(255, 255, 255);
+                inline_items.push(InlineFragment::Vector(DisplayCommand::Line {
+                    x1,
+                    y1,
+                    x2: xm,
+                    y2: ym,
+                    color: chk_col,
+                    width: 2.0,
+                }));
+                inline_items.push(InlineFragment::Vector(DisplayCommand::Line {
+                    x1: xm,
+                    y1: ym,
+                    x2,
+                    y2,
+                    color: chk_col,
+                    width: 2.0,
+                }));
+            }
         }
+    } else if el.tag == "select" {
+        let (opts, init_idx) = collect_select_options(ctx.dom, node_id);
+        let sel_idx = ctx
+            .select_values
+            .get(&node_id)
+            .copied()
+            .unwrap_or(init_idx)
+            .min(opts.len().saturating_sub(1));
+        let sel_label = opts.get(sel_idx).map(|(_, lbl)| lbl.as_str()).unwrap_or("");
+        let arrow = " ▾";
+        let display_text = if sel_label.is_empty() {
+            "▾".to_owned()
+        } else {
+            format!("{sel_label}{arrow}")
+        };
+        let arrow_w = measure_text(arrow, style.font_size, style.bold);
+        let max_opt_w = opts
+            .iter()
+            .map(|(_, lbl)| measure_text(lbl, style.font_size, style.bold))
+            .fold(0.0_f32, f32::max);
+        let intrinsic_cw = (max_opt_w + arrow_w + 8.0).max(80.0);
+        final_cw = geom
+            .explicit_cw
+            .unwrap_or_else(|| intrinsic_cw.min(geom.available_cw));
+        final_ch = resolve_explicit_height(
+            style,
+            &geom.padding,
+            &geom.border,
+            forced_border_height,
+            containing_height,
+            style.line_height_px,
+            ctx,
+        );
+        let tw = measure_text(&display_text, style.font_size, style.bold);
+        let ty_pos = geom.content_y + ((final_ch - style.line_height_px) * 0.5).max(0.0);
+        inline_items.push(InlineFragment::Text {
+            node_id,
+            rect: Rect::new(geom.content_x, ty_pos, tw, style.line_height_px),
+            text: display_text,
+            color: style.color,
+            font_size: style.font_size,
+            bold: style.bold,
+            underline: false,
+            line_through: false,
+        });
     } else if is_button_input {
         let label = el
             .attr("value")
@@ -402,6 +522,7 @@ pub(super) fn layout_form_control_node(
         is_fixed: style.position == Position::Fixed,
         z_index,
         has_z_index,
+        max_scroll_y: 0.0,
         image_src: None,
         children: Vec::new(),
         inline_items,

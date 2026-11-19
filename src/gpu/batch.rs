@@ -13,7 +13,16 @@ pub struct QuadInstance {
     pub rect: [f32; 4],
     pub uv_rect: [f32; 4],
     pub color: [f32; 4],
-    /// `[mode (0=solid, 1=border, 2=glyph, 3=image), border_radius, border_width, 0.0]`
+    pub color2: [f32; 4],
+    /// `[mode, p1, p2, p3]`
+    /// - `0` = solid rounded rect: `[0.0, border_radius, 0.0, 0.0]`
+    /// - `1` = border: `[1.0, 0.0, border_width, 0.0]`
+    /// - `2` = glyph: `[2.0, 0.0, 0.0, 0.0]`
+    /// - `3` = image: `[3.0, border_radius, 0.0, 0.0]`
+    /// - `4` = box-shadow: `[4.0, border_radius, blur_radius, pad]`
+    /// - `5` = linear-gradient: `[5.0, border_radius, angle_rad, 0.0]`
+    /// - `6` = circle/ellipse: `[6.0, stroke_width, 0.0, 0.0]`
+    /// - `7` = line segment: `[7.0, half_width, 0.0, 0.0]`
     pub params: [f32; 4],
 }
 
@@ -138,53 +147,198 @@ impl BatchBuffer {
                     color,
                     border_radius,
                 } => {
-                    if current_scissor[2] == 0 || current_scissor[3] == 0 {
+                    if current_scissor[2] == 0
+                        || current_scissor[3] == 0
+                        || color.a == 0
+                        || rect.width <= 0.0
+                        || rect.height <= 0.0
+                    {
                         continue;
                     }
-                    if color.a == 0 || rect.width <= 0.0 || rect.height <= 0.0 {
-                        continue;
-                    }
-                    if current_image_slot.is_some() {
-                        Self::flush_batch(
-                            &mut self.batches,
-                            current_scissor,
-                            current_image_slot,
-                            batch_start,
-                            self.instances.len() as u32,
-                        );
-                        batch_start = self.instances.len() as u32;
-                        current_image_slot = None;
-                    }
+                    Self::ensure_non_image_batch(
+                        &mut self.batches,
+                        current_scissor,
+                        &mut current_image_slot,
+                        &mut batch_start,
+                        self.instances.len() as u32,
+                    );
                     self.instances.push(QuadInstance {
                         rect: [rect.x, rect.y, rect.width, rect.height],
                         uv_rect: [0.0; 4],
                         color: color.to_f32_array(),
+                        color2: [0.0; 4],
                         params: [0.0, *border_radius, 0.0, 0.0],
                     });
                 }
                 DisplayCommand::Border { rect, width, color } => {
-                    if current_scissor[2] == 0 || current_scissor[3] == 0 {
+                    if current_scissor[2] == 0
+                        || current_scissor[3] == 0
+                        || color.a == 0
+                        || *width <= 0.0
+                        || rect.width <= 0.0
+                        || rect.height <= 0.0
+                    {
                         continue;
                     }
-                    if color.a == 0 || *width <= 0.0 || rect.width <= 0.0 || rect.height <= 0.0 {
-                        continue;
-                    }
-                    if current_image_slot.is_some() {
-                        Self::flush_batch(
-                            &mut self.batches,
-                            current_scissor,
-                            current_image_slot,
-                            batch_start,
-                            self.instances.len() as u32,
-                        );
-                        batch_start = self.instances.len() as u32;
-                        current_image_slot = None;
-                    }
+                    Self::ensure_non_image_batch(
+                        &mut self.batches,
+                        current_scissor,
+                        &mut current_image_slot,
+                        &mut batch_start,
+                        self.instances.len() as u32,
+                    );
                     self.instances.push(QuadInstance {
                         rect: [rect.x, rect.y, rect.width, rect.height],
                         uv_rect: [0.0; 4],
                         color: color.to_f32_array(),
+                        color2: [0.0; 4],
                         params: [1.0, 0.0, *width, 0.0],
+                    });
+                }
+                DisplayCommand::BoxShadow {
+                    rect,
+                    offset_x,
+                    offset_y,
+                    blur_radius,
+                    spread_radius,
+                    border_radius,
+                    color,
+                } => {
+                    if current_scissor[2] == 0 || current_scissor[3] == 0 || color.a == 0 {
+                        continue;
+                    }
+                    let sx = rect.x + offset_x - spread_radius;
+                    let sy = rect.y + offset_y - spread_radius;
+                    let sw = (rect.width + 2.0 * spread_radius).max(0.0);
+                    let sh = (rect.height + 2.0 * spread_radius).max(0.0);
+                    if sw <= 0.0 || sh <= 0.0 {
+                        continue;
+                    }
+                    let blur = blur_radius.max(0.0);
+                    let pad = (blur * 1.5).ceil().max(1.0);
+                    let sr = (border_radius + spread_radius).max(0.0);
+                    Self::ensure_non_image_batch(
+                        &mut self.batches,
+                        current_scissor,
+                        &mut current_image_slot,
+                        &mut batch_start,
+                        self.instances.len() as u32,
+                    );
+                    self.instances.push(QuadInstance {
+                        rect: [sx - pad, sy - pad, sw + 2.0 * pad, sh + 2.0 * pad],
+                        uv_rect: [0.0; 4],
+                        color: color.to_f32_array(),
+                        color2: [0.0; 4],
+                        params: [4.0, sr, blur, pad],
+                    });
+                }
+                DisplayCommand::LinearGradient {
+                    rect,
+                    angle_deg,
+                    start_color,
+                    end_color,
+                    border_radius,
+                } => {
+                    if current_scissor[2] == 0
+                        || current_scissor[3] == 0
+                        || rect.width <= 0.0
+                        || rect.height <= 0.0
+                        || (start_color.a == 0 && end_color.a == 0)
+                    {
+                        continue;
+                    }
+                    Self::ensure_non_image_batch(
+                        &mut self.batches,
+                        current_scissor,
+                        &mut current_image_slot,
+                        &mut batch_start,
+                        self.instances.len() as u32,
+                    );
+                    self.instances.push(QuadInstance {
+                        rect: [rect.x, rect.y, rect.width, rect.height],
+                        uv_rect: [0.0; 4],
+                        color: start_color.to_f32_array(),
+                        color2: end_color.to_f32_array(),
+                        params: [5.0, *border_radius, angle_deg.to_radians(), 0.0],
+                    });
+                }
+                DisplayCommand::Circle {
+                    cx,
+                    cy,
+                    rx,
+                    ry,
+                    fill,
+                    stroke,
+                    stroke_width,
+                } => {
+                    let sw = if stroke.a > 0 && *stroke_width > 0.0 {
+                        *stroke_width
+                    } else {
+                        0.0
+                    };
+                    if current_scissor[2] == 0
+                        || current_scissor[3] == 0
+                        || *rx <= 0.0
+                        || *ry <= 0.0
+                        || (fill.a == 0 && sw <= 0.0)
+                    {
+                        continue;
+                    }
+                    let pad = sw * 0.5 + 1.0;
+                    Self::ensure_non_image_batch(
+                        &mut self.batches,
+                        current_scissor,
+                        &mut current_image_slot,
+                        &mut batch_start,
+                        self.instances.len() as u32,
+                    );
+                    self.instances.push(QuadInstance {
+                        rect: [
+                            cx - rx - pad,
+                            cy - ry - pad,
+                            (*rx + pad) * 2.0,
+                            (*ry + pad) * 2.0,
+                        ],
+                        uv_rect: [*rx, *ry, sw, 0.0],
+                        color: fill.to_f32_array(),
+                        color2: stroke.to_f32_array(),
+                        params: [6.0, sw, 0.0, 0.0],
+                    });
+                }
+                DisplayCommand::Line {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    color,
+                    width,
+                } => {
+                    if current_scissor[2] == 0
+                        || current_scissor[3] == 0
+                        || color.a == 0
+                        || *width <= 0.0
+                    {
+                        continue;
+                    }
+                    let half_w = (*width * 0.5).max(0.5);
+                    let pad = half_w + 1.5;
+                    let min_x = x1.min(*x2) - pad;
+                    let min_y = y1.min(*y2) - pad;
+                    let max_x = x1.max(*x2) + pad;
+                    let max_y = y1.max(*y2) + pad;
+                    Self::ensure_non_image_batch(
+                        &mut self.batches,
+                        current_scissor,
+                        &mut current_image_slot,
+                        &mut batch_start,
+                        self.instances.len() as u32,
+                    );
+                    self.instances.push(QuadInstance {
+                        rect: [min_x, min_y, max_x - min_x, max_y - min_y],
+                        uv_rect: [x1 - min_x, y1 - min_y, x2 - min_x, y2 - min_y],
+                        color: color.to_f32_array(),
+                        color2: [0.0; 4],
+                        params: [7.0, half_w, 0.0, 0.0],
                     });
                 }
                 DisplayCommand::Text {
@@ -194,10 +348,11 @@ impl BatchBuffer {
                     font_size,
                     bold,
                 } => {
-                    if current_scissor[2] == 0 || current_scissor[3] == 0 {
-                        continue;
-                    }
-                    if color.a == 0 || text.is_empty() {
+                    if current_scissor[2] == 0
+                        || current_scissor[3] == 0
+                        || color.a == 0
+                        || text.is_empty()
+                    {
                         continue;
                     }
                     let active_clip = *clip_stack.last().unwrap_or(&root_clip);
@@ -206,17 +361,13 @@ impl BatchBuffer {
                     {
                         continue;
                     }
-                    if current_image_slot.is_some() {
-                        Self::flush_batch(
-                            &mut self.batches,
-                            current_scissor,
-                            current_image_slot,
-                            batch_start,
-                            self.instances.len() as u32,
-                        );
-                        batch_start = self.instances.len() as u32;
-                        current_image_slot = None;
-                    }
+                    Self::ensure_non_image_batch(
+                        &mut self.batches,
+                        current_scissor,
+                        &mut current_image_slot,
+                        &mut batch_start,
+                        self.instances.len() as u32,
+                    );
 
                     self.glyph_scratch.clear();
                     font_atlas.layout_text_run(
@@ -233,6 +384,7 @@ impl BatchBuffer {
                             rect: [g.x, g.y, g.w, g.h],
                             uv_rect: g.uv,
                             color: rgba,
+                            color2: [0.0; 4],
                             params: [2.0, 0.0, 0.0, 0.0],
                         });
                     }
@@ -266,25 +418,23 @@ impl BatchBuffer {
                             rect: [rect.x, rect.y, rect.width, rect.height],
                             uv_rect: [0.0, 0.0, 1.0, 1.0],
                             color: [1.0, 1.0, 1.0, 1.0],
+                            color2: [0.0; 4],
                             params: [3.0, *border_radius, 0.0, 0.0],
                         });
                     } else {
                         // Subtle placeholder card until async image decode completes.
-                        if current_image_slot.is_some() {
-                            Self::flush_batch(
-                                &mut self.batches,
-                                current_scissor,
-                                current_image_slot,
-                                batch_start,
-                                self.instances.len() as u32,
-                            );
-                            batch_start = self.instances.len() as u32;
-                            current_image_slot = None;
-                        }
+                        Self::ensure_non_image_batch(
+                            &mut self.batches,
+                            current_scissor,
+                            &mut current_image_slot,
+                            &mut batch_start,
+                            self.instances.len() as u32,
+                        );
                         self.instances.push(QuadInstance {
                             rect: [rect.x, rect.y, rect.width, rect.height],
                             uv_rect: [0.0; 4],
                             color: Color::rgba(30, 41, 59, 180).to_f32_array(),
+                            color2: [0.0; 4],
                             params: [0.0, *border_radius, 0.0, 0.0],
                         });
                     }
@@ -299,6 +449,20 @@ impl BatchBuffer {
             batch_start,
             self.instances.len() as u32,
         );
+    }
+
+    fn ensure_non_image_batch(
+        batches: &mut Vec<DrawBatch>,
+        scissor: [u32; 4],
+        current_image_slot: &mut Option<usize>,
+        batch_start: &mut u32,
+        cur_len: u32,
+    ) {
+        if current_image_slot.is_some() {
+            Self::flush_batch(batches, scissor, *current_image_slot, *batch_start, cur_len);
+            *batch_start = cur_len;
+            *current_image_slot = None;
+        }
     }
 
     fn flush_batch(

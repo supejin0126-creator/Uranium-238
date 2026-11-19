@@ -1,14 +1,27 @@
+use std::collections::HashMap;
+
+use crate::engine::arena::NodeId;
 use crate::engine::css::{Length, Overflow, Visibility};
 use crate::engine::layout::{
-    collect_fixed_boxes, ordered_child_indices, BoxType, InlineFragment, LayoutBox,
+    collect_fixed_boxes, ordered_child_indices, BoxType, EdgeOffsets, InlineFragment, LayoutBox,
 };
 use crate::engine::style::ComputedStyle;
 use crate::engine::{Color, DisplayCommand, Rect};
 
 /// Generates a flat, paint-ordered [`DisplayCommand`] list from a laid-out tree.
 pub fn build_display_list(root: &LayoutBox, styles: &[ComputedStyle]) -> Vec<DisplayCommand> {
+    let empty = HashMap::new();
+    build_display_list_ex(root, styles, &empty)
+}
+
+/// Generates a paint-ordered [`DisplayCommand`] list applying per-element inner `scroll_offsets`.
+pub fn build_display_list_ex(
+    root: &LayoutBox,
+    styles: &[ComputedStyle],
+    scroll_offsets: &HashMap<NodeId, f32>,
+) -> Vec<DisplayCommand> {
     let mut cmds = Vec::with_capacity(128);
-    paint_box(root, styles, false, &mut cmds);
+    paint_box(root, styles, 0.0, scroll_offsets, false, &mut cmds);
 
     let mut fixed = Vec::new();
     collect_fixed_boxes(root, &mut fixed);
@@ -16,7 +29,7 @@ pub fn build_display_list(root: &LayoutBox, styles: &[ComputedStyle]) -> Vec<Dis
         fixed.sort_by_key(|&(z, ord, _)| (z, ord));
         cmds.push(DisplayCommand::PushFixed);
         for (_, _, fbox) in fixed {
-            paint_box(fbox, styles, true, &mut cmds);
+            paint_box(fbox, styles, 0.0, scroll_offsets, true, &mut cmds);
         }
         cmds.push(DisplayCommand::PopFixed);
     }
@@ -37,13 +50,100 @@ fn resolve_radius(st: &ComputedStyle, rect: Rect) -> f32 {
     match st.border_radius {
         Length::Px(r) => r.max(0.0),
         Length::Percent(p) => rect.width.min(rect.height) * (p / 100.0),
+        Length::Calc(c) => c.eval(rect.width.min(rect.height), 1280.0, 800.0).max(0.0),
         _ => 0.0,
+    }
+}
+
+#[inline]
+fn shift_rect_y(mut r: Rect, dy: f32) -> Rect {
+    r.y += dy;
+    r
+}
+
+fn push_vector_cmd_shifted(cmd: &DisplayCommand, dy: f32, opacity: f32, cmds: &mut Vec<DisplayCommand>) {
+    match cmd.clone() {
+        DisplayCommand::SolidRect {
+            mut rect,
+            color,
+            border_radius,
+        } => {
+            rect.y += dy;
+            let c = scale_alpha(color, opacity);
+            if c.a > 0 {
+                cmds.push(DisplayCommand::SolidRect {
+                    rect,
+                    color: c,
+                    border_radius,
+                });
+            }
+        }
+        DisplayCommand::Border { rect: mut r, width, color } => {
+            r.y += dy;
+            let c = scale_alpha(color, opacity);
+            if c.a > 0 {
+                cmds.push(DisplayCommand::Border {
+                    rect: r,
+                    width,
+                    color: c,
+                });
+            }
+        }
+        DisplayCommand::Circle {
+            cx,
+            mut cy,
+            rx,
+            ry,
+            fill,
+            stroke,
+            stroke_width,
+        } => {
+            cy += dy;
+            let fill = scale_alpha(fill, opacity);
+            let stroke = scale_alpha(stroke, opacity);
+            if fill.a > 0 || (stroke.a > 0 && stroke_width > 0.0) {
+                cmds.push(DisplayCommand::Circle {
+                    cx,
+                    cy,
+                    rx,
+                    ry,
+                    fill,
+                    stroke,
+                    stroke_width,
+                });
+            }
+        }
+        DisplayCommand::Line {
+            x1,
+            mut y1,
+            x2,
+            mut y2,
+            color,
+            width,
+        } => {
+            y1 += dy;
+            y2 += dy;
+            let color = scale_alpha(color, opacity);
+            if color.a > 0 && width > 0.0 {
+                cmds.push(DisplayCommand::Line {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    color,
+                    width,
+                });
+            }
+        }
+        other => cmds.push(other),
     }
 }
 
 fn paint_box(
     lb: &LayoutBox,
     styles: &[ComputedStyle],
+    scroll_y: f32,
+    scroll_offsets: &HashMap<NodeId, f32>,
     allow_fixed: bool,
     cmds: &mut Vec<DisplayCommand>,
 ) {
@@ -54,29 +154,66 @@ fn paint_box(
     let style = lb.node_id.map(|id| &styles[id.0]);
     let visible = style.map(|s| s.visibility == Visibility::Visible).unwrap_or(true);
     let opacity = style.map(|s| s.effective_opacity).unwrap_or(1.0);
-    let overflow_clip = lb.box_type == BoxType::FormControl
+    let is_scrollable_box = lb.max_scroll_y > 0.0
+        && style.is_some_and(|s| matches!(s.overflow, Overflow::Scroll | Overflow::Auto));
+    let overflow_clip = matches!(lb.box_type, BoxType::FormControl | BoxType::Svg)
         || style
-            .map(|s| matches!(s.overflow, Overflow::Hidden | Overflow::Scroll | Overflow::Auto))
-            .unwrap_or(false);
+            .is_some_and(|s| matches!(s.overflow, Overflow::Hidden | Overflow::Scroll | Overflow::Auto));
+
+    let box_rect = shift_rect_y(lb.rect, -scroll_y);
+    let pad_rect = shift_rect_y(lb.padding_rect, -scroll_y);
+    let content_rect = shift_rect_y(lb.content_rect, -scroll_y);
 
     if visible {
         if let Some(st) = style {
-            let radius = resolve_radius(st, lb.rect);
+            let radius = resolve_radius(st, box_rect);
+            if let Some(sh) = st.box_shadow.as_deref() {
+                if box_rect.width > 0.0 && box_rect.height > 0.0 {
+                    let sh_col = scale_alpha(sh.color.unwrap_or(st.color), opacity);
+                    if sh_col.a > 0 {
+                        cmds.push(DisplayCommand::BoxShadow {
+                            rect: box_rect,
+                            offset_x: sh.offset_x,
+                            offset_y: sh.offset_y,
+                            blur_radius: sh.blur_radius,
+                            spread_radius: sh.spread_radius,
+                            border_radius: radius,
+                            color: sh_col,
+                        });
+                    }
+                }
+            }
+
             let bg = scale_alpha(st.background_color, opacity);
-            if bg.a > 0 && lb.rect.width > 0.0 && lb.rect.height > 0.0 {
+            if bg.a > 0 && box_rect.width > 0.0 && box_rect.height > 0.0 {
                 cmds.push(DisplayCommand::SolidRect {
-                    rect: lb.rect,
+                    rect: box_rect,
                     color: bg,
                     border_radius: radius,
                 });
             }
 
+            if let Some(lg) = st.background_image.as_deref() {
+                if box_rect.width > 0.0 && box_rect.height > 0.0 {
+                    let c1 = scale_alpha(lg.start_color, opacity);
+                    let c2 = scale_alpha(lg.end_color, opacity);
+                    if c1.a > 0 || c2.a > 0 {
+                        cmds.push(DisplayCommand::LinearGradient {
+                            rect: box_rect,
+                            angle_deg: lg.angle_deg,
+                            start_color: c1,
+                            end_color: c2,
+                            border_radius: radius,
+                        });
+                    }
+                }
+            }
+
             if lb.box_type == BoxType::Image {
                 if let Some(ref src) = lb.image_src {
-                    if !src.is_empty() && lb.content_rect.width > 0.0 && lb.content_rect.height > 0.0
-                    {
+                    if !src.is_empty() && content_rect.width > 0.0 && content_rect.height > 0.0 {
                         cmds.push(DisplayCommand::Image {
-                            rect: lb.content_rect,
+                            rect: content_rect,
                             src: src.clone(),
                             border_radius: radius,
                         });
@@ -84,15 +221,28 @@ fn paint_box(
                 }
             }
 
-            paint_borders(lb, scale_alpha(st.border_color, opacity), cmds);
+            paint_borders(
+                box_rect,
+                lb.border,
+                scale_alpha(st.border_color, opacity),
+                cmds,
+            );
         }
     }
 
     if overflow_clip {
-        cmds.push(DisplayCommand::PushClip {
-            rect: lb.padding_rect,
-        });
+        cmds.push(DisplayCommand::PushClip { rect: pad_rect });
     }
+
+    let inner_scroll = if is_scrollable_box {
+        lb.node_id
+            .and_then(|id| scroll_offsets.get(&id).copied())
+            .unwrap_or(0.0)
+            .clamp(0.0, lb.max_scroll_y)
+    } else {
+        0.0
+    };
+    let child_scroll = scroll_y + inner_scroll;
 
     for frag in &lb.inline_items {
         match frag {
@@ -105,16 +255,17 @@ fn paint_box(
                 ..
             } => {
                 if visible {
-                    if bg_color.a > 0 && rect.width > 0.0 && rect.height > 0.0 {
+                    let r = shift_rect_y(*rect, -child_scroll);
+                    if bg_color.a > 0 && r.width > 0.0 && r.height > 0.0 {
                         cmds.push(DisplayCommand::SolidRect {
-                            rect: *rect,
+                            rect: r,
                             color: *bg_color,
                             border_radius: *border_radius,
                         });
                     }
                     if *border_width > 0.0 && border_color.a > 0 {
                         cmds.push(DisplayCommand::Border {
-                            rect: *rect,
+                            rect: r,
                             width: *border_width,
                             color: *border_color,
                         });
@@ -136,8 +287,9 @@ fn paint_box(
                     let text_op = styles[node_id.0].effective_opacity;
                     let col = scale_alpha(*color, text_op);
                     if col.a > 0 {
+                        let r = shift_rect_y(*rect, -child_scroll);
                         cmds.push(DisplayCommand::Text {
-                            rect: *rect,
+                            rect: r,
                             text: text.clone(),
                             color: col,
                             font_size: *font_size,
@@ -145,24 +297,14 @@ fn paint_box(
                         });
                         if *underline {
                             cmds.push(DisplayCommand::SolidRect {
-                                rect: Rect::new(
-                                    rect.x,
-                                    rect.y + font_size + 1.0,
-                                    rect.width,
-                                    1.0,
-                                ),
+                                rect: Rect::new(r.x, r.y + font_size + 1.0, r.width, 1.0),
                                 color: col,
                                 border_radius: 0.0,
                             });
                         }
                         if *line_through {
                             cmds.push(DisplayCommand::SolidRect {
-                                rect: Rect::new(
-                                    rect.x,
-                                    rect.y + font_size * 0.55,
-                                    rect.width,
-                                    1.0,
-                                ),
+                                rect: Rect::new(r.x, r.y + font_size * 0.55, r.width, 1.0),
                                 color: col,
                                 border_radius: 0.0,
                             });
@@ -171,13 +313,46 @@ fn paint_box(
                 }
             }
             InlineFragment::InlineBox(ib) => {
-                paint_box(ib, styles, allow_fixed, cmds);
+                paint_box(ib, styles, child_scroll, scroll_offsets, allow_fixed, cmds);
+            }
+            InlineFragment::Vector(vcmd) => {
+                if visible {
+                    push_vector_cmd_shifted(vcmd, -child_scroll, opacity, cmds);
+                }
             }
         }
     }
 
     for idx in ordered_child_indices(&lb.children, styles) {
-        paint_box(&lb.children[idx], styles, allow_fixed, cmds);
+        paint_box(
+            &lb.children[idx],
+            styles,
+            child_scroll,
+            scroll_offsets,
+            allow_fixed,
+            cmds,
+        );
+    }
+
+    if visible && is_scrollable_box && pad_rect.width > 10.0 && pad_rect.height > 10.0 {
+        let track_h = (pad_rect.height - 4.0).max(4.0);
+        let track_x = pad_rect.x + pad_rect.width - 6.0;
+        let track_y = pad_rect.y + 2.0;
+        let ratio = (pad_rect.height / (pad_rect.height + lb.max_scroll_y)).clamp(0.1, 1.0);
+        let thumb_h = (track_h * ratio).max(16.0_f32.min(track_h));
+        let thumb_y = track_y + (track_h - thumb_h) * (inner_scroll / lb.max_scroll_y);
+        let track_col = scale_alpha(Color::rgba(15, 23, 42, 96), opacity);
+        let thumb_col = scale_alpha(Color::rgba(148, 163, 184, 185), opacity);
+        cmds.push(DisplayCommand::SolidRect {
+            rect: Rect::new(track_x, track_y, 4.0, track_h),
+            color: track_col,
+            border_radius: 2.0,
+        });
+        cmds.push(DisplayCommand::SolidRect {
+            rect: Rect::new(track_x, thumb_y, 4.0, thumb_h),
+            color: thumb_col,
+            border_radius: 2.0,
+        });
     }
 
     if overflow_clip {
@@ -185,11 +360,10 @@ fn paint_box(
     }
 }
 
-fn paint_borders(lb: &LayoutBox, color: Color, cmds: &mut Vec<DisplayCommand>) {
-    if color.a == 0 || lb.rect.width <= 0.0 || lb.rect.height <= 0.0 {
+fn paint_borders(rect: Rect, b: EdgeOffsets, color: Color, cmds: &mut Vec<DisplayCommand>) {
+    if color.a == 0 || rect.width <= 0.0 || rect.height <= 0.0 {
         return;
     }
-    let b = lb.border;
     if b.top <= 0.0 && b.right <= 0.0 && b.bottom <= 0.0 && b.left <= 0.0 {
         return;
     }
@@ -199,7 +373,7 @@ fn paint_borders(lb: &LayoutBox, color: Color, cmds: &mut Vec<DisplayCommand>) {
         && b.top > 0.0
     {
         cmds.push(DisplayCommand::Border {
-            rect: lb.rect,
+            rect,
             width: b.top,
             color,
         });
@@ -207,7 +381,7 @@ fn paint_borders(lb: &LayoutBox, color: Color, cmds: &mut Vec<DisplayCommand>) {
     }
     if b.top > 0.0 {
         cmds.push(DisplayCommand::SolidRect {
-            rect: Rect::new(lb.rect.x, lb.rect.y, lb.rect.width, b.top),
+            rect: Rect::new(rect.x, rect.y, rect.width, b.top),
             color,
             border_radius: 0.0,
         });
@@ -215,9 +389,9 @@ fn paint_borders(lb: &LayoutBox, color: Color, cmds: &mut Vec<DisplayCommand>) {
     if b.bottom > 0.0 {
         cmds.push(DisplayCommand::SolidRect {
             rect: Rect::new(
-                lb.rect.x,
-                lb.rect.y + lb.rect.height - b.bottom,
-                lb.rect.width,
+                rect.x,
+                rect.y + rect.height - b.bottom,
+                rect.width,
                 b.bottom,
             ),
             color,
@@ -226,19 +400,14 @@ fn paint_borders(lb: &LayoutBox, color: Color, cmds: &mut Vec<DisplayCommand>) {
     }
     if b.left > 0.0 {
         cmds.push(DisplayCommand::SolidRect {
-            rect: Rect::new(lb.rect.x, lb.rect.y, b.left, lb.rect.height),
+            rect: Rect::new(rect.x, rect.y, b.left, rect.height),
             color,
             border_radius: 0.0,
         });
     }
     if b.right > 0.0 {
         cmds.push(DisplayCommand::SolidRect {
-            rect: Rect::new(
-                lb.rect.x + lb.rect.width - b.right,
-                lb.rect.y,
-                b.right,
-                lb.rect.height,
-            ),
+            rect: Rect::new(rect.x + rect.width - b.right, rect.y, b.right, rect.height),
             color,
             border_radius: 0.0,
         });
@@ -329,5 +498,78 @@ mod tests {
             .position(|c| matches!(c, DisplayCommand::SolidRect { color, .. } if *color == Color::rgb(255, 0, 0)))
             .unwrap();
         assert!(back_pos < front_pos);
+    }
+
+    #[test]
+    fn emits_box_shadow_linear_gradient_current_color_and_scrollbar() {
+        let html = r#"
+        <html>
+          <style>
+            body { margin: 0; }
+            .card {
+              color: #0ea5e9;
+              box-shadow: 0 8px 16px 2px;
+              background: linear-gradient(135deg, #1d4ed8, #0891b2);
+              border-radius: 12px;
+              width: 220px;
+              height: 60px;
+              overflow: auto;
+            }
+            .tall { height: 240px; }
+          </style>
+          <body>
+            <div class="card"><div class="tall">ScrollMe</div></div>
+          </body>
+        </html>"#;
+        let dom = parse_html(html);
+        let sheet = parse_stylesheet(&dom.extract_styles());
+        let styles = resolve_styles(&dom, &sheet);
+        let layout = layout_document(&dom, &styles, 800.0, 600.0);
+        let card_id = dom.find_first_tag(dom.root, "div").unwrap();
+
+        let mut offsets = HashMap::new();
+        offsets.insert(card_id, 40.0);
+        let cmds = build_display_list_ex(&layout.root, &styles, &offsets);
+
+        let shadow_idx = cmds
+            .iter()
+            .position(|c| {
+                matches!(
+                    c,
+                    DisplayCommand::BoxShadow { color, blur_radius, .. }
+                        if *color == Color::rgb(0x0e, 0xa5, 0xe9) && (*blur_radius - 16.0).abs() < 0.01
+                )
+            })
+            .expect("BoxShadow must emit with currentColor fallback");
+        let grad_idx = cmds
+            .iter()
+            .position(|c| matches!(c, DisplayCommand::LinearGradient { angle_deg, .. } if (*angle_deg - 135.0).abs() < 0.01))
+            .expect("LinearGradient must emit");
+        assert!(shadow_idx < grad_idx, "box-shadow must paint before background gradient");
+
+        // Inner text shifted up by scroll offset 40px
+        let cmds_zero = build_display_list(&layout.root, &styles);
+        let y0 = cmds_zero
+            .iter()
+            .find_map(|c| match c {
+                DisplayCommand::Text { rect, text, .. } if text == "ScrollMe" => Some(rect.y),
+                _ => None,
+            })
+            .unwrap();
+        let y40 = cmds
+            .iter()
+            .find_map(|c| match c {
+                DisplayCommand::Text { rect, text, .. } if text == "ScrollMe" => Some(rect.y),
+                _ => None,
+            })
+            .unwrap();
+        assert!((y0 - y40 - 40.0).abs() < 0.1);
+
+        // Slim scrollbar track/thumb rendered inside clip (width=4px)
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            DisplayCommand::SolidRect { rect, border_radius, .. }
+                if (rect.width - 4.0).abs() < 0.01 && (*border_radius - 2.0).abs() < 0.01
+        )));
     }
 }

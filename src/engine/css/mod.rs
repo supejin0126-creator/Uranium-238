@@ -1,4 +1,6 @@
+mod calc;
 mod colors;
+mod effects;
 mod media;
 mod parser;
 mod properties;
@@ -7,7 +9,12 @@ mod values;
 #[cfg(test)]
 mod tests;
 
+pub use calc::CalcLength;
 pub use colors::parse_color;
+pub use effects::{
+    BoxShadow, BoxShadowSpec, GridAutoRepeat, GridPlacement, GridTemplate, GridTrack,
+    GridTrackBound, LinearGradient,
+};
 pub use media::{MediaBranch, MediaQuery, MediaTerm};
 pub use parser::{parse_inline_declarations, parse_selector_list, parse_stylesheet};
 pub use properties::expand_property_resolved;
@@ -57,6 +64,7 @@ pub enum PseudoClass {
     Link,
     Hover,
     Focus,
+    Checked,
     NeverMatch, // :active, :visited, ::before, ::after, etc.
 }
 
@@ -91,6 +99,7 @@ pub enum Length {
     Rem(f32),
     Vw(f32),
     Vh(f32),
+    Calc(CalcLength),
 }
 
 impl Length {
@@ -113,6 +122,8 @@ pub enum Display {
     InlineBlock,
     Flex,
     InlineFlex,
+    Grid,
+    InlineGrid,
     Table,
     TableRowGroup,
     TableRow,
@@ -268,6 +279,12 @@ pub enum Property {
     BorderColor(Color),
     BorderRadius(Length),
     BackgroundColor(Color),
+    BackgroundImage(Option<LinearGradient>),
+    BoxShadow(Option<BoxShadowSpec>),
+    GridTemplateColumns(GridTemplate),
+    GridTemplateRows(GridTemplate),
+    GridColumn(GridPlacement),
+    GridRow(GridPlacement),
     Color(Color),
     Opacity(f32),
     FontSize(Length),

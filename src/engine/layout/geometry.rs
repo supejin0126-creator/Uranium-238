@@ -1,5 +1,5 @@
-use super::{EdgeOffsets, LayoutContext};
-use crate::engine::css::{BoxSizing, Length, LengthOrAuto, Position, ZIndex};
+use super::{EdgeOffsets, InlineFragment, LayoutBox, LayoutContext};
+use crate::engine::css::{BoxSizing, Length, LengthOrAuto, Overflow, Position, ZIndex};
 use crate::engine::style::ComputedStyle;
 
 #[inline]
@@ -11,7 +11,38 @@ pub(super) fn resolve_len(len: Length, pct_base: f32, ctx: &LayoutContext) -> f3
         Length::Vh(v) => ctx.viewport_height * (v / 100.0),
         Length::Em(e) => e * 16.0,
         Length::Rem(r) => r * 16.0,
+        Length::Calc(c) => c.eval(pct_base, ctx.viewport_width, ctx.viewport_height),
     }
+}
+
+#[inline]
+pub(super) fn finalize_scroll_extent(lb: &mut LayoutBox, style: &ComputedStyle) {
+    if !matches!(style.overflow, Overflow::Scroll | Overflow::Auto)
+        || (lb.children.is_empty() && lb.inline_items.is_empty())
+    {
+        lb.max_scroll_y = 0.0;
+        return;
+    }
+    let mut max_bottom = lb.content_rect.y;
+    for child in &lb.children {
+        if !child.is_fixed {
+            max_bottom = max_bottom.max(child.rect.y + child.rect.height + child.margin.bottom);
+        }
+    }
+    for frag in &lb.inline_items {
+        match frag {
+            InlineFragment::BoxBg { rect, .. } | InlineFragment::Text { rect, .. } => {
+                max_bottom = max_bottom.max(rect.y + rect.height);
+            }
+            InlineFragment::InlineBox(ib) if !ib.is_fixed => {
+                max_bottom = max_bottom.max(ib.rect.y + ib.rect.height + ib.margin.bottom);
+            }
+            InlineFragment::InlineBox(_) | InlineFragment::Vector(_) => {}
+        }
+    }
+    let content_end = max_bottom + lb.padding.bottom;
+    let view_end = lb.padding_rect.y + lb.padding_rect.height;
+    lb.max_scroll_y = (content_end - view_end).max(0.0);
 }
 
 #[inline]
@@ -246,6 +277,13 @@ fn resolve_height_len(
 ) -> Option<f32> {
     match len {
         Length::Percent(p) => containing_height.map(|ch| ch * (p / 100.0)),
+        Length::Calc(c) => {
+            if c.percent != 0.0 {
+                containing_height.map(|ch| c.eval(ch, ctx.viewport_width, ctx.viewport_height))
+            } else {
+                Some(c.eval(0.0, ctx.viewport_width, ctx.viewport_height))
+            }
+        }
         _ => Some(resolve_len(len, 0.0, ctx)),
     }
 }

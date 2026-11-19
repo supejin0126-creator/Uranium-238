@@ -1,13 +1,18 @@
 use super::colors::parse_color;
+use super::effects::{
+    parse_box_shadow, parse_grid_placement, parse_grid_template, parse_linear_gradient,
+};
 use super::values::{
     contains_ci, parse_background_color_fallback, parse_border_shorthand, parse_font_size,
     parse_four_lengths, parse_four_lengths_or_auto, parse_length, parse_length_or_auto,
+    split_ws_respecting_parens,
 };
 use super::{
     AlignItems, AlignSelf, BoxSizing, Cursor, Declaration, Display, FlexDirection, FlexWrap,
     JustifyContent, Length, LengthOrAuto, LineHeightValue, ListStyleType, Overflow, Position,
     Property, TextAlign, TextDecoration, Visibility, WhiteSpace, ZIndex,
 };
+use crate::engine::Color;
 
 pub fn expand_property_resolved(
     name: &str,
@@ -35,6 +40,10 @@ pub fn expand_property_resolved(
                 Some(Display::Flex)
             } else if val.eq_ignore_ascii_case("inline-flex") {
                 Some(Display::InlineFlex)
+            } else if val.eq_ignore_ascii_case("grid") {
+                Some(Display::Grid)
+            } else if val.eq_ignore_ascii_case("inline-grid") {
+                Some(Display::InlineGrid)
             } else if val.eq_ignore_ascii_case("table") {
                 Some(Display::Table)
             } else if val.eq_ignore_ascii_case("table-row-group")
@@ -283,7 +292,10 @@ pub fn expand_property_resolved(
             }
         }
         "border-radius" => {
-            let first = val.split_whitespace().next().unwrap_or(val);
+            let first = split_ws_respecting_parens(val)
+                .into_iter()
+                .next()
+                .unwrap_or(val);
             if let Some(v) = parse_length(first) {
                 push(Property::BorderRadius(v));
             }
@@ -293,9 +305,28 @@ pub fn expand_property_resolved(
                 push(Property::BackgroundColor(c));
             }
         }
+        "background-image" => {
+            if val.eq_ignore_ascii_case("none") {
+                push(Property::BackgroundImage(None));
+            } else if let Some(lg) = parse_linear_gradient(val) {
+                push(Property::BackgroundImage(Some(lg)));
+            }
+        }
         "background" => {
-            if let Some(c) = parse_background_color_fallback(val) {
+            if val.eq_ignore_ascii_case("none") {
+                push(Property::BackgroundColor(Color::rgba(0, 0, 0, 0)));
+                push(Property::BackgroundImage(None));
+            } else if let Some(lg) = parse_linear_gradient(val) {
+                push(Property::BackgroundColor(Color::rgba(0, 0, 0, 0)));
+                push(Property::BackgroundImage(Some(lg)));
+            } else if let Some(c) = parse_background_color_fallback(val) {
                 push(Property::BackgroundColor(c));
+                push(Property::BackgroundImage(None));
+            }
+        }
+        "box-shadow" => {
+            if let Some(sh) = parse_box_shadow(val) {
+                push(Property::BoxShadow(sh));
             }
         }
         "color" => {
@@ -472,7 +503,7 @@ pub fn expand_property_resolved(
             }
         }
         "flex" => {
-            let parts: Vec<&str> = val.split_whitespace().collect();
+            let parts = split_ws_respecting_parens(val);
             if parts.len() == 1 {
                 if parts[0].eq_ignore_ascii_case("none") {
                     push(Property::FlexGrow(0.0));
@@ -511,8 +542,8 @@ pub fn expand_property_resolved(
                 }
             }
         }
-        "gap" => {
-            let parts: Vec<&str> = val.split_whitespace().collect();
+        "gap" | "grid-gap" => {
+            let parts = split_ws_respecting_parens(val);
             if parts.len() == 1 {
                 if let Some(g) = parse_length(parts[0]) {
                     push(Property::RowGap(g));
@@ -527,14 +558,34 @@ pub fn expand_property_resolved(
                 }
             }
         }
-        "row-gap" => {
+        "row-gap" | "grid-row-gap" => {
             if let Some(g) = parse_length(val) {
                 push(Property::RowGap(g));
             }
         }
-        "column-gap" => {
+        "column-gap" | "grid-column-gap" => {
             if let Some(g) = parse_length(val) {
                 push(Property::ColumnGap(g));
+            }
+        }
+        "grid-template-columns" => {
+            if let Some(gt) = parse_grid_template(val) {
+                push(Property::GridTemplateColumns(gt));
+            }
+        }
+        "grid-template-rows" => {
+            if let Some(gt) = parse_grid_template(val) {
+                push(Property::GridTemplateRows(gt));
+            }
+        }
+        "grid-column" => {
+            if let Some(gp) = parse_grid_placement(val) {
+                push(Property::GridColumn(gp));
+            }
+        }
+        "grid-row" => {
+            if let Some(gp) = parse_grid_placement(val) {
+                push(Property::GridRow(gp));
             }
         }
         _ => {}

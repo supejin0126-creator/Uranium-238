@@ -237,3 +237,57 @@ fn close_tab_requeues_evicted_images_for_remaining_tab() {
         "closing active tab must re-queue GPU-evicted images for the surviving active tab"
     );
 }
+
+#[test]
+fn inner_scroll_absorbs_wheel_before_outer_page_and_chains_at_limit() {
+    let html = r#"<!DOCTYPE html>
+<html><body style="margin: 0; padding: 16px;">
+  <div style="width: 300px; height: 80px; overflow: auto; border: 1px solid #334155;">
+    <p>Inner Line 01</p><p>Inner Line 02</p><p>Inner Line 03</p>
+    <p>Inner Line 04</p><p>Inner Line 05</p><p>Inner Line 06</p>
+    <p>Inner Line 07</p><p>Inner Line 08</p><p>Inner Line 09</p>
+  </div>
+  <div style="height: 1400px;">Outer Spacer</div>
+</body></html>"#;
+
+    let mut shell = BrowserShell::new("twfwb://welcome", 1024.0, 768.0);
+    shell.active_mut().doc = PageDocument::render_page(html, "", 1024.0, 666.0);
+
+    let find_line1_y = |sh: &BrowserShell| {
+        sh.active()
+            .doc
+            .display_list()
+            .iter()
+            .find_map(|c| match c {
+                DisplayCommand::Text { rect, text, .. } if text.contains("Inner Line 01") => {
+                    Some(rect.y)
+                }
+                _ => None,
+            })
+            .expect("Inner Line 01 must exist")
+    };
+    let y_before = find_line1_y(&shell);
+
+    // Move mouse over the inner scroll box, then send negative winit wheel delta (scroll down)
+    shell.handle_mouse_move(60.0, CHROME_TOP_HEIGHT + 40.0);
+    assert_eq!(shell.handle_scroll(-50.0), ShellAction::Redraw);
+    assert_eq!(
+        shell.active().scroll_y,
+        0.0,
+        "outer page must stay at scroll_y=0 while inner box can scroll"
+    );
+    let y_after = find_line1_y(&shell);
+    assert!(
+        y_after < y_before - 10.0,
+        "inner scrollable content must shift up: before={y_before}, after={y_after}"
+    );
+
+    // Exhaust inner scroll, then verify subsequent scroll down chains to outer page
+    for _ in 0..20 {
+        shell.handle_scroll(-120.0);
+    }
+    assert!(
+        shell.active().scroll_y > 0.0,
+        "scroll must chain to outer document once inner container hits bottom"
+    );
+}
