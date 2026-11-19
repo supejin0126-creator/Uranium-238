@@ -1,0 +1,592 @@
+use crate::engine::{HitTestResult, InputKey};
+use crate::net;
+
+use super::{
+    BrowserShell, KeyAction, ShellAction, CHROME_TOP_HEIGHT, STATUS_BAR_HEIGHT, TAB_BAR_HEIGHT,
+};
+
+impl BrowserShell {
+    pub fn handle_scroll(&mut self, delta_y_px: f32) -> ShellAction {
+        let (_, ch) = Self::content_dimensions(self.viewport_w, self.viewport_h);
+        let tab = &mut self.tabs[self.active_tab];
+        let max_scroll = (tab.doc.content_height() - ch).max(0.0);
+        let prev = tab.scroll_y;
+        tab.scroll_y = (tab.scroll_y - delta_y_px).clamp(0.0, max_scroll);
+        if (tab.scroll_y - prev).abs() > 0.01 {
+            ShellAction::Redraw
+        } else {
+            ShellAction::None
+        }
+    }
+
+    /// Hit-test document/fixed coordinates under screen `(x, y)` if inside the page viewport.
+    pub fn hit_test_at_screen(&self, x: f32, y: f32) -> Option<HitTestResult> {
+        let content_bottom = self.viewport_h - STATUS_BAR_HEIGHT;
+        if y < CHROME_TOP_HEIGHT || y >= content_bottom || x < 0.0 || x > self.viewport_w {
+            return None;
+        }
+        let tab = self.active();
+        let vp_y = y - CHROME_TOP_HEIGHT;
+        tab.doc.hit_test_viewport(x, vp_y, tab.scroll_y)
+    }
+
+    pub fn handle_mouse_move(&mut self, x: f32, y: f32) -> ShellAction {
+        if self.dragging_selection {
+            let dx = x - self.drag_start_screen.0;
+            let dy = y - self.drag_start_screen.1;
+            if dx * dx + dy * dy >= 16.0 {
+                self.drag_moved = true;
+                self.update_drag_selection(x, y);
+                return ShellAction::Redraw;
+            }
+        }
+
+        let content_bottom = self.viewport_h - STATUS_BAR_HEIGHT;
+        let in_viewport =
+            y >= CHROME_TOP_HEIGHT && y < content_bottom && x >= 0.0 && x <= self.viewport_w;
+
+        let mut redraw = false;
+        if in_viewport && !(self.find_bar_open && self.find_bar_rect().contains(x, y)) {
+            let vp_y = y - CHROME_TOP_HEIGHT;
+            let tab = &mut self.tabs[self.active_tab];
+            let (visual_changed, next_pointer, next_href) =
+                tab.doc.hover_state_at(x, vp_y, tab.scroll_y);
+            if visual_changed {
+                redraw = true;
+            }
+            if next_pointer != self.pointer_cursor {
+                self.pointer_cursor = next_pointer;
+                redraw = true;
+            }
+            if next_href != self.hover_href {
+                self.hover_href = next_href;
+                redraw = true;
+            }
+        } else {
+            let tab = &mut self.tabs[self.active_tab];
+            let (visual_changed, _, _) = tab.doc.hover_state_at(-1.0, -1.0, 0.0);
+            if visual_changed {
+                redraw = true;
+            }
+            if self.pointer_cursor {
+                self.pointer_cursor = false;
+                redraw = true;
+            }
+            if self.hover_href.is_some() {
+                self.hover_href = None;
+                redraw = true;
+            }
+        }
+
+        if redraw {
+            ShellAction::Redraw
+        } else {
+            ShellAction::None
+        }
+    }
+
+    pub fn handle_mouse_down(&mut self, x: f32, y: f32) -> ShellAction {
+        let content_bottom = self.viewport_h - STATUS_BAR_HEIGHT;
+        let in_viewport =
+            y >= CHROME_TOP_HEIGHT && y < content_bottom && x >= 0.0 && x <= self.viewport_w;
+        if !in_viewport || (self.find_bar_open && self.find_bar_rect().contains(x, y)) {
+            return self.handle_click(x, y);
+        }
+        self.clear_selection();
+        self.dragging_selection = true;
+        self.drag_start_screen = (x, y);
+        self.drag_moved = false;
+        ShellAction::Redraw
+    }
+
+    pub fn handle_mouse_up(&mut self, x: f32, y: f32) -> ShellAction {
+        if !self.dragging_selection {
+            return ShellAction::None;
+        }
+        self.dragging_selection = false;
+        if self.drag_moved {
+            self.update_drag_selection(x, y);
+            ShellAction::Redraw
+        } else {
+            self.handle_click(x, y)
+        }
+    }
+
+    fn update_drag_selection(&mut self, x: f32, y: f32) {
+        let scroll = self.active().scroll_y;
+        let start_doc_x = self.drag_start_screen.0;
+        let start_doc_y = (self.drag_start_screen.1 - CHROME_TOP_HEIGHT) + scroll;
+        let end_doc_x = x;
+        let end_doc_y = (y - CHROME_TOP_HEIGHT) + scroll;
+        let (rects, text) =
+            self.active()
+                .doc
+                .select_text_in_range(start_doc_x, start_doc_y, end_doc_x, end_doc_y);
+        self.selection_rects = rects;
+        self.selected_text = text;
+    }
+
+    pub(super) fn clear_selection(&mut self) {
+        self.dragging_selection = false;
+        self.drag_moved = false;
+        self.selection_rects.clear();
+        self.selected_text.clear();
+    }
+
+    pub fn handle_click(&mut self, x: f32, y: f32) -> ShellAction {
+        // 1. Tab bar clicks
+        if (0.0..TAB_BAR_HEIGHT).contains(&y) {
+            self.address_focused = false;
+            self.address_selected_all = false;
+            self.find_focused = false;
+            let layout = self.compute_chrome_layout();
+            for (idx, tab_rect) in layout.tab_rects.iter().enumerate() {
+                if tab_rect.contains(x, y) {
+                    if let Some(close_rect) = layout.tab_close_rects.get(idx) {
+                        if close_rect.contains(x, y) {
+                            self.close_tab(idx);
+                            return ShellAction::Redraw;
+                        }
+                    }
+                    self.switch_tab(idx);
+                    return ShellAction::Redraw;
+                }
+            }
+            if layout.new_tab_rect.contains(x, y) {
+                self.new_tab("twfwb://welcome");
+                return ShellAction::Redraw;
+            }
+            return ShellAction::None;
+        }
+
+        // 2. Nav / Address bar clicks
+        if (TAB_BAR_HEIGHT..CHROME_TOP_HEIGHT).contains(&y) {
+            self.find_focused = false;
+            let layout = self.compute_chrome_layout();
+            if layout.back_rect.contains(x, y) {
+                self.go_back();
+                return ShellAction::Redraw;
+            }
+            if layout.fwd_rect.contains(x, y) {
+                self.go_forward();
+                return ShellAction::Redraw;
+            }
+            if layout.reload_rect.contains(x, y) {
+                self.reload();
+                return ShellAction::Redraw;
+            }
+            if layout.bookmark_rect.contains(x, y) {
+                self.toggle_bookmark_active();
+                return ShellAction::Redraw;
+            }
+            if layout.go_rect.contains(x, y) {
+                let target = self.address_input.clone();
+                self.navigate_or_async(&target);
+                return ShellAction::Redraw;
+            }
+            if layout.address_rect.contains(x, y) {
+                self.tabs[self.active_tab].doc.focus_node(None);
+                if !self.address_focused {
+                    self.address_focused = true;
+                    self.address_selected_all = true;
+                    self.cursor_byte_idx = self.address_input.len();
+                } else {
+                    self.address_selected_all = false;
+                    self.cursor_byte_idx = self.address_input.len();
+                }
+                return ShellAction::Redraw;
+            }
+            self.address_focused = false;
+            self.address_selected_all = false;
+            return ShellAction::Redraw;
+        }
+
+        // 3. Floating Find-in-page bar clicks
+        if self.find_bar_open && self.find_bar_rect().contains(x, y) {
+            self.address_focused = false;
+            self.address_selected_all = false;
+            let fb = self.find_bar_layout();
+            if fb.prev_rect.contains(x, y) {
+                self.step_find_match(-1);
+            } else if fb.next_rect.contains(x, y) {
+                self.step_find_match(1);
+            } else if fb.close_rect.contains(x, y) {
+                self.close_find_bar();
+            } else if fb.input_rect.contains(x, y) {
+                self.find_focused = true;
+                self.tabs[self.active_tab].doc.focus_node(None);
+            }
+            return ShellAction::Redraw;
+        }
+
+        // 4. Page content clicks (links, form controls, focus)
+        self.address_focused = false;
+        self.address_selected_all = false;
+        self.find_focused = false;
+        if let Some(hit) = self.hit_test_at_screen(x, y) {
+            if let Some(href) = hit.href {
+                let resolved = net::resolve_url(&self.active().url, &href);
+                if net::is_link_navigation_allowed(&self.active().url, &resolved) {
+                    self.navigate_or_async(&resolved);
+                }
+                return ShellAction::Redraw;
+            }
+
+            let node_id = hit.node_id;
+            let submission = {
+                let tab = &mut self.tabs[self.active_tab];
+                tab.doc.focus_node(Some(node_id));
+                tab.doc.submit_form_for_node(node_id)
+            };
+            if let Some(sub) = submission {
+                self.submit_form(sub);
+            }
+            return ShellAction::Redraw;
+        }
+        self.tabs[self.active_tab].doc.focus_node(None);
+        ShellAction::Redraw
+    }
+
+    pub fn handle_text_input(&mut self, text: &str) -> ShellAction {
+        if text.is_empty() {
+            return ShellAction::None;
+        }
+        let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+        if clean.is_empty() {
+            return ShellAction::None;
+        }
+
+        if self.address_focused {
+            if self.address_selected_all {
+                self.address_input.clear();
+                self.cursor_byte_idx = 0;
+                self.address_selected_all = false;
+            }
+            let idx = self.clamp_char_boundary(self.cursor_byte_idx);
+            self.address_input.insert_str(idx, &clean);
+            self.cursor_byte_idx = idx + clean.len();
+            return ShellAction::Redraw;
+        }
+
+        if self.find_bar_open && self.find_focused {
+            self.find_query.push_str(&clean);
+            self.refresh_find_matches();
+            return ShellAction::Redraw;
+        }
+
+        if self.active().doc.focused_is_text_input() {
+            let mut changed = false;
+            for ch in clean.chars() {
+                if self.tabs[self.active_tab].doc.handle_focused_text_input(ch) {
+                    changed = true;
+                }
+            }
+            if changed {
+                return ShellAction::Redraw;
+            }
+        }
+
+        ShellAction::None
+    }
+
+    /// Return the text that `Ctrl+C` should copy right now, if any.
+    pub fn copy_text_for_shortcut(&self) -> Option<String> {
+        if self.address_focused {
+            return (!self.address_input.is_empty()).then(|| self.address_input.clone());
+        }
+        if self.find_bar_open && self.find_focused {
+            return (!self.find_query.is_empty()).then(|| self.find_query.clone());
+        }
+        (!self.selected_text.is_empty()).then(|| self.selected_text.clone())
+    }
+
+    pub fn handle_key_action(&mut self, action: KeyAction) -> ShellAction {
+        match action {
+            KeyAction::FocusAddress => {
+                self.find_focused = false;
+                self.tabs[self.active_tab].doc.focus_node(None);
+                self.address_focused = true;
+                self.address_selected_all = true;
+                self.cursor_byte_idx = self.address_input.len();
+                ShellAction::Redraw
+            }
+            KeyAction::FindInPage => {
+                self.address_focused = false;
+                self.address_selected_all = false;
+                self.tabs[self.active_tab].doc.focus_node(None);
+                self.find_bar_open = true;
+                self.find_focused = true;
+                self.refresh_find_matches();
+                ShellAction::Redraw
+            }
+            KeyAction::ToggleBookmark => {
+                self.toggle_bookmark_active();
+                if self.active().url.eq_ignore_ascii_case("twfwb://bookmarks") {
+                    self.reload();
+                }
+                ShellAction::Redraw
+            }
+            KeyAction::Copy => ShellAction::None,
+            KeyAction::Paste(pasted) => self.handle_text_input(&pasted),
+            KeyAction::NewTab => {
+                self.new_tab("twfwb://welcome");
+                ShellAction::Redraw
+            }
+            KeyAction::CloseTab => {
+                self.close_tab(self.active_tab);
+                ShellAction::Redraw
+            }
+            KeyAction::TabSwitch => {
+                if self.tabs.len() > 1 {
+                    let next = (self.active_tab + 1) % self.tabs.len();
+                    self.switch_tab(next);
+                    ShellAction::Redraw
+                } else {
+                    ShellAction::None
+                }
+            }
+            KeyAction::Reload => {
+                self.reload();
+                ShellAction::Redraw
+            }
+            KeyAction::Back => {
+                if self.go_back() {
+                    ShellAction::Redraw
+                } else {
+                    ShellAction::None
+                }
+            }
+            KeyAction::Forward => {
+                if self.go_forward() {
+                    ShellAction::Redraw
+                } else {
+                    ShellAction::None
+                }
+            }
+            KeyAction::Enter => {
+                if self.address_focused {
+                    let target = self.address_input.clone();
+                    self.navigate_or_async(&target);
+                    return ShellAction::Redraw;
+                }
+                if self.find_bar_open && self.find_focused {
+                    self.step_find_match(1);
+                    return ShellAction::Redraw;
+                }
+                if self.active().doc.focused_is_text_input() {
+                    if let Some(sub) = self.tabs[self.active_tab]
+                        .doc
+                        .handle_focused_key(InputKey::Enter)
+                    {
+                        self.submit_form(sub);
+                    }
+                    return ShellAction::Redraw;
+                }
+                ShellAction::None
+            }
+            KeyAction::ShiftEnter => {
+                if self.find_bar_open {
+                    self.step_find_match(-1);
+                    ShellAction::Redraw
+                } else {
+                    ShellAction::None
+                }
+            }
+            KeyAction::Escape => {
+                if self.address_focused {
+                    self.sync_address_bar_to_active_tab();
+                    return ShellAction::Redraw;
+                }
+                if self.find_bar_open {
+                    self.close_find_bar();
+                    return ShellAction::Redraw;
+                }
+                if !self.selection_rects.is_empty() {
+                    self.clear_selection();
+                    return ShellAction::Redraw;
+                }
+                ShellAction::None
+            }
+            KeyAction::SelectAll => {
+                if self.address_focused {
+                    self.address_selected_all = true;
+                    self.cursor_byte_idx = self.address_input.len();
+                    ShellAction::Redraw
+                } else {
+                    ShellAction::None
+                }
+            }
+            KeyAction::Backspace => self.handle_backspace(),
+            KeyAction::Delete => self.handle_delete(),
+            KeyAction::Left => self.handle_left(),
+            KeyAction::Right => self.handle_right(),
+            KeyAction::Home => self.handle_home(),
+            KeyAction::End => self.handle_end(),
+            KeyAction::Up => self.handle_scroll(48.0),
+            KeyAction::Down => self.handle_scroll(-48.0),
+            KeyAction::PageUp => {
+                let (_, ch) = Self::content_dimensions(self.viewport_w, self.viewport_h);
+                self.handle_scroll((ch * 0.85).max(120.0))
+            }
+            KeyAction::PageDown => {
+                let (_, ch) = Self::content_dimensions(self.viewport_w, self.viewport_h);
+                self.handle_scroll(-(ch * 0.85).max(120.0))
+            }
+        }
+    }
+
+    fn forward_focused_input_key(&mut self, key: InputKey) -> ShellAction {
+        if self.active().doc.focused_is_text_input() {
+            let _ = self.tabs[self.active_tab].doc.handle_focused_key(key);
+            ShellAction::Redraw
+        } else {
+            ShellAction::None
+        }
+    }
+
+    fn handle_backspace(&mut self) -> ShellAction {
+        if self.address_focused {
+            if self.address_selected_all {
+                self.address_input.clear();
+                self.cursor_byte_idx = 0;
+                self.address_selected_all = false;
+                return ShellAction::Redraw;
+            }
+            let idx = self.clamp_char_boundary(self.cursor_byte_idx);
+            if idx > 0 {
+                if let Some((prev_idx, _)) = self.address_input[..idx].char_indices().last() {
+                    self.address_input.remove(prev_idx);
+                    self.cursor_byte_idx = prev_idx;
+                    return ShellAction::Redraw;
+                }
+            }
+            return ShellAction::None;
+        }
+        if self.find_bar_open && self.find_focused {
+            if self.find_query.pop().is_some() {
+                self.refresh_find_matches();
+                return ShellAction::Redraw;
+            }
+            return ShellAction::None;
+        }
+        self.forward_focused_input_key(InputKey::Backspace)
+    }
+
+    fn handle_delete(&mut self) -> ShellAction {
+        if self.address_focused {
+            if self.address_selected_all {
+                self.address_input.clear();
+                self.cursor_byte_idx = 0;
+                self.address_selected_all = false;
+                return ShellAction::Redraw;
+            }
+            let idx = self.clamp_char_boundary(self.cursor_byte_idx);
+            if idx < self.address_input.len() {
+                self.address_input.remove(idx);
+                return ShellAction::Redraw;
+            }
+            return ShellAction::None;
+        }
+        self.forward_focused_input_key(InputKey::Delete)
+    }
+
+    fn handle_left(&mut self) -> ShellAction {
+        if self.address_focused {
+            self.address_selected_all = false;
+            let idx = self.clamp_char_boundary(self.cursor_byte_idx);
+            if let Some((prev_idx, _)) = self.address_input[..idx].char_indices().last() {
+                self.cursor_byte_idx = prev_idx;
+            }
+            return ShellAction::Redraw;
+        }
+        self.forward_focused_input_key(InputKey::Left)
+    }
+
+    fn handle_right(&mut self) -> ShellAction {
+        if self.address_focused {
+            self.address_selected_all = false;
+            let idx = self.clamp_char_boundary(self.cursor_byte_idx);
+            if let Some(ch) = self.address_input[idx..].chars().next() {
+                self.cursor_byte_idx = idx + ch.len_utf8();
+            }
+            return ShellAction::Redraw;
+        }
+        self.forward_focused_input_key(InputKey::Right)
+    }
+
+    fn handle_home(&mut self) -> ShellAction {
+        if self.address_focused {
+            self.address_selected_all = false;
+            self.cursor_byte_idx = 0;
+            return ShellAction::Redraw;
+        }
+        if self.active().doc.focused_is_text_input() {
+            return self.forward_focused_input_key(InputKey::Home);
+        }
+        self.tabs[self.active_tab].scroll_y = 0.0;
+        ShellAction::Redraw
+    }
+
+    fn handle_end(&mut self) -> ShellAction {
+        if self.address_focused {
+            self.address_selected_all = false;
+            self.cursor_byte_idx = self.address_input.len();
+            return ShellAction::Redraw;
+        }
+        if self.active().doc.focused_is_text_input() {
+            return self.forward_focused_input_key(InputKey::End);
+        }
+        let (_, ch) = Self::content_dimensions(self.viewport_w, self.viewport_h);
+        let tab = &mut self.tabs[self.active_tab];
+        tab.scroll_y = (tab.doc.content_height() - ch).max(0.0);
+        ShellAction::Redraw
+    }
+
+    pub(super) fn refresh_find_matches(&mut self) {
+        if !self.find_bar_open || self.find_query.is_empty() {
+            self.find_matches.clear();
+            self.find_active_idx = 0;
+            return;
+        }
+        self.find_matches = self.active().doc.find_text_matches(&self.find_query);
+        self.find_active_idx = 0;
+        self.scroll_to_active_match();
+    }
+
+    pub fn step_find_match(&mut self, delta: isize) {
+        if self.find_matches.is_empty() {
+            return;
+        }
+        let len = self.find_matches.len() as isize;
+        let next = (self.find_active_idx as isize + delta).rem_euclid(len);
+        self.find_active_idx = next as usize;
+        self.scroll_to_active_match();
+    }
+
+    fn scroll_to_active_match(&mut self) {
+        let Some(m) = self.find_matches.get(self.find_active_idx) else {
+            return;
+        };
+        let (_, ch) = Self::content_dimensions(self.viewport_w, self.viewport_h);
+        let tab = &mut self.tabs[self.active_tab];
+        let max_scroll = (tab.doc.content_height() - ch).max(0.0);
+        if m.rect.y < tab.scroll_y + 20.0 || m.rect.y + m.rect.height > tab.scroll_y + ch - 20.0 {
+            tab.scroll_y = (m.rect.y - ch * 0.35).clamp(0.0, max_scroll);
+        }
+    }
+
+    fn close_find_bar(&mut self) {
+        self.find_bar_open = false;
+        self.find_focused = false;
+        self.find_matches.clear();
+        self.find_active_idx = 0;
+    }
+
+    pub(super) fn clamp_char_boundary(&self, idx: usize) -> usize {
+        let mut clamped = idx.min(self.address_input.len());
+        while clamped > 0 && !self.address_input.is_char_boundary(clamped) {
+            clamped -= 1;
+        }
+        clamped
+    }
+}

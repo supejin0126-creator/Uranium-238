@@ -1,0 +1,127 @@
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Color {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+impl Color {
+    pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Self { r, g, b, a }
+    }
+
+    pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b, a: 255 }
+    }
+
+    pub fn to_f32_array(self) -> [f32; 4] {
+        [
+            self.r as f32 / 255.0,
+            self.g as f32 / 255.0,
+            self.b as f32 / 255.0,
+            self.a as f32 / 255.0,
+        ]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Rect {
+    pub const fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    pub fn contains(&self, px: f32, py: f32) -> bool {
+        px >= self.x && px <= self.x + self.width && py >= self.y && py <= self.y + self.height
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DisplayCommand {
+    SolidRect {
+        rect: Rect,
+        color: Color,
+        border_radius: f32,
+    },
+    Border {
+        rect: Rect,
+        width: f32,
+        color: Color,
+    },
+    Text {
+        rect: Rect,
+        text: String,
+        color: Color,
+        font_size: f32,
+        bold: bool,
+    },
+    Image {
+        rect: Rect,
+        src: String,
+        border_radius: f32,
+    },
+    PushClip {
+        rect: Rect,
+    },
+    PopClip,
+    PushFixed,
+    PopFixed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputKey {
+    Backspace,
+    Delete,
+    Left,
+    Right,
+    Home,
+    End,
+    Enter,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormSubmission {
+    pub action: String,
+    pub method: String,
+    pub params: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextMatch {
+    pub rect: Rect,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PipelineMetrics {
+    pub html_parse_us: u64,
+    pub css_parse_us: u64,
+    pub style_us: u64,
+    pub layout_us: u64,
+    pub display_list_us: u64,
+    pub total_us: u64,
+    pub dom_nodes: usize,
+    pub layout_boxes: usize,
+    pub display_commands: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HitTestResult {
+    pub node_id: usize,
+    pub tag: String,
+    pub href: Option<String>,
+    pub text: String,
+    pub rect: Rect,
+}

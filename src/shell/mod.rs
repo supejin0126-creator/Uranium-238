@@ -1,0 +1,323 @@
+mod chrome;
+mod input;
+mod navigation;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
+
+use crate::engine::{PageDocument, PipelineMetrics, Rect, TextMatch};
+use crate::net::{self, DecodedImage, NetWorkerPool};
+use crate::storage::BrowserStorage;
+
+pub const TAB_BAR_HEIGHT: f32 = 34.0;
+pub const NAV_BAR_HEIGHT: f32 = 42.0;
+pub const CHROME_TOP_HEIGHT: f32 = TAB_BAR_HEIGHT + NAV_BAR_HEIGHT;
+pub const STATUS_BAR_HEIGHT: f32 = 26.0;
+const MAX_CACHED_IMAGE_DIMS: usize = 512;
+const MAX_FAILED_IMAGES: usize = 512;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellAction {
+    None,
+    Redraw,
+    Quit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyAction {
+    Enter,
+    ShiftEnter,
+    Escape,
+    Backspace,
+    Delete,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Up,
+    Down,
+    TabSwitch,
+    FocusAddress,
+    NewTab,
+    CloseTab,
+    Reload,
+    Back,
+    Forward,
+    SelectAll,
+    FindInPage,
+    ToggleBookmark,
+    Copy,
+    Paste(String),
+}
+
+/// State for a single browser tab.
+pub struct TabState {
+    pub id: u64,
+    pub load_generation: u64,
+    pub is_loading: bool,
+    pub title: String,
+    pub url: String,
+    pub history: Vec<String>,
+    pub history_idx: usize,
+    pub scroll_y: f32,
+    pub doc: PageDocument,
+    pub fetch_us: u64,
+    pub status_code: u16,
+    pub layout_dirty: bool,
+    pub image_sizes: HashMap<String, (u32, u32)>,
+}
+
+impl TabState {
+    fn new_empty(id: u64, url: &str, content_w: f32, content_h: f32) -> Self {
+        Self {
+            id,
+            load_generation: 0,
+            is_loading: false,
+            title: "Loading...".to_string(),
+            url: url.to_string(),
+            history: vec![url.to_string()],
+            history_idx: 0,
+            scroll_y: 0.0,
+            doc: PageDocument::render_page("<html><body></body></html>", "", content_w, content_h),
+            fetch_us: 0,
+            status_code: 200,
+            layout_dirty: false,
+            image_sizes: HashMap::new(),
+        }
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        self.history_idx > 0
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        self.history_idx + 1 < self.history.len()
+    }
+}
+
+/// Multi-tab browser shell UI controller decoupled from `winit` for headless testing.
+pub struct BrowserShell {
+    pub tabs: Vec<TabState>,
+    pub active_tab: usize,
+    pub viewport_w: f32,
+    pub viewport_h: f32,
+    pub address_input: String,
+    pub address_focused: bool,
+    pub address_selected_all: bool,
+    pub cursor_byte_idx: usize,
+    pub hover_href: Option<String>,
+    pub pointer_cursor: bool,
+    pub gpu_last_frame_us: u64,
+    pub storage: BrowserStorage,
+    pub find_bar_open: bool,
+    pub find_focused: bool,
+    pub find_query: String,
+    pub find_matches: Vec<TextMatch>,
+    pub find_active_idx: usize,
+    pub selection_rects: Vec<Rect>,
+    pub selected_text: String,
+    dragging_selection: bool,
+    drag_start_screen: (f32, f32),
+    drag_moved: bool,
+    next_tab_id: u64,
+    net_pool: Option<NetWorkerPool>,
+    image_dims: HashMap<String, (u32, u32)>,
+    image_dims_order: VecDeque<String>,
+    gpu_uploaded_keys: HashSet<String>,
+    pending_gpu_uploads: Vec<(String, DecodedImage)>,
+    pending_gpu_keys: HashSet<String>,
+    failed_images: HashSet<String>,
+    failed_images_order: VecDeque<String>,
+}
+
+impl BrowserShell {
+    /// Construct a shell with ephemeral in-memory storage (safe for parallel headless tests).
+    pub fn new(initial_url: &str, viewport_w: f32, viewport_h: f32) -> Self {
+        Self::with_storage(initial_url, viewport_w, viewport_h, BrowserStorage::in_memory())
+    }
+
+    /// Construct a shell with persistent `BrowserStorage`.
+    pub fn with_storage(
+        initial_url: &str,
+        viewport_w: f32,
+        viewport_h: f32,
+        storage: BrowserStorage,
+    ) -> Self {
+        let vw = viewport_w.max(320.0);
+        let vh = viewport_h.max(240.0);
+        let (cw, ch) = Self::content_dimensions(vw, vh);
+        let mut first_tab = TabState::new_empty(1, initial_url, cw, ch);
+        first_tab.load_generation = 1;
+
+        let mut shell = Self {
+            tabs: vec![first_tab],
+            active_tab: 0,
+            viewport_w: vw,
+            viewport_h: vh,
+            address_input: initial_url.to_string(),
+            address_focused: false,
+            address_selected_all: false,
+            cursor_byte_idx: 0,
+            hover_href: None,
+            pointer_cursor: false,
+            gpu_last_frame_us: 0,
+            storage,
+            find_bar_open: false,
+            find_focused: false,
+            find_query: String::new(),
+            find_matches: Vec::new(),
+            find_active_idx: 0,
+            selection_rects: Vec::new(),
+            selected_text: String::new(),
+            dragging_selection: false,
+            drag_start_screen: (0.0, 0.0),
+            drag_moved: false,
+            next_tab_id: 2,
+            net_pool: None,
+            image_dims: HashMap::new(),
+            image_dims_order: VecDeque::new(),
+            gpu_uploaded_keys: HashSet::new(),
+            pending_gpu_uploads: Vec::new(),
+            pending_gpu_keys: HashSet::new(),
+            failed_images: HashSet::new(),
+            failed_images_order: VecDeque::new(),
+        };
+        shell.load_tab_sync(0, initial_url, false);
+        shell.sync_address_bar_to_active_tab();
+        shell
+    }
+
+    /// Enable non-blocking multi-threaded background fetching for GUI mode.
+    pub fn enable_async_network(&mut self, wake_cb: Option<Arc<dyn Fn() + Send + Sync>>) {
+        if self.net_pool.is_none() {
+            self.net_pool = Some(NetWorkerPool::new(4, wake_cb));
+        }
+        let active_idx = self.active_tab;
+        self.queue_tab_images(active_idx);
+    }
+
+    pub fn content_dimensions(viewport_w: f32, viewport_h: f32) -> (f32, f32) {
+        let w = viewport_w.max(100.0);
+        let h = (viewport_h - CHROME_TOP_HEIGHT - STATUS_BAR_HEIGHT).max(80.0);
+        (w, h)
+    }
+
+    pub fn active(&self) -> &TabState {
+        &self.tabs[self.active_tab]
+    }
+
+    pub fn active_mut(&mut self) -> &mut TabState {
+        &mut self.tabs[self.active_tab]
+    }
+
+    pub fn active_metrics(&self) -> &PipelineMetrics {
+        self.active().doc.metrics()
+    }
+
+    pub fn new_tab(&mut self, url: &str) {
+        let (cw, ch) = Self::content_dimensions(self.viewport_w, self.viewport_h);
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let tab = TabState::new_empty(id, url, cw, ch);
+        self.tabs.push(tab);
+        self.active_tab = self.tabs.len() - 1;
+        if self.net_pool.is_some() && !navigation::is_storage_virtual_url(&net::normalize_url(url)) {
+            self.start_async_load(self.active_tab, url, false);
+        } else {
+            self.load_tab_sync(self.active_tab, url, false);
+            self.sync_address_bar_to_active_tab();
+        }
+        self.clear_selection();
+        self.refresh_find_matches();
+        self.hover_href = None;
+        self.pointer_cursor = false;
+    }
+
+    pub fn close_tab(&mut self, idx: usize) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        if self.tabs.len() == 1 {
+            self.navigate_or_async("twfwb://welcome");
+            return;
+        }
+        self.tabs.remove(idx);
+        if self.active_tab >= self.tabs.len() {
+            self.active_tab = self.tabs.len() - 1;
+        } else if idx < self.active_tab {
+            self.active_tab -= 1;
+        }
+        self.ensure_active_layout_fresh();
+        self.sync_address_bar_to_active_tab();
+        self.clear_selection();
+        self.refresh_find_matches();
+        self.hover_href = None;
+        self.pointer_cursor = false;
+        self.queue_tab_images(self.active_tab);
+    }
+
+    pub fn switch_tab(&mut self, idx: usize) {
+        if idx < self.tabs.len() && idx != self.active_tab {
+            self.active_tab = idx;
+            self.ensure_active_layout_fresh();
+            self.sync_address_bar_to_active_tab();
+            self.clear_selection();
+            self.refresh_find_matches();
+            self.hover_href = None;
+            self.pointer_cursor = false;
+            self.queue_tab_images(idx);
+        }
+    }
+
+    pub fn toggle_bookmark_active(&mut self) -> bool {
+        let url = self.active().url.clone();
+        let title = self.active().title.clone();
+        self.storage.toggle_bookmark(&url, &title)
+    }
+
+    pub fn handle_resize(&mut self, width: f32, height: f32) {
+        let vw = width.max(320.0);
+        let vh = height.max(240.0);
+        if (vw - self.viewport_w).abs() < 0.5 && (vh - self.viewport_h).abs() < 0.5 {
+            return;
+        }
+        self.viewport_w = vw;
+        self.viewport_h = vh;
+        let (cw, ch) = Self::content_dimensions(vw, vh);
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            if i == self.active_tab {
+                tab.doc.relayout(cw, ch);
+                tab.layout_dirty = false;
+                let max_scroll = (tab.doc.content_height() - ch).max(0.0);
+                tab.scroll_y = tab.scroll_y.clamp(0.0, max_scroll);
+            } else {
+                tab.layout_dirty = true;
+            }
+        }
+        if self.find_bar_open {
+            self.refresh_find_matches();
+        }
+    }
+
+    fn ensure_active_layout_fresh(&mut self) {
+        let (cw, ch) = Self::content_dimensions(self.viewport_w, self.viewport_h);
+        let tab = &mut self.tabs[self.active_tab];
+        if tab.layout_dirty {
+            tab.doc.relayout(cw, ch);
+            tab.layout_dirty = false;
+            let max_scroll = (tab.doc.content_height() - ch).max(0.0);
+            tab.scroll_y = tab.scroll_y.clamp(0.0, max_scroll);
+        }
+    }
+
+    fn sync_address_bar_to_active_tab(&mut self) {
+        self.address_input = self.tabs[self.active_tab].url.clone();
+        self.cursor_byte_idx = self.address_input.len();
+        self.address_focused = false;
+        self.address_selected_all = false;
+    }
+}

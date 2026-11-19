@@ -1,0 +1,377 @@
+use std::fs::File;
+use std::io::{Cursor, Read};
+use std::path::Path;
+use std::sync::OnceLock;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use image::ImageReader;
+
+use super::builtin::{builtin_page, embedded_logo_png_bytes};
+use super::url::{
+    decode_file_path, encode_form_urlencoded, escape_html, is_subresource_allowed, normalize_url,
+    resolve_url,
+};
+use super::{DecodedImage, FetchBytesResponse, FetchResponse, NetError, MAX_BODY_BYTES, MAX_IMAGE_DIM};
+
+const HTTP_TIMEOUT_SECS: u64 = 10;
+const MAX_STYLESHEETS: usize = 16;
+
+static HTTP_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+
+fn http_agent() -> &'static ureq::Agent {
+    HTTP_AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .redirects(5)
+            .user_agent("tWFWB/0.2 (Custom Rust Browser Engine)")
+            .build()
+    })
+}
+
+/// Submit an HTTP/HTTPS `POST` form with `application/x-www-form-urlencoded` body.
+/// Refuses non-HTTP(S) schemes so form secrets are never downgraded to GET or local paths.
+pub fn post_form_url(raw_url: &str, params: &[(String, String)]) -> Result<FetchResponse, NetError> {
+    let start = Instant::now();
+    let url = normalize_url(raw_url);
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err(NetError::Blocked(format!(
+            "HTTP POST is only supported for http:// and https:// targets (got {url})"
+        )));
+    }
+    let body = encode_form_urlencoded(params);
+    let response = http_agent()
+        .post(&url)
+        .set("Content-Type", "application/x-www-form-urlencoded")
+        .send_string(&body)
+        .map_err(|e| NetError::Http(format!("POST {url}: {e}")))?;
+
+    read_http_html_response(response, start)
+}
+
+/// Fetch a URL and return its HTML document along with microsecond fetch timing.
+pub fn fetch_url(raw_url: &str) -> Result<FetchResponse, NetError> {
+    let start = Instant::now();
+    let url = normalize_url(raw_url);
+
+    if let Some(page) = url.strip_prefix("twfwb://") {
+        let html = builtin_page(page)
+            .ok_or_else(|| NetError::NotFound(format!("Unknown built-in page: twfwb://{page}")))?;
+        let elapsed = start.elapsed().as_micros() as u64;
+        return Ok(FetchResponse {
+            url,
+            bytes: html.len(),
+            html,
+            status: 200,
+            content_type: "text/html; charset=utf-8".to_string(),
+            fetch_us: elapsed,
+        });
+    }
+
+    if let Some(file_part) = url.strip_prefix("file://") {
+        return fetch_file(&url, file_part, start);
+    }
+
+    if url.starts_with("http://") || url.starts_with("https://") {
+        return fetch_http(&url, start);
+    }
+
+    Err(NetError::InvalidUrl(url))
+}
+
+/// Fetch raw bytes (CSS, PNG/JPEG/GIF/WEBP images, etc.) with bounded read size.
+pub fn fetch_bytes(raw_url: &str) -> Result<FetchBytesResponse, NetError> {
+    let start = Instant::now();
+    let url = normalize_url(raw_url);
+
+    if let Some(page) = url.strip_prefix("twfwb://") {
+        let key = page.split(['#', '?']).next().unwrap_or(page).trim_end_matches('/');
+        if key.eq_ignore_ascii_case("logo.png") {
+            let bytes = embedded_logo_png_bytes().to_vec();
+            return Ok(FetchBytesResponse {
+                url,
+                bytes,
+                status: 200,
+                content_type: "image/png".to_string(),
+                fetch_us: start.elapsed().as_micros() as u64,
+            });
+        }
+        let html = builtin_page(page).ok_or_else(|| {
+            NetError::NotFound(format!("Unknown built-in resource: twfwb://{page}"))
+        })?;
+        return Ok(FetchBytesResponse {
+            url,
+            bytes: html.into_bytes(),
+            status: 200,
+            content_type: "text/html; charset=utf-8".to_string(),
+            fetch_us: start.elapsed().as_micros() as u64,
+        });
+    }
+
+    if let Some(file_part) = url.strip_prefix("file://") {
+        let path = decode_file_path(file_part)?;
+        let bytes = read_bounded_file(&path)?;
+        return Ok(FetchBytesResponse {
+            url,
+            bytes,
+            status: 200,
+            content_type: "application/octet-stream".to_string(),
+            fetch_us: start.elapsed().as_micros() as u64,
+        });
+    }
+
+    if url.starts_with("http://") || url.starts_with("https://") {
+        let response = http_agent()
+            .get(&url)
+            .call()
+            .map_err(|e| NetError::Http(format!("{url}: {e}")))?;
+        let final_url = response.get_url().to_string();
+        let status = response.status();
+        let content_type = response
+            .header("Content-Type")
+            .unwrap_or("application/octet-stream")
+            .to_string();
+        let mut reader = response.into_reader().take((MAX_BODY_BYTES + 1) as u64);
+        let mut buf = Vec::with_capacity(16 * 1024);
+        reader
+            .read_to_end(&mut buf)
+            .map_err(|e| NetError::Io(format!("Failed reading {final_url}: {e}")))?;
+        if buf.len() > MAX_BODY_BYTES {
+            return Err(NetError::Http(format!(
+                "Resource {final_url} exceeded {MAX_BODY_BYTES} bytes"
+            )));
+        }
+        return Ok(FetchBytesResponse {
+            url: final_url,
+            bytes: buf,
+            status,
+            content_type,
+            fetch_us: start.elapsed().as_micros() as u64,
+        });
+    }
+
+    Err(NetError::InvalidUrl(url))
+}
+
+/// Decode compressed PNG/JPEG/GIF/WEBP bytes into RGBA8, checking dimensions BEFORE full pixel decode.
+pub fn decode_image_rgba(bytes: &[u8]) -> Result<DecodedImage, NetError> {
+    if bytes.is_empty() {
+        return Err(NetError::Decode("Empty image payload".to_string()));
+    }
+    if bytes.len() > MAX_BODY_BYTES {
+        return Err(NetError::Decode(format!(
+            "Image payload exceeded {MAX_BODY_BYTES} bytes"
+        )));
+    }
+
+    let dim_reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| NetError::Decode(format!("Failed guessing image format: {e}")))?;
+    let (w, h) = dim_reader
+        .into_dimensions()
+        .map_err(|e| NetError::Decode(format!("Failed reading image header: {e}")))?;
+
+    if w == 0 || h == 0 || w > MAX_IMAGE_DIM || h > MAX_IMAGE_DIM {
+        return Err(NetError::Decode(format!(
+            "Image dimensions {w}x{h} outside allowed 1..={MAX_IMAGE_DIM}"
+        )));
+    }
+
+    let img = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| NetError::Decode(format!("Failed guessing image format: {e}")))?
+        .decode()
+        .map_err(|e| NetError::Decode(format!("Failed decoding image pixels: {e}")))?;
+    let rgba = img.to_rgba8();
+    Ok(DecodedImage {
+        width: rgba.width(),
+        height: rgba.height(),
+        rgba: rgba.into_raw(),
+    })
+}
+
+/// Fetch and decode an image resource while enforcing `is_subresource_allowed`.
+pub fn fetch_image_for_page(
+    page_url: &str,
+    src: &str,
+) -> Result<(String, DecodedImage, u64), NetError> {
+    let resolved = resolve_url(page_url, src);
+    if !is_subresource_allowed(page_url, &resolved) {
+        return Err(NetError::Blocked(format!(
+            "Blocked subresource {resolved} from {page_url}"
+        )));
+    }
+    let start = Instant::now();
+    let res = fetch_bytes(&resolved)?;
+    let decoded = decode_image_rgba(&res.bytes)?;
+    Ok((resolved, decoded, start.elapsed().as_micros() as u64))
+}
+
+/// Fetch external `<link rel="stylesheet">` stylesheets in parallel, enforcing `is_subresource_allowed`.
+pub fn fetch_external_stylesheets(page_url: &str, hrefs: &[String]) -> String {
+    let targets: Vec<String> = hrefs
+        .iter()
+        .take(MAX_STYLESHEETS)
+        .map(|h| resolve_url(page_url, h))
+        .filter(|resolved| is_subresource_allowed(page_url, resolved))
+        .collect();
+
+    if targets.is_empty() {
+        return String::new();
+    }
+    if targets.len() == 1 {
+        return fetch_css_text(&targets[0]).unwrap_or_default();
+    }
+
+    let chunks: Vec<String> = thread::scope(|scope| {
+        let handles: Vec<_> = targets
+            .iter()
+            .map(|url| scope.spawn(move || fetch_css_text(url).unwrap_or_default()))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
+
+    let mut combined = String::new();
+    for css in chunks {
+        if !css.is_empty() {
+            combined.push_str(&css);
+            combined.push('\n');
+        }
+    }
+    combined
+}
+
+fn fetch_css_text(url: &str) -> Option<String> {
+    let res = fetch_bytes(url).ok()?;
+    Some(String::from_utf8_lossy(&res.bytes).into_owned())
+}
+
+fn read_bounded_file(path: &Path) -> Result<Vec<u8>, NetError> {
+    let file = File::open(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            NetError::NotFound(format!("File not found: {}", path.display()))
+        } else {
+            NetError::Io(format!("Failed to open {}: {e}", path.display()))
+        }
+    })?;
+    if let Ok(meta) = file.metadata() {
+        if meta.len() > MAX_BODY_BYTES as u64 {
+            return Err(NetError::Io(format!(
+                "File {} exceeded {} bytes limit",
+                path.display(),
+                MAX_BODY_BYTES
+            )));
+        }
+    }
+    let mut raw_bytes = Vec::new();
+    file.take((MAX_BODY_BYTES + 1) as u64)
+        .read_to_end(&mut raw_bytes)
+        .map_err(|e| NetError::Io(format!("Failed to read {}: {e}", path.display())))?;
+    if raw_bytes.len() > MAX_BODY_BYTES {
+        return Err(NetError::Io(format!(
+            "File {} exceeded {} bytes limit",
+            path.display(),
+            MAX_BODY_BYTES
+        )));
+    }
+    Ok(raw_bytes)
+}
+
+fn fetch_file(full_url: &str, file_part: &str, start: Instant) -> Result<FetchResponse, NetError> {
+    let path = decode_file_path(file_part)?;
+    let raw_bytes = read_bounded_file(&path)?;
+
+    let text = String::from_utf8_lossy(&raw_bytes).into_owned();
+    let is_html = matches!(
+        path.extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
+        Some("html" | "htm" | "xhtml")
+    );
+    let html = if is_html {
+        text
+    } else {
+        let safe_title = escape_html(&path.display().to_string());
+        let safe_body = escape_html(&text);
+        format!(
+            "<!DOCTYPE html><html><head><title>{safe_title}</title>\
+             <style>body {{ background-color: #0f172a; color: #e2e8f0; padding: 24px; font-size: 14px; }}\
+             .box {{ background-color: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 16px; }}</style>\
+             </head><body><div class=\"box\"><h2>{safe_title}</h2><p>{safe_body}</p></div></body></html>"
+        )
+    };
+
+    let elapsed = start.elapsed().as_micros() as u64;
+    Ok(FetchResponse {
+        url: full_url.to_string(),
+        bytes: raw_bytes.len(),
+        html,
+        status: 200,
+        content_type: if is_html {
+            "text/html; charset=utf-8".to_string()
+        } else {
+            "text/plain; charset=utf-8".to_string()
+        },
+        fetch_us: elapsed,
+    })
+}
+
+fn fetch_http(url: &str, start: Instant) -> Result<FetchResponse, NetError> {
+    let response = http_agent()
+        .get(url)
+        .call()
+        .map_err(|e| NetError::Http(format!("{url}: {e}")))?;
+
+    read_http_html_response(response, start)
+}
+
+fn read_http_html_response(
+    response: ureq::Response,
+    start: Instant,
+) -> Result<FetchResponse, NetError> {
+    let final_url = response.get_url().to_string();
+    let status = response.status();
+    let content_type = response
+        .header("Content-Type")
+        .unwrap_or("text/html; charset=utf-8")
+        .to_string();
+
+    let mut reader = response.into_reader().take((MAX_BODY_BYTES + 1) as u64);
+    let mut buf = Vec::with_capacity(16 * 1024);
+    reader
+        .read_to_end(&mut buf)
+        .map_err(|e| NetError::Io(format!("Failed reading HTTP body from {final_url}: {e}")))?;
+
+    if buf.len() > MAX_BODY_BYTES {
+        return Err(NetError::Http(format!(
+            "Response from {final_url} exceeded {MAX_BODY_BYTES} bytes"
+        )));
+    }
+
+    let bytes = buf.len();
+    let body = String::from_utf8_lossy(&buf).into_owned();
+    let html = if content_type.to_ascii_lowercase().contains("text/plain") {
+        let safe_url = escape_html(&final_url);
+        let safe_body = escape_html(&body);
+        format!(
+            "<!DOCTYPE html><html><head><title>{safe_url}</title></head>\
+             <body style=\"background-color:#0f172a;color:#e2e8f0;padding:24px;\"><p>{safe_body}</p></body></html>"
+        )
+    } else {
+        body
+    };
+
+    let elapsed = start.elapsed().as_micros() as u64;
+    Ok(FetchResponse {
+        url: final_url,
+        html,
+        status,
+        content_type,
+        fetch_us: elapsed,
+        bytes,
+    })
+}

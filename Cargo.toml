@@ -1,0 +1,20 @@
+[package]
+name = "twfwb"
+version = "0.1.0"
+edition = "2021"
+description = "tWFWB — the World Fastest Web Browser custom engine and GPU shell"
+
+[dependencies]
+winit = "0.29"
+wgpu = "0.19"
+pollster = "0.3"
+bytemuck = { version = "1.14", features = ["derive"] }
+fontdue = "0.8"
+ureq = { version = "2.9", features = ["gzip"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+arboard = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

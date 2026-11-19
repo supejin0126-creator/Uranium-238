@@ -1,0 +1,316 @@
+use super::{EdgeOffsets, LayoutContext};
+use crate::engine::css::{BoxSizing, Length, LengthOrAuto, Position, ZIndex};
+use crate::engine::style::ComputedStyle;
+
+#[inline]
+pub(super) fn resolve_len(len: Length, pct_base: f32, ctx: &LayoutContext) -> f32 {
+    match len {
+        Length::Px(px) => px,
+        Length::Percent(p) => pct_base * (p / 100.0),
+        Length::Vw(v) => ctx.viewport_width * (v / 100.0),
+        Length::Vh(v) => ctx.viewport_height * (v / 100.0),
+        Length::Em(e) => e * 16.0,
+        Length::Rem(r) => r * 16.0,
+    }
+}
+
+#[inline]
+pub(super) fn resolve_len_auto(len: LengthOrAuto, pct_base: f32, ctx: &LayoutContext) -> Option<f32> {
+    match len {
+        LengthOrAuto::Auto => None,
+        LengthOrAuto::Length(l) => Some(resolve_len(l, pct_base, ctx)),
+    }
+}
+
+#[inline]
+pub(super) fn z_info(style: &ComputedStyle) -> (i32, bool) {
+    match style.z_index {
+        ZIndex::Auto => (0, false),
+        ZIndex::Value(z) => (z, true),
+    }
+}
+
+#[inline]
+pub(super) fn is_out_of_flow(style: &ComputedStyle) -> bool {
+    matches!(style.position, Position::Absolute | Position::Fixed)
+}
+
+pub(super) fn resolve_edges(
+    style: &ComputedStyle,
+    pct_base: f32,
+    ctx: &LayoutContext,
+) -> (EdgeOffsets, EdgeOffsets, EdgeOffsets, bool, bool) {
+    let ml_auto = matches!(style.margin_left, LengthOrAuto::Auto);
+    let mr_auto = matches!(style.margin_right, LengthOrAuto::Auto);
+    let margin = EdgeOffsets {
+        top: resolve_len_auto(style.margin_top, pct_base, ctx).unwrap_or(0.0),
+        right: resolve_len_auto(style.margin_right, pct_base, ctx).unwrap_or(0.0),
+        bottom: resolve_len_auto(style.margin_bottom, pct_base, ctx).unwrap_or(0.0),
+        left: resolve_len_auto(style.margin_left, pct_base, ctx).unwrap_or(0.0),
+    };
+    let padding = EdgeOffsets {
+        top: resolve_len(style.padding_top, pct_base, ctx).max(0.0),
+        right: resolve_len(style.padding_right, pct_base, ctx).max(0.0),
+        bottom: resolve_len(style.padding_bottom, pct_base, ctx).max(0.0),
+        left: resolve_len(style.padding_left, pct_base, ctx).max(0.0),
+    };
+    let border = EdgeOffsets {
+        top: resolve_len(style.border_top_width, pct_base, ctx).max(0.0),
+        right: resolve_len(style.border_right_width, pct_base, ctx).max(0.0),
+        bottom: resolve_len(style.border_bottom_width, pct_base, ctx).max(0.0),
+        left: resolve_len(style.border_left_width, pct_base, ctx).max(0.0),
+    };
+    (margin, padding, border, ml_auto, mr_auto)
+}
+
+pub(super) fn compute_relative_offset(
+    style: &ComputedStyle,
+    cw: f32,
+    ch: f32,
+    ctx: &LayoutContext,
+) -> (f32, f32) {
+    if style.position != Position::Relative {
+        return (0.0, 0.0);
+    }
+    let dx = if let Some(l) = resolve_len_auto(style.left, cw, ctx) {
+        l
+    } else if let Some(r) = resolve_len_auto(style.right, cw, ctx) {
+        -r
+    } else {
+        0.0
+    };
+    let dy = if let Some(t) = resolve_len_auto(style.top, ch, ctx) {
+        t
+    } else if let Some(b) = resolve_len_auto(style.bottom, ch, ctx) {
+        -b
+    } else {
+        0.0
+    };
+    (dx, dy)
+}
+
+pub(super) struct BoxGeometry {
+    pub(super) margin: EdgeOffsets,
+    pub(super) padding: EdgeOffsets,
+    pub(super) border: EdgeOffsets,
+    pub(super) explicit_cw: Option<f32>,
+    pub(super) available_cw: f32,
+    pub(super) box_x: f32,
+    pub(super) box_y: f32,
+    pub(super) content_x: f32,
+    pub(super) content_y: f32,
+}
+
+pub(super) fn compute_box_geometry(
+    style: &ComputedStyle,
+    origin_x: f32,
+    origin_y: f32,
+    containing_width: f32,
+    forced_border_width: Option<f32>,
+    ctx: &LayoutContext,
+) -> BoxGeometry {
+    let (margin, padding, border, ml_auto, mr_auto) =
+        resolve_edges(style, containing_width, ctx);
+
+    let explicit_cw = resolve_box_width(
+        style,
+        containing_width,
+        &padding,
+        &border,
+        &margin,
+        forced_border_width,
+        ctx,
+    );
+
+    let available_cw = if let Some(cw) = explicit_cw {
+        cw
+    } else {
+        let avail_bw = (containing_width - margin.horizontal()).max(0.0);
+        let clamped_bw =
+            clamp_border_width(avail_bw, style, containing_width, &padding, &border, ctx);
+        (clamped_bw - padding.horizontal() - border.horizontal()).max(0.0)
+    };
+
+    let tentative_bw = available_cw + padding.horizontal() + border.horizontal();
+    let mut box_x = origin_x + margin.left;
+    if forced_border_width.is_none() && (explicit_cw.is_some() || style.max_width.is_some()) {
+        let free = (containing_width - tentative_bw).max(0.0);
+        if ml_auto && mr_auto {
+            box_x = origin_x + free * 0.5;
+        } else if ml_auto {
+            box_x = origin_x + (containing_width - tentative_bw - margin.right).max(0.0);
+        }
+    }
+    let box_y = origin_y + margin.top;
+    let content_x = box_x + border.left + padding.left;
+    let content_y = box_y + border.top + padding.top;
+
+    BoxGeometry {
+        margin,
+        padding,
+        border,
+        explicit_cw,
+        available_cw,
+        box_x,
+        box_y,
+        content_x,
+        content_y,
+    }
+}
+
+fn resolve_box_width(
+    style: &ComputedStyle,
+    containing_width: f32,
+    padding: &EdgeOffsets,
+    border: &EdgeOffsets,
+    margin: &EdgeOffsets,
+    forced_border_width: Option<f32>,
+    ctx: &LayoutContext,
+) -> Option<f32> {
+    if let Some(fw) = forced_border_width {
+        return Some((fw - padding.horizontal() - border.horizontal()).max(0.0));
+    }
+    let min_w = resolve_len(style.min_width, containing_width, ctx).max(0.0);
+    let max_w = style
+        .max_width
+        .map(|l| resolve_len(l, containing_width, ctx).max(0.0));
+
+    let raw_content_w = match resolve_len_auto(style.width, containing_width, ctx) {
+        Some(w) => {
+            if style.box_sizing == BoxSizing::BorderBox {
+                Some((w - padding.horizontal() - border.horizontal()).max(0.0))
+            } else {
+                Some(w.max(0.0))
+            }
+        }
+        None => None,
+    };
+
+    raw_content_w
+        .map(|mut cw| {
+            let min_cw = if style.box_sizing == BoxSizing::BorderBox {
+                (min_w - padding.horizontal() - border.horizontal()).max(0.0)
+            } else {
+                min_w
+            };
+            cw = cw.max(min_cw);
+            if let Some(mx) = max_w {
+                let max_cw = if style.box_sizing == BoxSizing::BorderBox {
+                    (mx - padding.horizontal() - border.horizontal()).max(0.0)
+                } else {
+                    mx
+                };
+                cw = cw.min(max_cw);
+            }
+            cw
+        })
+        .or_else(|| {
+            let _ = margin;
+            None
+        })
+}
+
+pub(super) fn clamp_border_width(
+    border_w: f32,
+    style: &ComputedStyle,
+    containing_width: f32,
+    padding: &EdgeOffsets,
+    border: &EdgeOffsets,
+    ctx: &LayoutContext,
+) -> f32 {
+    let mut w = border_w;
+    let min_w = resolve_len(style.min_width, containing_width, ctx).max(0.0);
+    let min_bw = if style.box_sizing == BoxSizing::BorderBox {
+        min_w
+    } else {
+        min_w + padding.horizontal() + border.horizontal()
+    };
+    w = w.max(min_bw);
+    if let Some(mx) = style.max_width {
+        let max_w = resolve_len(mx, containing_width, ctx).max(0.0);
+        let max_bw = if style.box_sizing == BoxSizing::BorderBox {
+            max_w
+        } else {
+            max_w + padding.horizontal() + border.horizontal()
+        };
+        w = w.min(max_bw);
+    }
+    w
+}
+
+#[inline]
+fn resolve_height_len(
+    len: Length,
+    containing_height: Option<f32>,
+    ctx: &LayoutContext,
+) -> Option<f32> {
+    match len {
+        Length::Percent(p) => containing_height.map(|ch| ch * (p / 100.0)),
+        _ => Some(resolve_len(len, 0.0, ctx)),
+    }
+}
+
+pub(super) fn resolve_definite_content_height(
+    style: &ComputedStyle,
+    padding: &EdgeOffsets,
+    border: &EdgeOffsets,
+    forced_border_height: Option<f32>,
+    containing_height: Option<f32>,
+    ctx: &LayoutContext,
+) -> Option<f32> {
+    if let Some(fh) = forced_border_height {
+        return Some((fh - padding.vertical() - border.vertical()).max(0.0));
+    }
+    match style.height {
+        LengthOrAuto::Auto => None,
+        LengthOrAuto::Length(l) => resolve_height_len(l, containing_height, ctx).map(|h| {
+            if style.box_sizing == BoxSizing::BorderBox {
+                (h - padding.vertical() - border.vertical()).max(0.0)
+            } else {
+                h.max(0.0)
+            }
+        }),
+    }
+}
+
+pub(super) fn resolve_explicit_height(
+    style: &ComputedStyle,
+    padding: &EdgeOffsets,
+    border: &EdgeOffsets,
+    forced_border_height: Option<f32>,
+    containing_height: Option<f32>,
+    auto_content_height: f32,
+    ctx: &LayoutContext,
+) -> f32 {
+    let content_h = resolve_definite_content_height(
+        style,
+        padding,
+        border,
+        forced_border_height,
+        containing_height,
+        ctx,
+    )
+    .unwrap_or(auto_content_height);
+
+    let min_h = resolve_height_len(style.min_height, containing_height, ctx)
+        .unwrap_or(0.0)
+        .max(0.0);
+    let min_ch = if style.box_sizing == BoxSizing::BorderBox {
+        (min_h - padding.vertical() - border.vertical()).max(0.0)
+    } else {
+        min_h
+    };
+    let mut h = content_h.max(min_ch);
+    if let Some(mx) = style.max_height {
+        if let Some(max_h) = resolve_height_len(mx, containing_height, ctx) {
+            let max_h = max_h.max(0.0);
+            let max_ch = if style.box_sizing == BoxSizing::BorderBox {
+                (max_h - padding.vertical() - border.vertical()).max(0.0)
+            } else {
+                max_h
+            };
+            h = h.min(max_ch);
+        }
+    }
+    h
+}

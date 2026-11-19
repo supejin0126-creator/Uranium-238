@@ -1,0 +1,538 @@
+use super::geometry::resolve_len;
+use super::text::{char_advance, collect_inline_pieces_range, InlinePiece};
+use super::{layout_node, InlineFragment, LayoutBox, LayoutContext};
+use crate::engine::arena::NodeId;
+use crate::engine::css::{Length, TextAlign, WhiteSpace};
+use crate::engine::{Color, Rect};
+
+enum LineItem {
+    Text {
+        node_id: NodeId,
+        inline_elem: Option<NodeId>,
+        x_rel: f32,
+        width: f32,
+        font_size: f32,
+        bold: bool,
+        line_height: f32,
+        text: String,
+        color: Color,
+        underline: bool,
+        line_through: bool,
+    },
+    Box {
+        x_rel: f32,
+        height: f32,
+        layout_box: LayoutBox,
+    },
+}
+
+#[derive(Clone, Copy)]
+struct PendingSpace {
+    node_id: NodeId,
+    inline_elem: Option<NodeId>,
+    width: f32,
+    font_size: f32,
+    bold: bool,
+    line_height: f32,
+    color: Color,
+    underline: bool,
+    line_through: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_or_merge_text(
+    items: &mut Vec<LineItem>,
+    node_id: NodeId,
+    inline_elem: Option<NodeId>,
+    x_rel: f32,
+    width: f32,
+    font_size: f32,
+    bold: bool,
+    line_height: f32,
+    text: String,
+    color: Color,
+    underline: bool,
+    line_through: bool,
+) {
+    let can_merge = matches!(
+        items.last(),
+        Some(LineItem::Text {
+            node_id: pid,
+            inline_elem: pel,
+            font_size: pfs,
+            bold: pbold,
+            color: pcol,
+            underline: pul,
+            line_through: plt,
+            ..
+        }) if *pid == node_id
+            && *pel == inline_elem
+            && (*pfs - font_size).abs() < 0.01
+            && *pbold == bold
+            && *pcol == color
+            && *pul == underline
+            && *plt == line_through
+    );
+    if can_merge {
+        if let Some(LineItem::Text {
+            width: prev_w,
+            text: prev_text,
+            ..
+        }) = items.last_mut()
+        {
+            prev_text.push_str(&text);
+            *prev_w += width;
+            return;
+        }
+    }
+    items.push(LineItem::Text {
+        node_id,
+        inline_elem,
+        x_rel,
+        width,
+        font_size,
+        bold,
+        line_height,
+        text,
+        color,
+        underline,
+        line_through,
+    });
+}
+
+#[inline]
+fn emit_pending_space(
+    space_info: Option<PendingSpace>,
+    cur_items: &mut Vec<LineItem>,
+    cur_x: &mut f32,
+) {
+    if let Some(sp) = space_info {
+        push_or_merge_text(
+            cur_items,
+            sp.node_id,
+            sp.inline_elem,
+            *cur_x,
+            sp.width,
+            sp.font_size,
+            sp.bold,
+            sp.line_height,
+            " ".to_owned(),
+            sp.color,
+            sp.underline,
+            sp.line_through,
+        );
+        *cur_x += sp.width;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn layout_inline_range(
+    ctx: &LayoutContext,
+    first: NodeId,
+    stop_before: Option<NodeId>,
+    origin_x: f32,
+    origin_y: f32,
+    max_width: f32,
+    positioned_cb: Rect,
+    text_align: TextAlign,
+    white_space: WhiteSpace,
+) -> (Vec<InlineFragment>, f32, f32) {
+    let mut pieces = Vec::new();
+    collect_inline_pieces_range(ctx, first, stop_before, None, white_space, &mut pieces);
+    if pieces.is_empty() {
+        return (Vec::new(), 0.0, 0.0);
+    }
+
+    let allow_wrap = !matches!(white_space, WhiteSpace::Nowrap | WhiteSpace::Pre);
+    let effective_max = max_width.max(1.0);
+
+    let mut lines: Vec<(Vec<LineItem>, f32, f32)> = Vec::new();
+    let mut cur_items: Vec<LineItem> = Vec::new();
+    let mut cur_x = 0.0_f32;
+    let mut cur_h = 0.0_f32;
+    let mut pending_space: Option<PendingSpace> = None;
+
+    let flush_line =
+        |lines: &mut Vec<(Vec<LineItem>, f32, f32)>,
+         items: &mut Vec<LineItem>,
+         cur_x: &mut f32,
+         cur_h: &mut f32,
+         pending: &mut Option<PendingSpace>| {
+            let line_w = *cur_x;
+            let line_h = *cur_h;
+            lines.push((std::mem::take(items), line_w, line_h));
+            *cur_x = 0.0;
+            *cur_h = 0.0;
+            *pending = None;
+        };
+
+    for piece in pieces {
+        match piece {
+            InlinePiece::Newline { line_height } => {
+                cur_h = cur_h.max(line_height);
+                flush_line(
+                    &mut lines,
+                    &mut cur_items,
+                    &mut cur_x,
+                    &mut cur_h,
+                    &mut pending_space,
+                );
+            }
+            InlinePiece::Space {
+                node_id,
+                inline_elem,
+                width,
+                font_size,
+                bold,
+                line_height,
+                color,
+                underline,
+                line_through,
+            } => {
+                if !cur_items.is_empty() {
+                    pending_space = Some(PendingSpace {
+                        node_id,
+                        inline_elem,
+                        width,
+                        font_size,
+                        bold,
+                        line_height,
+                        color,
+                        underline,
+                        line_through,
+                    });
+                }
+            }
+            InlinePiece::InlineBox {
+                node_id,
+                elem_index,
+            } => {
+                let mut lb = layout_node(
+                    ctx,
+                    node_id,
+                    elem_index,
+                    0.0,
+                    0.0,
+                    effective_max,
+                    None,
+                    positioned_cb,
+                    None,
+                    None,
+                    true,
+                );
+                let space_w = pending_space.map(|p| p.width).unwrap_or(0.0);
+                let box_outer_w = lb.rect.width + lb.margin.horizontal();
+                let box_outer_h = lb.rect.height + lb.margin.vertical();
+
+                if allow_wrap
+                    && !cur_items.is_empty()
+                    && cur_x + space_w + box_outer_w > effective_max + 0.5
+                {
+                    flush_line(
+                        &mut lines,
+                        &mut cur_items,
+                        &mut cur_x,
+                        &mut cur_h,
+                        &mut pending_space,
+                    );
+                } else if pending_space.is_some() {
+                    cur_x += space_w;
+                    pending_space = None;
+                }
+
+                let m_left = lb.margin.left;
+                let m_top = lb.margin.top;
+                let dx = m_left - lb.rect.x;
+                let dy = m_top - lb.rect.y;
+                lb.translate(dx, dy);
+
+                cur_items.push(LineItem::Box {
+                    x_rel: cur_x,
+                    height: box_outer_h,
+                    layout_box: lb,
+                });
+                cur_x += box_outer_w;
+                cur_h = cur_h.max(box_outer_h);
+            }
+            InlinePiece::Word {
+                node_id,
+                inline_elem,
+                text,
+                width,
+                font_size,
+                bold,
+                line_height,
+                color,
+                underline,
+                line_through,
+            } => {
+                let space_info = pending_space.take();
+                let space_w = if cur_items.is_empty() {
+                    0.0
+                } else {
+                    space_info.map(|s| s.width).unwrap_or(0.0)
+                };
+
+                if allow_wrap && cur_x + space_w + width > effective_max + 0.5 {
+                    if !cur_items.is_empty() && width <= effective_max {
+                        flush_line(
+                            &mut lines,
+                            &mut cur_items,
+                            &mut cur_x,
+                            &mut cur_h,
+                            &mut pending_space,
+                        );
+                        push_or_merge_text(
+                            &mut cur_items,
+                            node_id,
+                            inline_elem,
+                            0.0,
+                            width,
+                            font_size,
+                            bold,
+                            line_height,
+                            text,
+                            color,
+                            underline,
+                            line_through,
+                        );
+                        cur_x = width;
+                        cur_h = cur_h.max(line_height);
+                        continue;
+                    }
+
+                    if !cur_items.is_empty() && cur_x + space_w >= effective_max - font_size {
+                        flush_line(
+                            &mut lines,
+                            &mut cur_items,
+                            &mut cur_x,
+                            &mut cur_h,
+                            &mut pending_space,
+                        );
+                    } else if space_w > 0.0 {
+                        emit_pending_space(space_info, &mut cur_items, &mut cur_x);
+                    }
+
+                    let mut chunk = String::new();
+                    let mut chunk_w = 0.0_f32;
+                    for ch in text.chars() {
+                        let cw = char_advance(ch, font_size, bold);
+                        if !chunk.is_empty() && cur_x + chunk_w + cw > effective_max + 0.5 {
+                            push_or_merge_text(
+                                &mut cur_items,
+                                node_id,
+                                inline_elem,
+                                cur_x,
+                                chunk_w,
+                                font_size,
+                                bold,
+                                line_height,
+                                std::mem::take(&mut chunk),
+                                color,
+                                underline,
+                                line_through,
+                            );
+                            cur_h = cur_h.max(line_height);
+                            flush_line(
+                                &mut lines,
+                                &mut cur_items,
+                                &mut cur_x,
+                                &mut cur_h,
+                                &mut pending_space,
+                            );
+                            chunk_w = 0.0;
+                        }
+                        chunk.push(ch);
+                        chunk_w += cw;
+                    }
+                    if !chunk.is_empty() {
+                        push_or_merge_text(
+                            &mut cur_items,
+                            node_id,
+                            inline_elem,
+                            cur_x,
+                            chunk_w,
+                            font_size,
+                            bold,
+                            line_height,
+                            chunk,
+                            color,
+                            underline,
+                            line_through,
+                        );
+                        cur_x += chunk_w;
+                        cur_h = cur_h.max(line_height);
+                    }
+                    continue;
+                }
+
+                if space_w > 0.0 {
+                    emit_pending_space(space_info, &mut cur_items, &mut cur_x);
+                }
+
+                push_or_merge_text(
+                    &mut cur_items,
+                    node_id,
+                    inline_elem,
+                    cur_x,
+                    width,
+                    font_size,
+                    bold,
+                    line_height,
+                    text,
+                    color,
+                    underline,
+                    line_through,
+                );
+                cur_x += width;
+                cur_h = cur_h.max(line_height);
+            }
+        }
+    }
+
+    if !cur_items.is_empty() {
+        flush_line(
+            &mut lines,
+            &mut cur_items,
+            &mut cur_x,
+            &mut cur_h,
+            &mut pending_space,
+        );
+    }
+
+    let mut fragments = Vec::new();
+    let mut y = origin_y;
+    let mut max_used_w = 0.0_f32;
+
+    for (items, line_w, line_h) in lines {
+        max_used_w = max_used_w.max(line_w);
+        let align_dx = match text_align {
+            TextAlign::Center => ((effective_max - line_w) * 0.5).max(0.0),
+            TextAlign::Right => (effective_max - line_w).max(0.0),
+            _ => 0.0,
+        };
+
+        let mut active_bg: Option<(NodeId, f32, f32)> = None;
+        for item in &items {
+            if let LineItem::Text {
+                inline_elem: Some(eid),
+                x_rel,
+                width,
+                ..
+            } = item
+            {
+                let estyle = &ctx.styles[eid.0];
+                let has_bg = estyle.background_color.a > 0
+                    || estyle.border_top_width != Length::Px(0.0)
+                    || estyle.border_bottom_width != Length::Px(0.0);
+                if has_bg {
+                    let x0 = origin_x + align_dx + *x_rel;
+                    let x1 = x0 + *width;
+                    match active_bg {
+                        Some((prev_id, start_x, _)) if prev_id == *eid => {
+                            active_bg = Some((prev_id, start_x, x1));
+                        }
+                        Some((prev_id, start_x, end_x)) => {
+                            push_inline_bg(ctx, prev_id, start_x, end_x, y, line_h, &mut fragments);
+                            active_bg = Some((*eid, x0, x1));
+                        }
+                        None => {
+                            active_bg = Some((*eid, x0, x1));
+                        }
+                    }
+                } else if let Some((prev_id, start_x, end_x)) = active_bg.take() {
+                    push_inline_bg(ctx, prev_id, start_x, end_x, y, line_h, &mut fragments);
+                }
+            } else if let Some((prev_id, start_x, end_x)) = active_bg.take() {
+                push_inline_bg(ctx, prev_id, start_x, end_x, y, line_h, &mut fragments);
+            }
+        }
+        if let Some((prev_id, start_x, end_x)) = active_bg.take() {
+            push_inline_bg(ctx, prev_id, start_x, end_x, y, line_h, &mut fragments);
+        }
+
+        for item in items {
+            match item {
+                LineItem::Text {
+                    node_id,
+                    x_rel,
+                    width,
+                    font_size,
+                    bold,
+                    line_height,
+                    text,
+                    color,
+                    underline,
+                    line_through,
+                    ..
+                } => {
+                    let item_y = y + ((line_h - line_height) * 0.5).max(0.0);
+                    fragments.push(InlineFragment::Text {
+                        node_id,
+                        rect: Rect::new(origin_x + align_dx + x_rel, item_y, width, line_height),
+                        text,
+                        color,
+                        font_size,
+                        bold,
+                        underline,
+                        line_through,
+                    });
+                }
+                LineItem::Box {
+                    x_rel,
+                    height,
+                    mut layout_box,
+                    ..
+                } => {
+                    let item_y = y + ((line_h - height) * 0.5).max(0.0);
+                    layout_box.translate(origin_x + align_dx + x_rel, item_y);
+                    fragments.push(InlineFragment::InlineBox(layout_box));
+                }
+            }
+        }
+
+        y += line_h;
+    }
+
+    (fragments, (y - origin_y).max(0.0), max_used_w)
+}
+
+fn push_inline_bg(
+    ctx: &LayoutContext,
+    eid: NodeId,
+    start_x: f32,
+    end_x: f32,
+    line_y: f32,
+    line_h: f32,
+    fragments: &mut Vec<InlineFragment>,
+) {
+    let style = &ctx.styles[eid.0];
+    let pad_h = resolve_len(style.padding_left, 0.0, ctx)
+        .max(resolve_len(style.padding_right, 0.0, ctx))
+        .min(6.0);
+    let pad_v = resolve_len(style.padding_top, 0.0, ctx)
+        .max(resolve_len(style.padding_bottom, 0.0, ctx))
+        .min(3.0);
+    let bw = resolve_len(style.border_top_width, 0.0, ctx)
+        .max(resolve_len(style.border_left_width, 0.0, ctx));
+    let radius = resolve_len(style.border_radius, 0.0, ctx);
+
+    let mut bg = style.background_color;
+    bg.a = ((bg.a as f32) * style.effective_opacity).round() as u8;
+    let mut bc = style.border_color;
+    bc.a = ((bc.a as f32) * style.effective_opacity).round() as u8;
+
+    fragments.push(InlineFragment::BoxBg {
+        node_id: eid,
+        rect: Rect::new(
+            start_x - pad_h,
+            line_y - pad_v * 0.5,
+            (end_x - start_x) + pad_h * 2.0,
+            line_h + pad_v,
+        ),
+        bg_color: bg,
+        border_color: bc,
+        border_width: bw,
+        border_radius: radius,
+    });
+}

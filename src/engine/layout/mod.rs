@@ -1,0 +1,334 @@
+mod block;
+mod flex;
+mod geometry;
+mod hit_test;
+mod inline;
+mod replaced;
+mod table;
+mod text;
+
+#[cfg(test)]
+mod tests;
+
+pub use hit_test::{
+    collect_fixed_boxes, find_node_rect, find_text_matches_in_display_list, hit_test_layout,
+    hit_test_raw_element_viewport, hit_test_viewport, hover_href_for_node, ordered_child_indices,
+    select_text_in_display_list, ChildPaintOrder,
+};
+pub(crate) use replaced::{is_button_input_type, is_check_input_type, is_non_text_input_type};
+pub use text::{char_advance, measure_text};
+
+use std::collections::HashMap;
+
+use block::layout_block_node;
+use flex::layout_flex_node;
+use replaced::{layout_form_control_node, layout_image_node};
+use table::layout_table_node;
+
+use crate::engine::arena::NodeId;
+use crate::engine::css::Display;
+use crate::engine::dom::DomTree;
+use crate::engine::style::ComputedStyle;
+use crate::engine::{Color, Rect};
+
+#[derive(Debug, Clone)]
+pub struct FormFieldState {
+    pub value: String,
+    pub cursor: usize,
+    pub is_textarea: bool,
+    pub is_password: bool,
+    pub placeholder: String,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EdgeOffsets {
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    pub left: f32,
+}
+
+impl EdgeOffsets {
+    #[inline]
+    pub fn horizontal(&self) -> f32 {
+        self.left + self.right
+    }
+
+    #[inline]
+    pub fn vertical(&self) -> f32 {
+        self.top + self.bottom
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum InlineFragment {
+    BoxBg {
+        node_id: NodeId,
+        rect: Rect,
+        bg_color: Color,
+        border_color: Color,
+        border_width: f32,
+        border_radius: f32,
+    },
+    Text {
+        node_id: NodeId,
+        rect: Rect,
+        text: String,
+        color: Color,
+        font_size: f32,
+        bold: bool,
+        underline: bool,
+        line_through: bool,
+    },
+    InlineBox(LayoutBox),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoxType {
+    Block,
+    Flex,
+    InlineBlock,
+    AnonymousBlock,
+    Table,
+    TableRowGroup,
+    TableRow,
+    TableCell,
+    Image,
+    FormControl,
+}
+
+#[derive(Debug, Clone)]
+pub struct LayoutBox {
+    pub node_id: Option<NodeId>,
+    pub box_type: BoxType,
+    pub rect: Rect,         // border box
+    pub padding_rect: Rect, // padding box (used for overflow clip)
+    pub content_rect: Rect, // content box
+    pub margin: EdgeOffsets,
+    pub padding: EdgeOffsets,
+    pub border: EdgeOffsets,
+    pub is_fixed: bool,
+    pub z_index: i32,
+    pub has_z_index: bool,
+    pub image_src: Option<String>,
+    pub children: Vec<LayoutBox>,
+    pub inline_items: Vec<InlineFragment>,
+}
+
+impl LayoutBox {
+    pub fn count_boxes(&self) -> usize {
+        let mut count = 1usize;
+        for c in &self.children {
+            count += c.count_boxes();
+        }
+        for frag in &self.inline_items {
+            if let InlineFragment::InlineBox(b) = frag {
+                count += b.count_boxes();
+            }
+        }
+        count
+    }
+
+    pub fn translate(&mut self, dx: f32, dy: f32) {
+        if dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        self.rect.x += dx;
+        self.rect.y += dy;
+        self.padding_rect.x += dx;
+        self.padding_rect.y += dy;
+        self.content_rect.x += dx;
+        self.content_rect.y += dy;
+        for c in &mut self.children {
+            c.translate(dx, dy);
+        }
+        for frag in &mut self.inline_items {
+            match frag {
+                InlineFragment::BoxBg { rect, .. } | InlineFragment::Text { rect, .. } => {
+                    rect.x += dx;
+                    rect.y += dy;
+                }
+                InlineFragment::InlineBox(b) => b.translate(dx, dy),
+            }
+        }
+    }
+}
+
+pub struct LayoutContext<'a> {
+    pub dom: &'a DomTree,
+    pub styles: &'a [ComputedStyle],
+    pub viewport_width: f32,
+    pub viewport_height: f32,
+    pub image_sizes: &'a HashMap<String, (u32, u32)>,
+    pub form_values: &'a HashMap<NodeId, FormFieldState>,
+    pub focused_node: Option<NodeId>,
+}
+
+pub struct LayoutResult {
+    pub root: LayoutBox,
+    pub content_height: f32,
+    pub box_count: usize,
+}
+
+pub fn layout_document(
+    dom: &DomTree,
+    styles: &[ComputedStyle],
+    viewport_width: f32,
+    viewport_height: f32,
+) -> LayoutResult {
+    let empty_imgs = HashMap::new();
+    let empty_forms = HashMap::new();
+    layout_document_ex(
+        dom,
+        styles,
+        viewport_width,
+        viewport_height,
+        &empty_imgs,
+        &empty_forms,
+        None,
+    )
+}
+
+pub fn layout_document_ex(
+    dom: &DomTree,
+    styles: &[ComputedStyle],
+    viewport_width: f32,
+    viewport_height: f32,
+    image_sizes: &HashMap<String, (u32, u32)>,
+    form_values: &HashMap<NodeId, FormFieldState>,
+    focused_node: Option<NodeId>,
+) -> LayoutResult {
+    let ctx = LayoutContext {
+        dom,
+        styles,
+        viewport_width: viewport_width.max(1.0),
+        viewport_height: viewport_height.max(1.0),
+        image_sizes,
+        form_values,
+        focused_node,
+    };
+
+    let target = dom.find_first_tag(dom.root, "html").unwrap_or(dom.root);
+    let vp_rect = Rect::new(0.0, 0.0, ctx.viewport_width, ctx.viewport_height);
+    let mut root = layout_block_node(
+        &ctx,
+        target,
+        1,
+        0.0,
+        0.0,
+        ctx.viewport_width,
+        Some(ctx.viewport_height),
+        vp_rect,
+        None,
+        false,
+    );
+
+    let natural_height = (root.rect.y + root.rect.height + root.margin.bottom).max(0.0);
+    if root.rect.height < ctx.viewport_height {
+        root.rect.height = ctx.viewport_height;
+        root.padding_rect.height = ctx.viewport_height - root.border.vertical();
+        root.content_rect.height = root.padding_rect.height - root.padding.vertical();
+    }
+
+    let box_count = root.count_boxes();
+    LayoutResult {
+        root,
+        content_height: natural_height.max(ctx.viewport_height),
+        box_count,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn layout_node(
+    ctx: &LayoutContext,
+    node_id: NodeId,
+    elem_index: usize,
+    origin_x: f32,
+    origin_y: f32,
+    containing_width: f32,
+    containing_height: Option<f32>,
+    positioned_cb: Rect,
+    forced_border_width: Option<f32>,
+    forced_border_height: Option<f32>,
+    shrink_to_fit: bool,
+) -> LayoutBox {
+    let style = &ctx.styles[node_id.0];
+    if let Some(el) = ctx.dom.node(node_id).as_element() {
+        if el.tag == "img" {
+            return layout_image_node(
+                ctx,
+                node_id,
+                el,
+                origin_x,
+                origin_y,
+                containing_width,
+                containing_height,
+                forced_border_width,
+                forced_border_height,
+            );
+        }
+        if el.tag == "input" || el.tag == "textarea" {
+            return layout_form_control_node(
+                ctx,
+                node_id,
+                el,
+                origin_x,
+                origin_y,
+                containing_width,
+                containing_height,
+                forced_border_width,
+                forced_border_height,
+            );
+        }
+    }
+
+    match style.display {
+        Display::Flex | Display::InlineFlex => layout_flex_node(
+            ctx,
+            node_id,
+            origin_x,
+            origin_y,
+            containing_width,
+            containing_height,
+            positioned_cb,
+            forced_border_width,
+            forced_border_height,
+            shrink_to_fit || style.display == Display::InlineFlex,
+        ),
+        Display::Table => layout_table_node(
+            ctx,
+            node_id,
+            origin_x,
+            origin_y,
+            containing_width,
+            containing_height,
+            positioned_cb,
+            forced_border_width,
+            forced_border_height,
+        ),
+        Display::InlineBlock => layout_block_node(
+            ctx,
+            node_id,
+            elem_index,
+            origin_x,
+            origin_y,
+            containing_width,
+            containing_height,
+            positioned_cb,
+            forced_border_width,
+            true,
+        ),
+        _ => layout_block_node(
+            ctx,
+            node_id,
+            elem_index,
+            origin_x,
+            origin_y,
+            containing_width,
+            containing_height,
+            positioned_cb,
+            forced_border_width,
+            shrink_to_fit,
+        ),
+    }
+}
