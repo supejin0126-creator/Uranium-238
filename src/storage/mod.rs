@@ -1,14 +1,18 @@
+mod cookies;
 mod html;
 #[cfg(test)]
 mod tests;
+
+pub use cookies::{Cookie, CookieJar, MAX_COOKIES};
 
 use std::env;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const MAX_STORAGE_FILE_BYTES: u64 = 2 * 1024 * 1024;
+pub(super) const MAX_STORAGE_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_HISTORY_ENTRIES: usize = 500;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,12 +29,13 @@ pub struct HistoryEntry {
     pub visited_epoch_s: u64,
 }
 
-/// Persistent storage for browser bookmarks and browsing history.
+/// Persistent storage for browser bookmarks, browsing history, and cookies.
 #[derive(Debug, Clone)]
 pub struct BrowserStorage {
     dir: Option<PathBuf>,
     pub(super) bookmarks: Vec<BookmarkEntry>,
     pub(super) history: Vec<HistoryEntry>,
+    cookies: Arc<Mutex<CookieJar>>,
 }
 
 impl BrowserStorage {
@@ -73,10 +78,12 @@ impl BrowserStorage {
             let drain = history.len() - MAX_HISTORY_ENTRIES;
             history.drain(0..drain);
         }
+        let cookies = CookieJar::open_path(dir.join("cookies.tsv"));
         Self {
             dir: Some(dir),
             bookmarks,
             history,
+            cookies: Arc::new(Mutex::new(cookies)),
         }
     }
 
@@ -86,6 +93,24 @@ impl BrowserStorage {
             dir: None,
             bookmarks: Vec::new(),
             history: Vec::new(),
+            cookies: Arc::new(Mutex::new(CookieJar::in_memory())),
+        }
+    }
+
+    pub fn cookies(&self) -> Arc<Mutex<CookieJar>> {
+        Arc::clone(&self.cookies)
+    }
+
+    pub fn cookie_snapshot(&self) -> Vec<Cookie> {
+        self.cookies
+            .lock()
+            .map(|mut jar| jar.snapshot())
+            .unwrap_or_default()
+    }
+
+    pub fn clear_cookies(&self) {
+        if let Ok(mut jar) = self.cookies.lock() {
+            jar.clear();
         }
     }
 
@@ -281,7 +306,7 @@ fn save_records<'a>(path: &Path, rows: impl Iterator<Item = (u64, &'a str, &'a s
     }
 }
 
-fn escape_tsv(s: &str) -> String {
+pub(super) fn escape_tsv(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
@@ -295,7 +320,7 @@ fn escape_tsv(s: &str) -> String {
     out
 }
 
-fn unescape_tsv(s: &str) -> String {
+pub(super) fn unescape_tsv(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars();
     while let Some(ch) = chars.next() {

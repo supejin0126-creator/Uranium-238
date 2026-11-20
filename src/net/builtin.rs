@@ -95,6 +95,7 @@ pub(super) fn builtin_page(page: &str) -> Option<String> {
     match key {
         "welcome" | "" => Some(BUILTIN_WELCOME_HTML.to_string()),
         "bench" => Some(build_bench_html()),
+        "bench-100k" => Some(super::bench100k::build_bench_100k_html()),
         "arch" => Some(BUILTIN_ARCH_HTML.to_string()),
         "lab" => Some(super::lab::BUILTIN_LAB_HTML.to_string()),
         "search" => Some(build_search_html(query_raw)),
@@ -149,6 +150,11 @@ fn build_search_html(query: &str) -> String {
             "twfwb://bench",
             "tWFWB Benchmark Suite",
             "48 rows stress test, microsecond layout & flex timing",
+        ),
+        (
+            "twfwb://bench-100k",
+            "tWFWB 100k DOM Stress Benchmark",
+            "~100,000 mixed HTML/CSS nodes (Grid, Table, SVG, Scroll, Forms)",
         ),
         (
             "twfwb://arch",
@@ -438,6 +444,7 @@ const BUILTIN_WELCOME_HTML: &str = r#"<!DOCTYPE html>
     </form>
     <div class="nav">
       <a class="btn" href="twfwb://bench">성능 벤치마크 페이지 (Benchmark)</a>
+      <a class="btn-secondary" href="twfwb://bench-100k">100k DOM 스트레스 (100k Nodes)</a>
       <a class="btn-secondary" href="twfwb://lab">Modern CSS 랩 (Grid/SVG/Forms)</a>
       <a class="btn-secondary" href="twfwb://arch">엔진 아키텍처 (Architecture)</a>
       <a class="btn-secondary" href="twfwb://bookmarks">★ 북마크 (Bookmarks)</a>

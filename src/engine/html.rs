@@ -6,7 +6,7 @@ pub const MAX_DOM_DEPTH: usize = 256;
 
 /// Single-pass HTML5-inspired tokenizer and tree builder.
 pub fn parse_html(input: &str) -> DomTree {
-    let mut tree = DomTree::with_capacity((input.len() / 24).clamp(32, 8192));
+    let mut tree = DomTree::with_capacity((input.len() / 32).clamp(32, 262_144));
     let mut parser = HtmlParser {
         input,
         bytes: input.as_bytes(),

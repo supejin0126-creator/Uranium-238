@@ -158,3 +158,24 @@ pub struct HitTestResult {
     pub text: String,
     pub rect: Rect,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DomInspectNode {
+    pub node_id: usize,
+    pub depth: usize,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeInspection {
+    pub node_id: usize,
+    pub tag: String,
+    pub id: Option<String>,
+    pub classes: Vec<String>,
+    pub rect: Rect,
+    pub content_rect: Rect,
+    pub margin: [f32; 4],
+    pub padding: [f32; 4],
+    pub border: [f32; 4],
+    pub computed_styles: Vec<(String, String)>,
+}

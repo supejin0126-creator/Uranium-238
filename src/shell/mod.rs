@@ -1,15 +1,20 @@
 mod chrome;
+mod context_menu;
+mod devtools;
 mod frame;
 mod input;
 mod navigation;
 #[cfg(test)]
 mod tests;
 
+pub use context_menu::{ContextMenuAction, ContextMenuItem, ContextMenuState};
+pub use devtools::{DevToolsState, DevToolsTab};
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use crate::engine::{PageDocument, PipelineMetrics, Rect, TextMatch};
-use crate::net::{self, DecodedImage, NetWorkerPool};
+use crate::net::{self, DecodedImage, NetWorkerPool, NetworkLogEntry};
 use crate::storage::BrowserStorage;
 
 pub const TAB_BAR_HEIGHT: f32 = 34.0;
@@ -18,6 +23,10 @@ pub const CHROME_TOP_HEIGHT: f32 = TAB_BAR_HEIGHT + NAV_BAR_HEIGHT;
 pub const STATUS_BAR_HEIGHT: f32 = 26.0;
 const MAX_CACHED_IMAGE_DIMS: usize = 512;
 const MAX_FAILED_IMAGES: usize = 512;
+const MAX_NETWORK_LOG: usize = 256;
+pub const MIN_ZOOM: f32 = 0.5;
+pub const MAX_ZOOM: f32 = 2.5;
+const ZOOM_STEP: f32 = 0.1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellAction {
@@ -51,6 +60,10 @@ pub enum KeyAction {
     SelectAll,
     FindInPage,
     ToggleBookmark,
+    ToggleDevTools,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
     Copy,
     Paste(String),
 }
@@ -65,6 +78,7 @@ pub struct TabState {
     pub history: Vec<String>,
     pub history_idx: usize,
     pub scroll_y: f32,
+    pub zoom: f32,
     pub doc: PageDocument,
     pub fetch_us: u64,
     pub status_code: u16,
@@ -83,6 +97,7 @@ impl TabState {
             history: vec![url.to_string()],
             history_idx: 0,
             scroll_y: 0.0,
+            zoom: 1.0,
             doc: PageDocument::render_page("<html><body></body></html>", "", content_w, content_h),
             fetch_us: 0,
             status_code: 200,
@@ -121,11 +136,16 @@ pub struct BrowserShell {
     pub find_active_idx: usize,
     pub selection_rects: Vec<Rect>,
     pub selected_text: String,
+    pub devtools: DevToolsState,
+    pub context_menu: Option<ContextMenuState>,
+    pub network_log: VecDeque<NetworkLogEntry>,
+    pub(crate) pending_clipboard_text: Option<String>,
     dragging_selection: bool,
     drag_start_screen: (f32, f32),
     drag_moved: bool,
     last_mouse_pos: (f32, f32),
     next_tab_id: u64,
+    next_log_seq: u64,
     net_pool: Option<NetWorkerPool>,
     image_dims: HashMap<String, (u32, u32)>,
     image_dims_order: VecDeque<String>,
@@ -175,11 +195,16 @@ impl BrowserShell {
             find_active_idx: 0,
             selection_rects: Vec::new(),
             selected_text: String::new(),
+            devtools: DevToolsState::default(),
+            context_menu: None,
+            network_log: VecDeque::new(),
+            pending_clipboard_text: None,
             dragging_selection: false,
             drag_start_screen: (0.0, 0.0),
             drag_moved: false,
             last_mouse_pos: (0.0, 0.0),
             next_tab_id: 2,
+            next_log_seq: 100_000,
             net_pool: None,
             image_dims: HashMap::new(),
             image_dims_order: VecDeque::new(),
@@ -197,7 +222,8 @@ impl BrowserShell {
     /// Enable non-blocking multi-threaded background fetching for GUI mode.
     pub fn enable_async_network(&mut self, wake_cb: Option<Arc<dyn Fn() + Send + Sync>>) {
         if self.net_pool.is_none() {
-            self.net_pool = Some(NetWorkerPool::new(4, wake_cb));
+            let cookies = Some(self.storage.cookies());
+            self.net_pool = Some(NetWorkerPool::with_cookies(4, wake_cb, cookies));
         }
         let active_idx = self.active_tab;
         self.queue_tab_images(active_idx);
@@ -207,6 +233,85 @@ impl BrowserShell {
         let w = viewport_w.max(100.0);
         let h = (viewport_h - CHROME_TOP_HEIGHT - STATUS_BAR_HEIGHT).max(80.0);
         (w, h)
+    }
+
+    /// Screen rectangle occupied by the rendered page viewport (excludes right-docked DevTools when open).
+    pub fn page_viewport_rect(&self) -> Rect {
+        let h = (self.viewport_h - CHROME_TOP_HEIGHT - STATUS_BAR_HEIGHT).max(80.0);
+        let panel_w = if self.devtools.open {
+            (self.viewport_w * 0.34).clamp(280.0, 440.0)
+        } else {
+            0.0
+        };
+        let w = (self.viewport_w - panel_w).max(160.0);
+        Rect::new(0.0, CHROME_TOP_HEIGHT, w, h)
+    }
+
+    pub(super) fn layout_dimensions_for(&self, zoom: f32) -> (f32, f32) {
+        let pv = self.page_viewport_rect();
+        let z = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        ((pv.width / z).max(100.0), (pv.height / z).max(80.0))
+    }
+
+    pub fn screen_to_page_coords(&self, sx: f32, sy: f32) -> Option<(f32, f32)> {
+        let pv = self.page_viewport_rect();
+        if !pv.contains(sx, sy) {
+            return None;
+        }
+        let z = self.active().zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        Some(((sx - pv.x) / z, (sy - pv.y) / z))
+    }
+
+    pub fn inspect_node_id_at_screen(&self, sx: f32, sy: f32) -> Option<usize> {
+        let (vp_x, vp_y) = self.screen_to_page_coords(sx, sy)?;
+        let tab = self.active();
+        tab.doc.inspect_node_id_at(vp_x, vp_y, tab.scroll_y)
+    }
+
+    pub fn zoom_in(&mut self) -> ShellAction {
+        let next = ((self.active().zoom + ZOOM_STEP) * 10.0).round() / 10.0;
+        self.set_zoom(next)
+    }
+
+    pub fn zoom_out(&mut self) -> ShellAction {
+        let next = ((self.active().zoom - ZOOM_STEP) * 10.0).round() / 10.0;
+        self.set_zoom(next)
+    }
+
+    pub fn reset_zoom(&mut self) -> ShellAction {
+        self.set_zoom(1.0)
+    }
+
+    pub fn set_zoom(&mut self, zoom: f32) -> ShellAction {
+        let clamped = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        if (clamped - self.active().zoom).abs() < 0.005 {
+            return ShellAction::None;
+        }
+        self.tabs[self.active_tab].zoom = clamped;
+        let (lw, lh) = self.layout_dimensions_for(clamped);
+        let tab = &mut self.tabs[self.active_tab];
+        tab.doc.relayout(lw, lh);
+        let max_scroll = (tab.doc.content_height() - lh).max(0.0);
+        tab.scroll_y = tab.scroll_y.clamp(0.0, max_scroll);
+        if self.find_bar_open {
+            self.refresh_find_matches();
+        }
+        ShellAction::Redraw
+    }
+
+    pub fn take_pending_clipboard_text(&mut self) -> Option<String> {
+        self.pending_clipboard_text.take()
+    }
+
+    pub(super) fn push_network_log(&mut self, mut entry: NetworkLogEntry) {
+        if entry.seq == 0 {
+            entry.seq = self.next_log_seq;
+            self.next_log_seq += 1;
+        }
+        while self.network_log.len() >= MAX_NETWORK_LOG {
+            self.network_log.pop_front();
+        }
+        self.network_log.push_back(entry);
     }
 
     pub fn active(&self) -> &TabState {
@@ -222,12 +327,13 @@ impl BrowserShell {
     }
 
     pub fn new_tab(&mut self, url: &str) {
-        let (cw, ch) = Self::content_dimensions(self.viewport_w, self.viewport_h);
+        let (cw, ch) = self.layout_dimensions_for(1.0);
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         let tab = TabState::new_empty(id, url, cw, ch);
         self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
+        self.context_menu = None;
         if self.net_pool.is_some() && !navigation::is_storage_virtual_url(&net::normalize_url(url)) {
             self.start_async_load(self.active_tab, url, false);
         } else {
@@ -254,6 +360,7 @@ impl BrowserShell {
         } else if idx < self.active_tab {
             self.active_tab -= 1;
         }
+        self.context_menu = None;
         self.ensure_active_layout_fresh();
         self.sync_address_bar_to_active_tab();
         self.clear_selection();
@@ -266,6 +373,7 @@ impl BrowserShell {
     pub fn switch_tab(&mut self, idx: usize) {
         if idx < self.tabs.len() && idx != self.active_tab {
             self.active_tab = idx;
+            self.context_menu = None;
             self.ensure_active_layout_fresh();
             self.sync_address_bar_to_active_tab();
             self.clear_selection();
@@ -290,12 +398,18 @@ impl BrowserShell {
         }
         self.viewport_w = vw;
         self.viewport_h = vh;
-        let (cw, ch) = Self::content_dimensions(vw, vh);
+        self.context_menu = None;
+        self.relayout_active_for_viewport_change();
+    }
+
+    pub(super) fn relayout_active_for_viewport_change(&mut self) {
+        let zoom = self.tabs[self.active_tab].zoom;
+        let (lw, lh) = self.layout_dimensions_for(zoom);
         for (i, tab) in self.tabs.iter_mut().enumerate() {
             if i == self.active_tab {
-                tab.doc.relayout(cw, ch);
+                tab.doc.relayout(lw, lh);
                 tab.layout_dirty = false;
-                let max_scroll = (tab.doc.content_height() - ch).max(0.0);
+                let max_scroll = (tab.doc.content_height() - lh).max(0.0);
                 tab.scroll_y = tab.scroll_y.clamp(0.0, max_scroll);
             } else {
                 tab.layout_dirty = true;
@@ -307,12 +421,13 @@ impl BrowserShell {
     }
 
     fn ensure_active_layout_fresh(&mut self) {
-        let (cw, ch) = Self::content_dimensions(self.viewport_w, self.viewport_h);
+        let zoom = self.tabs[self.active_tab].zoom;
+        let (lw, lh) = self.layout_dimensions_for(zoom);
         let tab = &mut self.tabs[self.active_tab];
         if tab.layout_dirty {
-            tab.doc.relayout(cw, ch);
+            tab.doc.relayout(lw, lh);
             tab.layout_dirty = false;
-            let max_scroll = (tab.doc.content_height() - ch).max(0.0);
+            let max_scroll = (tab.doc.content_height() - lh).max(0.0);
             tab.scroll_y = tab.scroll_y.clamp(0.0, max_scroll);
         }
     }

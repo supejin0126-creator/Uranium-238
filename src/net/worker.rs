@@ -1,16 +1,21 @@
 use std::collections::VecDeque;
 use std::sync::{
+    atomic::{AtomicU64, Ordering},
     mpsc::{self, Receiver, Sender},
     Arc, Condvar, Mutex,
 };
 use std::thread::{self, JoinHandle};
 
 use crate::engine::PageDocument;
+use crate::storage::CookieJar;
 
 use super::builtin::render_error_page;
-use super::fetch::{fetch_external_stylesheets, fetch_image_for_page, fetch_url, post_form_url};
+use super::fetch::{
+    fetch_external_stylesheets_logged, fetch_image_for_page_logged, fetch_url_with_cookies,
+    post_form_url_with_cookies,
+};
 use super::url::normalize_url;
-use super::DecodedImage;
+use super::{DecodedImage, NetworkLogEntry};
 
 /// Background request submitted to `NetWorkerPool`.
 enum NetJob {
@@ -57,6 +62,7 @@ pub enum NetEvent {
         resolved_url: String,
         result: Result<DecodedImage, String>,
     },
+    NetworkLog(NetworkLogEntry),
 }
 
 struct SharedQueue {
@@ -73,6 +79,14 @@ pub struct NetWorkerPool {
 
 impl NetWorkerPool {
     pub fn new(num_threads: usize, wake_cb: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
+        Self::with_cookies(num_threads, wake_cb, None)
+    }
+
+    pub fn with_cookies(
+        num_threads: usize,
+        wake_cb: Option<Arc<dyn Fn() + Send + Sync>>,
+        cookies: Option<Arc<Mutex<CookieJar>>>,
+    ) -> Self {
         let count = num_threads.clamp(1, 8);
         let queue = Arc::new((
             Mutex::new(SharedQueue {
@@ -82,15 +96,18 @@ impl NetWorkerPool {
             Condvar::new(),
         ));
         let (tx, rx) = mpsc::channel();
+        let next_seq = Arc::new(AtomicU64::new(1));
         let mut workers = Vec::with_capacity(count);
 
         for i in 0..count {
             let q = Arc::clone(&queue);
             let sender = tx.clone();
             let wake = wake_cb.clone();
+            let jar = cookies.clone();
+            let seq = Arc::clone(&next_seq);
             let handle = thread::Builder::new()
                 .name(format!("twfwb-net-{i}"))
-                .spawn(move || worker_loop(q, sender, wake))
+                .spawn(move || worker_loop(q, sender, wake, jar, seq))
                 .expect("failed spawning net worker thread");
             workers.push(handle);
         }
@@ -181,6 +198,8 @@ fn worker_loop(
     queue: Arc<(Mutex<SharedQueue>, Condvar)>,
     tx: Sender<NetEvent>,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    cookies: Option<Arc<Mutex<CookieJar>>>,
+    next_seq: Arc<AtomicU64>,
 ) {
     loop {
         let job = {
@@ -204,6 +223,8 @@ fn worker_loop(
             continue;
         };
 
+        let jar_ref = cookies.as_ref();
+        let mut logs: Vec<NetworkLogEntry> = Vec::new();
         let event = match job {
             NetJob::LoadPage {
                 tab_id,
@@ -212,10 +233,31 @@ fn worker_loop(
                 push_history,
             } => {
                 let normalized = normalize_url(&url);
-                match fetch_url(&normalized) {
+                match fetch_url_with_cookies(&normalized, jar_ref) {
                     Ok(res) => {
+                        logs.push(NetworkLogEntry {
+                            seq: next_seq.fetch_add(1, Ordering::Relaxed),
+                            tab_id,
+                            method: "GET".to_string(),
+                            url: res.url.clone(),
+                            kind: "document".to_string(),
+                            status: res.status,
+                            content_type: res.content_type.clone(),
+                            bytes: res.bytes,
+                            fetch_us: res.fetch_us,
+                            error: None,
+                        });
                         let css_hrefs = PageDocument::extract_external_stylesheets(&res.html);
-                        let extra_css = fetch_external_stylesheets(&res.url, &css_hrefs);
+                        let (extra_css, mut css_logs) = fetch_external_stylesheets_logged(
+                            tab_id,
+                            &res.url,
+                            &css_hrefs,
+                            jar_ref,
+                        );
+                        for log in &mut css_logs {
+                            log.seq = next_seq.fetch_add(1, Ordering::Relaxed);
+                        }
+                        logs.extend(css_logs);
                         NetEvent::PageLoaded {
                             tab_id,
                             generation,
@@ -228,17 +270,32 @@ fn worker_loop(
                             push_history,
                         }
                     }
-                    Err(err) => NetEvent::PageLoaded {
-                        tab_id,
-                        generation,
-                        requested_url: normalized.clone(),
-                        final_url: normalized.clone(),
-                        html: render_error_page(&normalized, &err.to_string()),
-                        extra_css: String::new(),
-                        fetch_us: 0,
-                        status: 500,
-                        push_history,
-                    },
+                    Err(err) => {
+                        let msg = err.to_string();
+                        logs.push(NetworkLogEntry {
+                            seq: next_seq.fetch_add(1, Ordering::Relaxed),
+                            tab_id,
+                            method: "GET".to_string(),
+                            url: normalized.clone(),
+                            kind: "document".to_string(),
+                            status: 500,
+                            content_type: String::new(),
+                            bytes: 0,
+                            fetch_us: 0,
+                            error: Some(msg.clone()),
+                        });
+                        NetEvent::PageLoaded {
+                            tab_id,
+                            generation,
+                            requested_url: normalized.clone(),
+                            final_url: normalized.clone(),
+                            html: render_error_page(&normalized, &msg),
+                            extra_css: String::new(),
+                            fetch_us: 0,
+                            status: 500,
+                            push_history,
+                        }
+                    }
                 }
             }
             NetJob::PostForm {
@@ -249,10 +306,31 @@ fn worker_loop(
                 push_history,
             } => {
                 let normalized = normalize_url(&url);
-                match post_form_url(&normalized, &params) {
+                match post_form_url_with_cookies(&normalized, &params, jar_ref) {
                     Ok(res) => {
+                        logs.push(NetworkLogEntry {
+                            seq: next_seq.fetch_add(1, Ordering::Relaxed),
+                            tab_id,
+                            method: "POST".to_string(),
+                            url: res.url.clone(),
+                            kind: "form".to_string(),
+                            status: res.status,
+                            content_type: res.content_type.clone(),
+                            bytes: res.bytes,
+                            fetch_us: res.fetch_us,
+                            error: None,
+                        });
                         let css_hrefs = PageDocument::extract_external_stylesheets(&res.html);
-                        let extra_css = fetch_external_stylesheets(&res.url, &css_hrefs);
+                        let (extra_css, mut css_logs) = fetch_external_stylesheets_logged(
+                            tab_id,
+                            &res.url,
+                            &css_hrefs,
+                            jar_ref,
+                        );
+                        for log in &mut css_logs {
+                            log.seq = next_seq.fetch_add(1, Ordering::Relaxed);
+                        }
+                        logs.extend(css_logs);
                         NetEvent::PageLoaded {
                             tab_id,
                             generation,
@@ -265,17 +343,32 @@ fn worker_loop(
                             push_history,
                         }
                     }
-                    Err(err) => NetEvent::PageLoaded {
-                        tab_id,
-                        generation,
-                        requested_url: normalized.clone(),
-                        final_url: normalized.clone(),
-                        html: render_error_page(&normalized, &err.to_string()),
-                        extra_css: String::new(),
-                        fetch_us: 0,
-                        status: 500,
-                        push_history,
-                    },
+                    Err(err) => {
+                        let msg = err.to_string();
+                        logs.push(NetworkLogEntry {
+                            seq: next_seq.fetch_add(1, Ordering::Relaxed),
+                            tab_id,
+                            method: "POST".to_string(),
+                            url: normalized.clone(),
+                            kind: "form".to_string(),
+                            status: 500,
+                            content_type: String::new(),
+                            bytes: 0,
+                            fetch_us: 0,
+                            error: Some(msg.clone()),
+                        });
+                        NetEvent::PageLoaded {
+                            tab_id,
+                            generation,
+                            requested_url: normalized.clone(),
+                            final_url: normalized.clone(),
+                            html: render_error_page(&normalized, &msg),
+                            extra_css: String::new(),
+                            fetch_us: 0,
+                            status: 500,
+                            push_history,
+                        }
+                    }
                 }
             }
             NetJob::LoadImage {
@@ -285,9 +378,29 @@ fn worker_loop(
                 src,
                 resolved_url,
             } => {
-                let result = fetch_image_for_page(&page_url, &src)
-                    .map(|(_, img, _)| img)
-                    .map_err(|e| e.to_string());
+                let result = match fetch_image_for_page_logged(tab_id, &page_url, &src, jar_ref) {
+                    Ok((_, img, mut log)) => {
+                        log.seq = next_seq.fetch_add(1, Ordering::Relaxed);
+                        logs.push(log);
+                        Ok(img)
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        logs.push(NetworkLogEntry {
+                            seq: next_seq.fetch_add(1, Ordering::Relaxed),
+                            tab_id,
+                            method: "GET".to_string(),
+                            url: resolved_url.clone(),
+                            kind: "image".to_string(),
+                            status: 500,
+                            content_type: String::new(),
+                            bytes: 0,
+                            fetch_us: 0,
+                            error: Some(msg.clone()),
+                        });
+                        Err(msg)
+                    }
+                };
                 NetEvent::ImageLoaded {
                     tab_id,
                     generation,
@@ -298,6 +411,11 @@ fn worker_loop(
             }
         };
 
+        for log in logs {
+            if tx.send(NetEvent::NetworkLog(log)).is_err() {
+                return;
+            }
+        }
         if tx.send(event).is_err() {
             return;
         }

@@ -1,7 +1,7 @@
 use crate::engine::{Color, DisplayCommand, Rect};
 use crate::net;
 
-use super::{BrowserShell, CHROME_TOP_HEIGHT};
+use super::{BrowserShell, MAX_ZOOM, MIN_ZOOM};
 
 impl BrowserShell {
     /// Build the full list of `DisplayCommand`s for the current frame.
@@ -9,12 +9,12 @@ impl BrowserShell {
     pub fn build_frame_commands(&self) -> Vec<DisplayCommand> {
         let tab = self.active();
         let page_cmds = tab.doc.display_list();
-        let mut cmds = Vec::with_capacity(page_cmds.len() + 96);
+        let mut cmds = Vec::with_capacity(page_cmds.len() + 128);
 
-        let (cw, ch) = Self::content_dimensions(self.viewport_w, self.viewport_h);
-        let content_rect = Rect::new(0.0, CHROME_TOP_HEIGHT, cw, ch);
+        let content_rect = self.page_viewport_rect();
+        let z = tab.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
 
-        // 1. Page content (clipped to viewport below chrome and above status bar)
+        // 1. Page content (clipped to viewport left of DevTools, below chrome, above status bar)
         cmds.push(DisplayCommand::SolidRect {
             rect: content_rect,
             color: Color::rgb(11, 17, 32),
@@ -22,8 +22,7 @@ impl BrowserShell {
         });
         cmds.push(DisplayCommand::PushClip { rect: content_rect });
 
-        let scroll_dy = CHROME_TOP_HEIGHT - tab.scroll_y;
-        let fixed_dy = CHROME_TOP_HEIGHT;
+        let flow_offset_y = -tab.scroll_y;
         let mut fixed_depth = 0usize;
 
         for cmd in page_cmds {
@@ -38,31 +37,31 @@ impl BrowserShell {
                 }
                 _ => {}
             }
-            let dy = if fixed_depth > 0 { fixed_dy } else { scroll_dy };
-            if fixed_depth > 0
-                || should_emit_page_command(cmd, dy, CHROME_TOP_HEIGHT, CHROME_TOP_HEIGHT + ch)
-            {
-                cmds.push(offset_command(cmd, dy, &tab.url));
+            let dy = if fixed_depth > 0 { 0.0 } else { flow_offset_y };
+            if fixed_depth > 0 || should_emit_page_command(cmd, content_rect, dy, z) {
+                cmds.push(transform_command(cmd, content_rect, dy, z, &tab.url));
             }
         }
 
         // Drag text selection highlights
         for sel in &self.selection_rects {
-            let shifted = Rect::new(sel.x, sel.y + scroll_dy, sel.width, sel.height);
-            if shifted.y + shifted.height >= CHROME_TOP_HEIGHT && shifted.y <= CHROME_TOP_HEIGHT + ch
+            let shifted = map_rect(*sel, content_rect, flow_offset_y, z);
+            if shifted.y + shifted.height >= content_rect.y
+                && shifted.y <= content_rect.y + content_rect.height
             {
                 cmds.push(DisplayCommand::SolidRect {
                     rect: shifted,
                     color: Color::rgba(56, 189, 248, 85),
-                    border_radius: 2.0,
+                    border_radius: 2.0 * z,
                 });
             }
         }
 
         // Ctrl+F find-in-page highlights
         for (idx, m) in self.find_matches.iter().enumerate() {
-            let shifted = Rect::new(m.rect.x, m.rect.y + scroll_dy, m.rect.width, m.rect.height);
-            if shifted.y + shifted.height >= CHROME_TOP_HEIGHT && shifted.y <= CHROME_TOP_HEIGHT + ch
+            let shifted = map_rect(m.rect, content_rect, flow_offset_y, z);
+            if shifted.y + shifted.height >= content_rect.y
+                && shifted.y <= content_rect.y + content_rect.height
             {
                 let is_active = idx == self.find_active_idx;
                 cmds.push(DisplayCommand::SolidRect {
@@ -72,51 +71,75 @@ impl BrowserShell {
                     } else {
                         Color::rgba(250, 204, 21, 90)
                     },
-                    border_radius: 2.0,
+                    border_radius: 2.0 * z,
                 });
             }
         }
 
-        // Slim scrollbar thumb if document overflows viewport
-        let total_h = tab.doc.content_height();
-        if total_h > ch + 1.0 {
-            let track_h = ch - 8.0;
-            let thumb_h = ((ch / total_h) * track_h).clamp(28.0, track_h);
-            let max_scroll = (total_h - ch).max(1.0);
+        // Slim scrollbar thumb if document overflows page viewport
+        let total_h_px = tab.doc.content_height() * z;
+        let ch_px = content_rect.height;
+        if total_h_px > ch_px + 1.0 {
+            let track_h = ch_px - 8.0;
+            let thumb_h = ((ch_px / total_h_px) * track_h).clamp(28.0, track_h);
+            let max_scroll_px = (total_h_px - ch_px).max(1.0);
             let thumb_y =
-                CHROME_TOP_HEIGHT + 4.0 + (tab.scroll_y / max_scroll) * (track_h - thumb_h);
+                content_rect.y + 4.0 + ((tab.scroll_y * z) / max_scroll_px) * (track_h - thumb_h);
             cmds.push(DisplayCommand::SolidRect {
-                rect: Rect::new(self.viewport_w - 8.0, thumb_y, 5.0, thumb_h),
+                rect: Rect::new(
+                    content_rect.x + content_rect.width - 8.0,
+                    thumb_y,
+                    5.0,
+                    thumb_h,
+                ),
                 color: Color::rgba(148, 163, 184, 150),
                 border_radius: 2.5,
             });
         }
         cmds.push(DisplayCommand::PopClip);
 
-        // 2. Top browser chrome (Tab bar + Nav/Address bar + Bookmark star)
+        // 2. DevTools Element box-model overlay on the page viewport + docked panel
+        self.append_devtools_highlight(&mut cmds);
+        self.append_devtools_panel(&mut cmds);
+
+        // 3. Top browser chrome (Tab bar + Nav/Address bar + Zoom + Bookmark + Dev)
         self.append_chrome_commands(&mut cmds);
 
-        // 3. Optional floating Ctrl+F Find Bar
+        // 4. Optional floating Ctrl+F Find Bar
         if self.find_bar_open {
             self.append_find_bar_commands(&mut cmds);
         }
 
-        // 4. Bottom Microsecond Perf HUD & Hover Status Bar
+        // 5. Bottom Microsecond Perf HUD & Hover Status Bar
         self.append_status_hud(&mut cmds);
+
+        // 6. Floating right-click Context Menu overlay
+        self.append_context_menu_commands(&mut cmds);
 
         cmds
     }
 }
 
-fn should_emit_page_command(cmd: &DisplayCommand, dy: f32, clip_top: f32, clip_bottom: f32) -> bool {
+fn map_rect(r: Rect, origin: Rect, doc_dy: f32, z: f32) -> Rect {
+    Rect::new(
+        origin.x + r.x * z,
+        origin.y + (r.y + doc_dy) * z,
+        r.width * z,
+        r.height * z,
+    )
+}
+
+fn should_emit_page_command(cmd: &DisplayCommand, pv: Rect, doc_dy: f32, z: f32) -> bool {
+    let clip_top = pv.y;
+    let clip_bottom = pv.y + pv.height;
     match cmd {
         DisplayCommand::SolidRect { rect, .. }
         | DisplayCommand::Border { rect, .. }
         | DisplayCommand::Text { rect, .. }
         | DisplayCommand::Image { rect, .. }
         | DisplayCommand::LinearGradient { rect, .. } => {
-            let top = rect.y + dy;
-            let bottom = top + rect.height;
+            let top = pv.y + (rect.y + doc_dy) * z;
+            let bottom = top + rect.height * z;
             bottom >= clip_top - 4.0 && top <= clip_bottom + 4.0
         }
         DisplayCommand::BoxShadow {
@@ -126,9 +149,9 @@ fn should_emit_page_command(cmd: &DisplayCommand, dy: f32, clip_top: f32, clip_b
             spread_radius,
             ..
         } => {
-            let pad = blur_radius.max(0.0) * 1.5 + spread_radius.max(0.0) + 4.0;
-            let top = rect.y + offset_y + dy - pad;
-            let bottom = rect.y + offset_y + rect.height + dy + pad;
+            let pad = (blur_radius.max(0.0) * 1.5 + spread_radius.max(0.0)) * z + 4.0;
+            let top = pv.y + (rect.y + offset_y + doc_dy) * z - pad;
+            let bottom = top + rect.height * z + pad * 2.0;
             bottom >= clip_top && top <= clip_bottom
         }
         DisplayCommand::Circle {
@@ -137,16 +160,16 @@ fn should_emit_page_command(cmd: &DisplayCommand, dy: f32, clip_top: f32, clip_b
             stroke_width,
             ..
         } => {
-            let pad = ry + stroke_width * 0.5 + 4.0;
-            let center_y = cy + dy;
+            let pad = (ry + stroke_width * 0.5) * z + 4.0;
+            let center_y = pv.y + (cy + doc_dy) * z;
             center_y + pad >= clip_top && center_y - pad <= clip_bottom
         }
         DisplayCommand::Line {
             y1, y2, width, ..
         } => {
-            let pad = width * 0.5 + 4.0;
-            let top = y1.min(*y2) + dy - pad;
-            let bottom = y1.max(*y2) + dy + pad;
+            let pad = width * 0.5 * z + 4.0;
+            let top = pv.y + (y1.min(*y2) + doc_dy) * z - pad;
+            let bottom = pv.y + (y1.max(*y2) + doc_dy) * z + pad;
             bottom >= clip_top && top <= clip_bottom
         }
         DisplayCommand::PushClip { .. }
@@ -156,20 +179,26 @@ fn should_emit_page_command(cmd: &DisplayCommand, dy: f32, clip_top: f32, clip_b
     }
 }
 
-fn offset_command(cmd: &DisplayCommand, dy: f32, page_url: &str) -> DisplayCommand {
+fn transform_command(
+    cmd: &DisplayCommand,
+    pv: Rect,
+    doc_dy: f32,
+    z: f32,
+    page_url: &str,
+) -> DisplayCommand {
     match cmd {
         DisplayCommand::SolidRect {
             rect,
             color,
             border_radius,
         } => DisplayCommand::SolidRect {
-            rect: Rect::new(rect.x, rect.y + dy, rect.width, rect.height),
+            rect: map_rect(*rect, pv, doc_dy, z),
             color: *color,
-            border_radius: *border_radius,
+            border_radius: *border_radius * z,
         },
         DisplayCommand::Border { rect, width, color } => DisplayCommand::Border {
-            rect: Rect::new(rect.x, rect.y + dy, rect.width, rect.height),
-            width: *width,
+            rect: map_rect(*rect, pv, doc_dy, z),
+            width: *width * z,
             color: *color,
         },
         DisplayCommand::BoxShadow {
@@ -181,12 +210,12 @@ fn offset_command(cmd: &DisplayCommand, dy: f32, page_url: &str) -> DisplayComma
             border_radius,
             color,
         } => DisplayCommand::BoxShadow {
-            rect: Rect::new(rect.x, rect.y + dy, rect.width, rect.height),
-            offset_x: *offset_x,
-            offset_y: *offset_y,
-            blur_radius: *blur_radius,
-            spread_radius: *spread_radius,
-            border_radius: *border_radius,
+            rect: map_rect(*rect, pv, doc_dy, z),
+            offset_x: *offset_x * z,
+            offset_y: *offset_y * z,
+            blur_radius: *blur_radius * z,
+            spread_radius: *spread_radius * z,
+            border_radius: *border_radius * z,
             color: *color,
         },
         DisplayCommand::LinearGradient {
@@ -196,11 +225,11 @@ fn offset_command(cmd: &DisplayCommand, dy: f32, page_url: &str) -> DisplayComma
             end_color,
             border_radius,
         } => DisplayCommand::LinearGradient {
-            rect: Rect::new(rect.x, rect.y + dy, rect.width, rect.height),
+            rect: map_rect(*rect, pv, doc_dy, z),
             angle_deg: *angle_deg,
             start_color: *start_color,
             end_color: *end_color,
-            border_radius: *border_radius,
+            border_radius: *border_radius * z,
         },
         DisplayCommand::Circle {
             cx,
@@ -211,13 +240,13 @@ fn offset_command(cmd: &DisplayCommand, dy: f32, page_url: &str) -> DisplayComma
             stroke,
             stroke_width,
         } => DisplayCommand::Circle {
-            cx: *cx,
-            cy: cy + dy,
-            rx: *rx,
-            ry: *ry,
+            cx: pv.x + *cx * z,
+            cy: pv.y + (cy + doc_dy) * z,
+            rx: *rx * z,
+            ry: *ry * z,
             fill: *fill,
             stroke: *stroke,
-            stroke_width: *stroke_width,
+            stroke_width: *stroke_width * z,
         },
         DisplayCommand::Line {
             x1,
@@ -227,12 +256,12 @@ fn offset_command(cmd: &DisplayCommand, dy: f32, page_url: &str) -> DisplayComma
             color,
             width,
         } => DisplayCommand::Line {
-            x1: *x1,
-            y1: y1 + dy,
-            x2: *x2,
-            y2: y2 + dy,
+            x1: pv.x + *x1 * z,
+            y1: pv.y + (y1 + doc_dy) * z,
+            x2: pv.x + *x2 * z,
+            y2: pv.y + (y2 + doc_dy) * z,
             color: *color,
-            width: *width,
+            width: *width * z,
         },
         DisplayCommand::Text {
             rect,
@@ -241,10 +270,10 @@ fn offset_command(cmd: &DisplayCommand, dy: f32, page_url: &str) -> DisplayComma
             font_size,
             bold,
         } => DisplayCommand::Text {
-            rect: Rect::new(rect.x, rect.y + dy, rect.width, rect.height),
+            rect: map_rect(*rect, pv, doc_dy, z),
             text: text.clone(),
             color: *color,
-            font_size: *font_size,
+            font_size: *font_size * z,
             bold: *bold,
         },
         DisplayCommand::Image {
@@ -252,12 +281,12 @@ fn offset_command(cmd: &DisplayCommand, dy: f32, page_url: &str) -> DisplayComma
             src,
             border_radius,
         } => DisplayCommand::Image {
-            rect: Rect::new(rect.x, rect.y + dy, rect.width, rect.height),
+            rect: map_rect(*rect, pv, doc_dy, z),
             src: net::resolve_url(page_url, src),
-            border_radius: *border_radius,
+            border_radius: *border_radius * z,
         },
         DisplayCommand::PushClip { rect } => DisplayCommand::PushClip {
-            rect: Rect::new(rect.x, rect.y + dy, rect.width, rect.height),
+            rect: map_rect(*rect, pv, doc_dy, z),
         },
         DisplayCommand::PopClip => DisplayCommand::PopClip,
         DisplayCommand::PushFixed => DisplayCommand::PushFixed,

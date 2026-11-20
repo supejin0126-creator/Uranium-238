@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::media::MediaQuery;
 use super::properties::expand_property_resolved;
 use super::values::{
@@ -55,9 +57,9 @@ pub fn parse_inline_declarations(input: &str) -> Vec<Declaration> {
     parse_declaration_block(&stripped)
 }
 
-fn strip_comments(input: &str) -> String {
+fn strip_comments(input: &str) -> Cow<'_, str> {
     if !input.contains("/*") {
-        return input.to_owned();
+        return Cow::Borrowed(input);
     }
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
@@ -101,7 +103,7 @@ fn strip_comments(input: &str) -> String {
         i += 1;
     }
     out.push_str(&input[chunk_start..]);
-    out
+    Cow::Owned(out)
 }
 
 struct CssParser<'a, 'm> {

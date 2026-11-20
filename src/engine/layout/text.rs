@@ -73,10 +73,14 @@ pub(super) fn collect_inline_pieces_range(
                         out.push(InlinePiece::Newline {
                             line_height: style.line_height_px,
                         });
-                    } else if matches!(style.display, Display::InlineBlock | Display::InlineFlex)
-                        || el.tag == "img"
+                    } else if matches!(
+                        style.display,
+                        Display::InlineBlock | Display::InlineFlex | Display::InlineGrid
+                    ) || el.tag == "img"
                         || el.tag == "input"
                         || el.tag == "textarea"
+                        || el.tag == "select"
+                        || el.tag == "svg"
                     {
                         out.push(InlinePiece::InlineBox {
                             node_id: id,

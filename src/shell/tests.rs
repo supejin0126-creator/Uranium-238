@@ -291,3 +291,86 @@ fn inner_scroll_absorbs_wheel_before_outer_page_and_chains_at_limit() {
         "scroll must chain to outer document once inner container hits bottom"
     );
 }
+
+#[test]
+fn zoom_scales_display_commands_and_relayouts_viewport() {
+    let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    let base_max_font = shell
+        .build_frame_commands()
+        .iter()
+        .filter_map(|c| match c {
+            DisplayCommand::Text { font_size, .. } => Some(*font_size),
+            _ => None,
+        })
+        .fold(0.0f32, f32::max);
+
+    assert_eq!(shell.handle_key_action(KeyAction::ZoomIn), ShellAction::Redraw);
+    assert!((shell.active().zoom - 1.1).abs() < 0.001);
+    let zoomed_max_font = shell
+        .build_frame_commands()
+        .iter()
+        .filter_map(|c| match c {
+            DisplayCommand::Text { font_size, .. } => Some(*font_size),
+            _ => None,
+        })
+        .fold(0.0f32, f32::max);
+    assert!(zoomed_max_font > base_max_font);
+
+    assert_eq!(
+        shell.handle_key_action(KeyAction::ZoomReset),
+        ShellAction::Redraw
+    );
+    assert!((shell.active().zoom - 1.0).abs() < 0.001);
+}
+
+#[test]
+fn devtools_f12_toggle_tabs_and_highlight_overlay() {
+    let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    assert!(!shell.devtools.open);
+    shell.handle_key_action(KeyAction::ToggleDevTools);
+    assert!(shell.devtools.open);
+    let panel = shell.devtools_panel_rect().expect("panel rect when open");
+    assert!(shell.page_viewport_rect().width < 1280.0);
+
+    let cmds = shell.build_frame_commands();
+    let texts: Vec<&str> = cmds
+        .iter()
+        .filter_map(|c| match c {
+            DisplayCommand::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|t| t.contains("DOM Tree")));
+    assert!(texts.iter().any(|t| t.contains("Computed Styles")));
+
+    // Switch to Network & Storage tabs by clicking header tabs
+    shell.handle_click(panel.x + 100.0, panel.y + 10.0);
+    assert_eq!(shell.devtools.active_tab, super::DevToolsTab::Network);
+    shell.handle_click(panel.x + 180.0, panel.y + 10.0);
+    assert_eq!(shell.devtools.active_tab, super::DevToolsTab::Storage);
+}
+
+#[test]
+fn context_menu_inspect_copy_and_escape() {
+    let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    let action = shell.handle_right_click(260.0, CHROME_TOP_HEIGHT + 160.0);
+    assert_eq!(action, ShellAction::Redraw);
+    let menu = shell.context_menu.clone().expect("context menu open");
+    assert!(menu
+        .items
+        .iter()
+        .any(|i| matches!(i.action, super::ContextMenuAction::InspectElement(_))));
+
+    // Click the last item ("Inspect Element")
+    let mr = menu.rect();
+    let inspect_y = mr.y + mr.height - 14.0;
+    shell.handle_click(mr.x + 20.0, inspect_y);
+    assert!(shell.context_menu.is_none());
+    assert!(shell.devtools.open);
+
+    // Re-open and dismiss with Escape
+    shell.handle_right_click(200.0, CHROME_TOP_HEIGHT + 120.0);
+    assert!(shell.context_menu.is_some());
+    assert_eq!(shell.handle_key_action(KeyAction::Escape), ShellAction::Redraw);
+    assert!(shell.context_menu.is_none());
+}

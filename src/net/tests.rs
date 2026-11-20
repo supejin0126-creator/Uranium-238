@@ -183,6 +183,7 @@ fn net_worker_pool_loads_page_and_image_nonblocking() {
 
     let mut got_page = false;
     let mut got_img = false;
+    let mut log_count = 0usize;
     for _ in 0..100 {
         for ev in pool.poll_events() {
             match ev {
@@ -199,12 +200,27 @@ fn net_worker_pool_loads_page_and_image_nonblocking() {
                     assert_eq!((img.width, img.height), (64, 64));
                     got_img = true;
                 }
+                NetEvent::NetworkLog(entry) => {
+                    assert_eq!(entry.status, 200);
+                    log_count += 1;
+                }
             }
         }
-        if got_page && got_img {
+        if got_page && got_img && log_count >= 2 {
             break;
         }
         thread::sleep(Duration::from_millis(10));
     }
     assert!(got_page && got_img);
+    assert!(log_count >= 2);
+}
+
+#[test]
+fn builtin_bench_100k_generates_diverse_bounded_html() {
+    let res = fetch_url("twfwb://bench-100k").expect("bench-100k must build");
+    assert_eq!(res.status, 200);
+    assert!(res.bytes > 200_000 && res.bytes < MAX_BODY_BYTES);
+    assert!(res.html.contains("grid-template-columns: repeat(4, 1fr)"));
+    assert!(res.html.contains("<svg"));
+    assert!(res.html.contains("<table>"));
 }

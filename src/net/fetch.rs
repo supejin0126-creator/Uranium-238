@@ -1,18 +1,23 @@
 use std::fs::File;
 use std::io::{Cursor, Read};
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use image::ImageReader;
+
+use crate::storage::CookieJar;
 
 use super::builtin::{builtin_page, embedded_logo_png_bytes};
 use super::url::{
     decode_file_path, encode_form_urlencoded, escape_html, is_subresource_allowed, normalize_url,
     resolve_url,
 };
-use super::{DecodedImage, FetchBytesResponse, FetchResponse, NetError, MAX_BODY_BYTES, MAX_IMAGE_DIM};
+use super::{
+    DecodedImage, FetchBytesResponse, FetchResponse, NetError, NetworkLogEntry, MAX_BODY_BYTES,
+    MAX_IMAGE_DIM,
+};
 
 const HTTP_TIMEOUT_SECS: u64 = 10;
 const MAX_STYLESHEETS: usize = 16;
@@ -32,6 +37,15 @@ fn http_agent() -> &'static ureq::Agent {
 /// Submit an HTTP/HTTPS `POST` form with `application/x-www-form-urlencoded` body.
 /// Refuses non-HTTP(S) schemes so form secrets are never downgraded to GET or local paths.
 pub fn post_form_url(raw_url: &str, params: &[(String, String)]) -> Result<FetchResponse, NetError> {
+    post_form_url_with_cookies(raw_url, params, None)
+}
+
+/// Cookie-aware HTTP/HTTPS `POST` form submission.
+pub fn post_form_url_with_cookies(
+    raw_url: &str,
+    params: &[(String, String)],
+    cookies: Option<&Arc<Mutex<CookieJar>>>,
+) -> Result<FetchResponse, NetError> {
     let start = Instant::now();
     let url = normalize_url(raw_url);
     if !url.starts_with("http://") && !url.starts_with("https://") {
@@ -40,17 +54,30 @@ pub fn post_form_url(raw_url: &str, params: &[(String, String)]) -> Result<Fetch
         )));
     }
     let body = encode_form_urlencoded(params);
-    let response = http_agent()
-        .post(&url)
-        .set("Content-Type", "application/x-www-form-urlencoded")
+    let req = apply_cookie_header(
+        http_agent()
+            .post(&url)
+            .set("Content-Type", "application/x-www-form-urlencoded"),
+        &url,
+        cookies,
+    );
+    let response = req
         .send_string(&body)
         .map_err(|e| NetError::Http(format!("POST {url}: {e}")))?;
 
-    read_http_html_response(response, start)
+    read_http_html_response(response, cookies, start)
 }
 
 /// Fetch a URL and return its HTML document along with microsecond fetch timing.
 pub fn fetch_url(raw_url: &str) -> Result<FetchResponse, NetError> {
+    fetch_url_with_cookies(raw_url, None)
+}
+
+/// Cookie-aware HTML document fetch.
+pub fn fetch_url_with_cookies(
+    raw_url: &str,
+    cookies: Option<&Arc<Mutex<CookieJar>>>,
+) -> Result<FetchResponse, NetError> {
     let start = Instant::now();
     let url = normalize_url(raw_url);
 
@@ -73,7 +100,7 @@ pub fn fetch_url(raw_url: &str) -> Result<FetchResponse, NetError> {
     }
 
     if url.starts_with("http://") || url.starts_with("https://") {
-        return fetch_http(&url, start);
+        return fetch_http(&url, cookies, start);
     }
 
     Err(NetError::InvalidUrl(url))
@@ -81,6 +108,14 @@ pub fn fetch_url(raw_url: &str) -> Result<FetchResponse, NetError> {
 
 /// Fetch raw bytes (CSS, PNG/JPEG/GIF/WEBP images, etc.) with bounded read size.
 pub fn fetch_bytes(raw_url: &str) -> Result<FetchBytesResponse, NetError> {
+    fetch_bytes_with_cookies(raw_url, None)
+}
+
+/// Cookie-aware raw resource byte fetch.
+pub fn fetch_bytes_with_cookies(
+    raw_url: &str,
+    cookies: Option<&Arc<Mutex<CookieJar>>>,
+) -> Result<FetchBytesResponse, NetError> {
     let start = Instant::now();
     let url = normalize_url(raw_url);
 
@@ -121,10 +156,11 @@ pub fn fetch_bytes(raw_url: &str) -> Result<FetchBytesResponse, NetError> {
     }
 
     if url.starts_with("http://") || url.starts_with("https://") {
-        let response = http_agent()
-            .get(&url)
+        let req = apply_cookie_header(http_agent().get(&url), &url, cookies);
+        let response = req
             .call()
             .map_err(|e| NetError::Http(format!("{url}: {e}")))?;
+        store_response_cookies(&response, cookies);
         let final_url = response.get_url().to_string();
         let status = response.status();
         let content_type = response
@@ -195,6 +231,25 @@ pub fn fetch_image_for_page(
     page_url: &str,
     src: &str,
 ) -> Result<(String, DecodedImage, u64), NetError> {
+    fetch_image_for_page_with_cookies(page_url, src, None)
+}
+
+/// Cookie-aware image fetch and decode for a page.
+pub fn fetch_image_for_page_with_cookies(
+    page_url: &str,
+    src: &str,
+    cookies: Option<&Arc<Mutex<CookieJar>>>,
+) -> Result<(String, DecodedImage, u64), NetError> {
+    let (resolved, decoded, entry) = fetch_image_for_page_logged(0, page_url, src, cookies)?;
+    Ok((resolved, decoded, entry.fetch_us))
+}
+
+pub(super) fn fetch_image_for_page_logged(
+    tab_id: u64,
+    page_url: &str,
+    src: &str,
+    cookies: Option<&Arc<Mutex<CookieJar>>>,
+) -> Result<(String, DecodedImage, NetworkLogEntry), NetError> {
     let resolved = resolve_url(page_url, src);
     if !is_subresource_allowed(page_url, &resolved) {
         return Err(NetError::Blocked(format!(
@@ -202,13 +257,37 @@ pub fn fetch_image_for_page(
         )));
     }
     let start = Instant::now();
-    let res = fetch_bytes(&resolved)?;
+    let res = fetch_bytes_with_cookies(&resolved, cookies)?;
+    let bytes_len = res.bytes.len();
     let decoded = decode_image_rgba(&res.bytes)?;
-    Ok((resolved, decoded, start.elapsed().as_micros() as u64))
+    let elapsed = start.elapsed().as_micros() as u64;
+    let entry = NetworkLogEntry {
+        seq: 0,
+        tab_id,
+        method: "GET".to_string(),
+        url: res.url,
+        kind: "image".to_string(),
+        status: res.status,
+        content_type: res.content_type,
+        bytes: bytes_len,
+        fetch_us: elapsed,
+        error: None,
+    };
+    Ok((resolved, decoded, entry))
 }
 
 /// Fetch external `<link rel="stylesheet">` stylesheets in parallel, enforcing `is_subresource_allowed`.
 pub fn fetch_external_stylesheets(page_url: &str, hrefs: &[String]) -> String {
+    fetch_external_stylesheets_logged(0, page_url, hrefs, None).0
+}
+
+/// Cookie-aware external stylesheet fetch returning combined CSS plus per-stylesheet telemetry logs.
+pub fn fetch_external_stylesheets_logged(
+    tab_id: u64,
+    page_url: &str,
+    hrefs: &[String],
+    cookies: Option<&Arc<Mutex<CookieJar>>>,
+) -> (String, Vec<NetworkLogEntry>) {
     let targets: Vec<String> = hrefs
         .iter()
         .take(MAX_STYLESHEETS)
@@ -217,36 +296,75 @@ pub fn fetch_external_stylesheets(page_url: &str, hrefs: &[String]) -> String {
         .collect();
 
     if targets.is_empty() {
-        return String::new();
+        return (String::new(), Vec::new());
     }
     if targets.len() == 1 {
-        return fetch_css_text(&targets[0]).unwrap_or_default();
+        let (css, log) = fetch_css_text_logged(tab_id, &targets[0], cookies);
+        return (css, vec![log]);
     }
 
-    let chunks: Vec<String> = thread::scope(|scope| {
+    let chunks: Vec<(String, NetworkLogEntry)> = thread::scope(|scope| {
         let handles: Vec<_> = targets
             .iter()
-            .map(|url| scope.spawn(move || fetch_css_text(url).unwrap_or_default()))
+            .map(|url| scope.spawn(move || fetch_css_text_logged(tab_id, url, cookies)))
             .collect();
         handles
             .into_iter()
-            .map(|h| h.join().unwrap_or_default())
+            .filter_map(|h| h.join().ok())
             .collect()
     });
 
     let mut combined = String::new();
-    for css in chunks {
+    let mut logs = Vec::with_capacity(chunks.len());
+    for (css, log) in chunks {
         if !css.is_empty() {
             combined.push_str(&css);
             combined.push('\n');
         }
+        logs.push(log);
     }
-    combined
+    (combined, logs)
 }
 
-fn fetch_css_text(url: &str) -> Option<String> {
-    let res = fetch_bytes(url).ok()?;
-    Some(String::from_utf8_lossy(&res.bytes).into_owned())
+fn fetch_css_text_logged(
+    tab_id: u64,
+    url: &str,
+    cookies: Option<&Arc<Mutex<CookieJar>>>,
+) -> (String, NetworkLogEntry) {
+    match fetch_bytes_with_cookies(url, cookies) {
+        Ok(res) => {
+            let bytes = res.bytes.len();
+            let css = String::from_utf8_lossy(&res.bytes).into_owned();
+            let log = NetworkLogEntry {
+                seq: 0,
+                tab_id,
+                method: "GET".to_string(),
+                url: res.url,
+                kind: "stylesheet".to_string(),
+                status: res.status,
+                content_type: res.content_type,
+                bytes,
+                fetch_us: res.fetch_us,
+                error: None,
+            };
+            (css, log)
+        }
+        Err(err) => {
+            let log = NetworkLogEntry {
+                seq: 0,
+                tab_id,
+                method: "GET".to_string(),
+                url: url.to_string(),
+                kind: "stylesheet".to_string(),
+                status: 500,
+                content_type: String::new(),
+                bytes: 0,
+                fetch_us: 0,
+                error: Some(err.to_string()),
+            };
+            (String::new(), log)
+        }
+    }
 }
 
 fn read_bounded_file(path: &Path) -> Result<Vec<u8>, NetError> {
@@ -320,19 +438,55 @@ fn fetch_file(full_url: &str, file_part: &str, start: Instant) -> Result<FetchRe
     })
 }
 
-fn fetch_http(url: &str, start: Instant) -> Result<FetchResponse, NetError> {
-    let response = http_agent()
-        .get(url)
+fn fetch_http(
+    url: &str,
+    cookies: Option<&Arc<Mutex<CookieJar>>>,
+    start: Instant,
+) -> Result<FetchResponse, NetError> {
+    let req = apply_cookie_header(http_agent().get(url), url, cookies);
+    let response = req
         .call()
         .map_err(|e| NetError::Http(format!("{url}: {e}")))?;
 
-    read_http_html_response(response, start)
+    read_http_html_response(response, cookies, start)
+}
+
+fn apply_cookie_header(
+    mut req: ureq::Request,
+    url: &str,
+    cookies: Option<&Arc<Mutex<CookieJar>>>,
+) -> ureq::Request {
+    if let Some(jar_lock) = cookies {
+        if let Ok(mut jar) = jar_lock.lock() {
+            if let Some(hdr) = jar.cookie_header_for_url(url) {
+                req = req.set("Cookie", &hdr);
+            }
+        }
+    }
+    req
+}
+
+fn store_response_cookies(
+    response: &ureq::Response,
+    cookies: Option<&Arc<Mutex<CookieJar>>>,
+) {
+    let Some(jar_lock) = cookies else {
+        return;
+    };
+    let final_url = response.get_url();
+    if let Ok(mut jar) = jar_lock.lock() {
+        for set_cookie in response.all("Set-Cookie") {
+            jar.store_set_cookie(final_url, set_cookie);
+        }
+    }
 }
 
 fn read_http_html_response(
     response: ureq::Response,
+    cookies: Option<&Arc<Mutex<CookieJar>>>,
     start: Instant,
 ) -> Result<FetchResponse, NetError> {
+    store_response_cookies(&response, cookies);
     let final_url = response.get_url().to_string();
     let status = response.status();
     let content_type = response

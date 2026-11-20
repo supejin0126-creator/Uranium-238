@@ -339,3 +339,179 @@ fn inner_overflow_scroll_and_interactive_checkbox_radio_select_pipeline() {
     assert!(!sub.params.contains(&("grp".into(), "a".into())));
     assert!(sub.params.contains(&("sel".into(), "ultra".into())));
 }
+
+#[test]
+fn devtools_inspection_and_dom_cap_pipeline() {
+    let mut html = String::from(
+        r#"<html><head><style>
+            body { margin: 0; padding: 0; font-size: 16px; }
+            #hero {
+                width: 240px;
+                height: 40px;
+                margin: 10px;
+                padding: 12px;
+                border: 2px solid #0ea5e9;
+                color: #0f172a;
+                box-shadow: 0 8px 16px 2px #1d4ed8;
+                background: linear-gradient(135deg, #1d4ed8, #0891b2);
+            }
+            #scrollbox {
+                width: 240px;
+                height: 60px;
+                overflow: auto;
+                margin: 0 10px;
+            }
+            .spacer { height: 100px; }
+            #inner-target { height: 40px; background: #22c55e; }
+        </style></head><body>
+            <div id="hero" class="card active">Hero Title</div>
+            <div id="scrollbox">
+                <div class="spacer">Spacer</div>
+                <div id="inner-target">Inner Target</div>
+            </div>
+            <div id="many">"#,
+    );
+    for i in 0..650 {
+        html.push_str(&format!("<span class=\"extra\">n{i}</span>"));
+    }
+    html.push_str("</div></body></html>");
+
+    let mut doc = PageDocument::render_page(&html, "", 1024.0, 768.0);
+
+    // 1. DOM tree snapshot is strictly capped at 500 nodes and every node resolves cleanly
+    let tree = doc.inspect_dom_tree();
+    assert_eq!(tree.len(), 500, "inspect_dom_tree must cap at 500 nodes");
+    assert_eq!(tree[0].depth, 0);
+    assert!(tree[0].label.starts_with("<html"));
+    assert!(tree
+        .iter()
+        .any(|n| n.label.contains("<div#hero.card.active>")));
+    for entry in tree.iter().take(20) {
+        assert!(doc.inspect_node(entry.node_id).is_some());
+    }
+    assert!(doc.inspect_node(usize::MAX).is_none());
+
+    // 2. Hit-test inspect_node_id_at + inspect_node box model & computed styles
+    // #hero starts at (margin=10, margin=10) with outer width = 240 + 24 + 4 = 268
+    let hero_id = doc
+        .inspect_node_id_at(40.0, 30.0, 0.0)
+        .expect("should inspect #hero");
+    let hero = doc.inspect_node(hero_id).unwrap();
+    assert_eq!(hero.tag, "div");
+    assert_eq!(hero.id.as_deref(), Some("hero"));
+    assert_eq!(hero.classes, vec!["card".to_owned(), "active".to_owned()]);
+    assert_eq!(hero.margin, [10.0, 10.0, 10.0, 10.0]);
+    assert_eq!(hero.padding, [12.0, 12.0, 12.0, 12.0]);
+    assert_eq!(hero.border, [2.0, 2.0, 2.0, 2.0]);
+    assert!((hero.content_rect.width - 240.0).abs() < 0.5);
+    assert!((hero.content_rect.height - 40.0).abs() < 0.5);
+    assert!((hero.rect.width - 268.0).abs() < 0.5);
+    assert!((hero.rect.height - 68.0).abs() < 0.5);
+    assert!(hero
+        .computed_styles
+        .iter()
+        .any(|(k, v)| k == "box-shadow" && v.contains("16px")));
+    assert!(hero
+        .computed_styles
+        .iter()
+        .any(|(k, v)| k == "background-image" && v.contains("linear-gradient(135deg")));
+
+    // 3. Scroll-aware coordinate inspection inside #scrollbox
+    // #scrollbox starts after hero: y = 10 (hero m_top) + 68 (hero h) + 10 (hero m_bot) = 88
+    let inner_nid = doc
+        .inspect_dom_tree()
+        .into_iter()
+        .find(|n| n.label.contains("#inner-target"))
+        .expect("#inner-target must appear early in DOM snapshot")
+        .node_id;
+    let before = doc.inspect_node(inner_nid).unwrap();
+    assert!(doc.scroll_element_at(40.0, 105.0, 0.0, 80.0));
+    let after = doc.inspect_node(inner_nid).unwrap();
+    assert!((before.rect.y - after.rect.y - 80.0).abs() < 0.5);
+    assert_eq!(
+        doc.inspect_node_id_at(40.0, after.rect.y + 10.0, 0.0),
+        Some(inner_nid)
+    );
+}
+
+#[test]
+fn bench_scale_100k_diverse_dom_nodes_linear() {
+    let mut html = String::with_capacity(4 * 1024 * 1024);
+    html.push_str(
+        r#"<html><head><title>100K Diverse Benchmark</title><style>
+            :root { --accent: #38bdf8; }
+            body { margin: 0; padding: 12px; font-size: 14px; }
+            .grid { display: grid; grid-template-columns: repeat(4, minmax(180px, 1fr)); gap: 8px; }
+            .card {
+                width: calc(100% - 4px);
+                padding: 6px;
+                border: 1px solid #334155;
+                border-radius: 6px;
+                box-shadow: 0 2px 6px rgba(0,0,0,0.2);
+                background: linear-gradient(135deg, #1e293b, #0f172a);
+                color: #e2e8f0;
+            }
+            .card:nth-child(even) .badge { color: var(--accent); font-weight: bold; }
+            .flexbar { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+            .chip { padding: 4px 8px; border: 1px solid #475569; }
+            table { width: 100%; margin-top: 8px; }
+            tr:nth-child(odd) td { background: #1e293b; }
+            .feed { height: 220px; overflow: auto; }
+        </style></head><body><section class="grid">"#,
+    );
+
+    // ~28,000 nodes: 3,500 grid cards
+    for i in 0..3_500 {
+        html.push_str("<div class=\"card\"><h4>Card ");
+        html.push_str(&i.to_string());
+        html.push_str("</h4><p><span class=\"badge\">태그</span> 내용 <b>#");
+        html.push_str(&(i % 97).to_string());
+        html.push_str("</b></p></div>");
+    }
+    html.push_str("</section><section class=\"flexbar\">");
+
+    // ~17,500 nodes: 3,500 flex chips
+    for i in 0..3_500 {
+        html.push_str("<div class=\"chip\"><span>F");
+        html.push_str(&i.to_string());
+        html.push_str("</span></div>");
+    }
+    html.push_str("</section><table>");
+
+    // ~26,000 nodes: 2,400 table rows (with colspan + links)
+    for i in 0..2_400 {
+        if i % 5 == 0 {
+            html.push_str("<tr><td colspan=\"2\"><b>합계</b></td><td>");
+            html.push_str(&i.to_string());
+            html.push_str("</td><td><a href=\"#r\">보기</a></td></tr>");
+        } else {
+            html.push_str("<tr><td>A</td><td>B</td><td>C</td><td>D</td></tr>");
+        }
+    }
+    html.push_str("</table><div class=\"feed\">");
+
+    // ~36,000 nodes: inline spans, Korean text, SVGs, and form controls
+    for i in 0..6_000 {
+        html.push_str("<div><span>항목 ");
+        html.push_str(&i.to_string());
+        html.push_str(
+            "</span><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><rect x=\"1\" y=\"1\" width=\"14\" height=\"14\" fill=\"#38bdf8\"/></svg><input type=\"checkbox\" checked/></div>",
+        );
+    }
+    html.push_str("</div></body></html>");
+
+    let doc = PageDocument::render_page(&html, "", 1280.0, 800.0);
+    assert!(
+        doc.dom_node_count() >= 95_000,
+        "expected >= 95k DOM nodes, got {}",
+        doc.dom_node_count()
+    );
+    assert!(doc.metrics().layout_boxes > 20_000);
+    assert!(doc.metrics().display_commands > 30_000);
+    assert!(doc.content_height() > 2_000.0);
+
+    let inspect_tree = doc.inspect_dom_tree();
+    assert_eq!(inspect_tree.len(), 500);
+    let hit = doc.inspect_node_id_at(40.0, 40.0, 0.0).unwrap();
+    assert!(doc.inspect_node(hit).is_some());
+}

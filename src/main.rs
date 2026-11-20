@@ -24,6 +24,11 @@ fn main() {
         process::exit(exit_code);
     }
 
+    if args.iter().any(|a| a == "--bench-100k") {
+        let exit_code = cli::run_bench_100k(&args);
+        process::exit(exit_code);
+    }
+
     if let Some(pos) = args.iter().position(|a| a == "--dump-layout") {
         let url = args
             .get(pos + 1)
@@ -126,6 +131,11 @@ fn run_gui(initial_url: &str) -> Result<(), String> {
                             shell.handle_mouse_up(cursor_logical.0, cursor_logical.1)
                         }
                     };
+                    if let Some(txt) = shell.take_pending_clipboard_text() {
+                        if let Some(cb) = clipboard.as_mut() {
+                            let _ = cb.set_text(txt);
+                        }
+                    }
                     if action == ShellAction::Redraw {
                         window.set_cursor_icon(
                             if shell.pointer_cursor || shell.hover_href.is_some() {
@@ -134,6 +144,17 @@ fn run_gui(initial_url: &str) -> Result<(), String> {
                                 CursorIcon::Default
                             },
                         );
+                        window.request_redraw();
+                    }
+                }
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button: MouseButton::Right,
+                    ..
+                } => {
+                    if shell.handle_right_click(cursor_logical.0, cursor_logical.1)
+                        == ShellAction::Redraw
+                    {
                         window.request_redraw();
                     }
                 }
@@ -215,6 +236,9 @@ fn run_gui(initial_url: &str) -> Result<(), String> {
                         Key::Named(NamedKey::F5) => {
                             action = shell.handle_key_action(KeyAction::Reload);
                         }
+                        Key::Named(NamedKey::F12) => {
+                            action = shell.handle_key_action(KeyAction::ToggleDevTools);
+                        }
                         Key::Named(NamedKey::Tab) if ctrl => {
                             action = shell.handle_key_action(KeyAction::TabSwitch);
                         }
@@ -245,6 +269,12 @@ fn run_gui(initial_url: &str) -> Result<(), String> {
                                 action = shell.handle_key_action(KeyAction::Reload);
                             } else if ch.eq_ignore_ascii_case("a") {
                                 action = shell.handle_key_action(KeyAction::SelectAll);
+                            } else if ch == "+" || ch == "=" {
+                                action = shell.handle_key_action(KeyAction::ZoomIn);
+                            } else if ch == "-" || ch == "_" {
+                                action = shell.handle_key_action(KeyAction::ZoomOut);
+                            } else if ch == "0" {
+                                action = shell.handle_key_action(KeyAction::ZoomReset);
                             }
                         }
                         _ => {

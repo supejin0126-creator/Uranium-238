@@ -13,7 +13,7 @@ use crate::engine::dom::NodeKind;
 use crate::engine::Rect;
 
 const MAX_GRID_COLS: usize = 64;
-const MAX_GRID_ROWS: usize = 512;
+const MAX_GRID_ROWS: usize = 65_536;
 
 #[derive(Clone, Copy)]
 struct GridItemPlacement {
@@ -154,7 +154,7 @@ pub(super) fn layout_grid_node(
     }
 
     let mut children_boxes = Vec::with_capacity(placements.len() + out_of_flow.len());
-    for (idx, p) in placements.iter().enumerate() {
+    for (lb, p) in first_pass.into_iter().zip(placements.iter()) {
         let span_w = span_extent(&col_widths, p.col_start, p.col_span, col_gap);
         let item_x = col_x[p.col_start];
         let item_y = if p.row_start < num_rows {
@@ -162,6 +162,9 @@ pub(super) fn layout_grid_node(
         } else {
             geom.content_y
         };
+        let lb_h = lb.rect.height;
+        let margin_v = lb.margin.vertical();
+        let cur_total_h = lb_h + margin_v;
         let span_h = if p.row_start < num_rows {
             span_extent(
                 &row_heights,
@@ -170,7 +173,7 @@ pub(super) fn layout_grid_node(
                 row_gap,
             )
         } else {
-            first_pass[idx].rect.height + first_pass[idx].margin.vertical()
+            cur_total_h
         };
 
         let istyle = &ctx.styles[p.node_id.0];
@@ -181,12 +184,11 @@ pub(super) fn layout_grid_node(
             AlignSelf::Center => AlignItems::Center,
             AlignSelf::FlexEnd => AlignItems::FlexEnd,
         };
-        let cur_total_h = first_pass[idx].rect.height + first_pass[idx].margin.vertical();
         let item_box = if align == AlignItems::Stretch
             && matches!(istyle.height, LengthOrAuto::Auto)
             && span_h > cur_total_h + 0.5
         {
-            let forced_bh = (span_h - first_pass[idx].margin.vertical()).max(0.0);
+            let forced_bh = (span_h - margin_v).max(0.0);
             layout_node(
                 ctx,
                 p.node_id,
@@ -201,7 +203,7 @@ pub(super) fn layout_grid_node(
                 false,
             )
         } else {
-            let mut b = first_pass[idx].clone();
+            let mut b = lb;
             let extra_y = match align {
                 AlignItems::Center => ((span_h - cur_total_h) * 0.5).max(0.0),
                 AlignItems::FlexEnd => (span_h - cur_total_h).max(0.0),
@@ -387,7 +389,15 @@ fn resolve_track_sizes(
                 fr_weights[i] = w.max(0.0);
             }
             GridTrack::MinMax(min_b, max_b) => {
-                let auto_s = auto_size_fn(i).max(0.0);
+                let needs_auto = matches!(
+                    min_b,
+                    GridTrackBound::MinContent | GridTrackBound::MaxContent | GridTrackBound::Auto
+                ) || !matches!(max_b, GridTrackBound::Fr(_));
+                let auto_s = if needs_auto {
+                    auto_size_fn(i).max(0.0)
+                } else {
+                    0.0
+                };
                 let min_s = bound_px(min_b, total_space, ctx, auto_s).max(0.0);
                 match max_b {
                     GridTrackBound::Fr(w) => {
@@ -502,35 +512,34 @@ fn resolve_span_axis(gp: GridPlacement, explicit_tracks: usize, cap: usize) -> (
     }
 }
 
-fn area_free(occ: &[Vec<bool>], r0: usize, c0: usize, rspan: usize, cspan: usize) -> bool {
-    for row in &occ[r0..r0 + rspan] {
-        if row[c0..c0 + cspan].iter().any(|&used| used) {
-            return false;
-        }
+#[inline]
+fn col_mask(c0: usize, cspan: usize) -> u64 {
+    if c0 >= 64 || cspan == 0 {
+        0
+    } else if cspan >= 64 {
+        u64::MAX << c0
+    } else {
+        ((1u64 << cspan) - 1) << c0
     }
-    true
 }
 
-fn mark_and_record(
-    occ: &mut Vec<Vec<bool>>,
-    cols: usize,
-    slot: &mut Option<GridItemPlacement>,
-    item: GridItemPlacement,
-) {
+#[inline]
+fn area_free(occ: &[u64], r0: usize, c0: usize, rspan: usize, cspan: usize) -> bool {
+    let mask = col_mask(c0, cspan);
+    occ[r0..r0 + rspan].iter().all(|&bits| (bits & mask) == 0)
+}
+
+fn mark_and_record(occ: &mut Vec<u64>, slot: &mut Option<GridItemPlacement>, item: GridItemPlacement) {
     let (r0, rspan, c0, cspan) = (item.row_start, item.row_span, item.col_start, item.col_span);
-    while occ.len() < r0 + rspan {
-        occ.push(vec![false; cols]);
-    }
-    for row in &mut occ[r0..r0 + rspan] {
-        row[c0..c0 + cspan].fill(true);
-    }
+    if occ.len() < r0 + rspan { occ.resize(r0 + rspan, 0); }
+    let mask = col_mask(c0, cspan);
+    for bits in &mut occ[r0..r0 + rspan] { *bits |= mask; }
     *slot = Some(item);
 }
 
-fn ensure_occ_rows(occ: &mut Vec<Vec<bool>>, rows: usize, cols: usize) {
-    while occ.len() < rows {
-        occ.push(vec![false; cols]);
-    }
+#[inline]
+fn ensure_rows(occ: &mut Vec<u64>, rows: usize) {
+    if occ.len() < rows { occ.resize(rows, 0); }
 }
 
 fn place_grid_items(
@@ -548,7 +557,7 @@ fn place_grid_items(
         parsed.push((nid, idx, cs, cspan.min(num_cols), rs, rspan.min(64)));
     }
 
-    let mut occ: Vec<Vec<bool>> = Vec::new();
+    let mut occ: Vec<u64> = Vec::new();
     let mut placed: Vec<Option<GridItemPlacement>> = vec![None; parsed.len()];
 
     // Pass 1: Definite row + definite col items
@@ -558,7 +567,7 @@ fn place_grid_items(
             let col_start = c0.min(num_cols.saturating_sub(1));
             let col_span = cspan.min(num_cols - col_start).max(1);
             let row_span = rspan.min(MAX_GRID_ROWS - row_start).max(1);
-            mark_and_record(&mut occ, num_cols, &mut placed[i], GridItemPlacement {
+            mark_and_record(&mut occ, &mut placed[i], GridItemPlacement {
                 node_id, elem_index, col_start, col_span, row_start, row_span,
             });
         }
@@ -566,52 +575,47 @@ fn place_grid_items(
 
     // Pass 2: Definite row (auto col) items
     for (i, &(node_id, elem_index, _, col_span, rs, rspan)) in parsed.iter().enumerate() {
-        if placed[i].is_some() {
-            continue;
-        }
+        if placed[i].is_some() { continue; }
         if let Some(r0) = rs {
             let row_start = r0.min(MAX_GRID_ROWS - 1);
             let row_span = rspan.min(MAX_GRID_ROWS - row_start).max(1);
-            ensure_occ_rows(&mut occ, row_start + row_span, num_cols);
+            ensure_rows(&mut occ, row_start + row_span);
             let mut col_start = 0usize;
             while col_start + col_span <= num_cols
                 && !area_free(&occ, row_start, col_start, row_span, col_span)
             {
                 col_start += 1;
             }
-            if col_start + col_span > num_cols {
-                col_start = 0;
-            }
-            mark_and_record(&mut occ, num_cols, &mut placed[i], GridItemPlacement {
+            if col_start + col_span > num_cols { col_start = 0; }
+            mark_and_record(&mut occ, &mut placed[i], GridItemPlacement {
                 node_id, elem_index, col_start, col_span, row_start, row_span,
             });
         }
     }
 
-    // Pass 3: Remaining items in grid cursor order
+    // Pass 3: Remaining items in grid cursor order (O(1) amortized via min_free_row)
     let (mut cursor_r, mut cursor_c) = (0usize, 0usize);
+    let mut min_free_row = [0usize; MAX_GRID_COLS];
     for (i, &(node_id, elem_index, cs, col_span, _, rspan)) in parsed.iter().enumerate() {
-        if placed[i].is_some() {
-            continue;
-        }
+        if placed[i].is_some() { continue; }
         let (row_start, col_start) = if let Some(fixed_c) = cs {
             let c0 = fixed_c.min(num_cols.saturating_sub(col_span));
-            let mut r = 0usize;
-            loop {
-                ensure_occ_rows(&mut occ, r + rspan, num_cols);
-                if area_free(&occ, r, c0, rspan, col_span) || r + 1 >= MAX_GRID_ROWS {
-                    break (r, c0);
+            for c in c0..c0 + col_span {
+                while min_free_row[c] < occ.len() && (occ[min_free_row[c]] & (1u64 << c)) != 0 {
+                    min_free_row[c] += 1;
                 }
+            }
+            let mut r = min_free_row[c0..c0 + col_span].iter().copied().max().unwrap_or(0).min(MAX_GRID_ROWS - 1);
+            loop {
+                ensure_rows(&mut occ, r + rspan);
+                if area_free(&occ, r, c0, rspan, col_span) || r + 1 >= MAX_GRID_ROWS { break (r, c0); }
                 r += 1;
             }
         } else {
             let (mut r, mut c) = (cursor_r, cursor_c);
             loop {
-                if c + col_span > num_cols {
-                    r += 1;
-                    c = 0;
-                }
-                ensure_occ_rows(&mut occ, r + rspan, num_cols);
+                if c + col_span > num_cols { r += 1; c = 0; }
+                ensure_rows(&mut occ, r + rspan);
                 if area_free(&occ, r, c, rspan, col_span) || r + 1 >= MAX_GRID_ROWS {
                     cursor_r = r;
                     cursor_c = c + col_span;
@@ -621,7 +625,7 @@ fn place_grid_items(
             }
         };
         let row_span = rspan.min(MAX_GRID_ROWS - row_start).max(1);
-        mark_and_record(&mut occ, num_cols, &mut placed[i], GridItemPlacement {
+        mark_and_record(&mut occ, &mut placed[i], GridItemPlacement {
             node_id, elem_index, col_start, col_span, row_start, row_span,
         });
     }

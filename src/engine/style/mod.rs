@@ -229,6 +229,8 @@ pub fn resolve_styles_with_state(
         force_hover: false,
     };
 
+    let mut elem_indices = vec![0u32; dom.node_count()];
+
     resolve_node(
         &ctx,
         dom.root,
@@ -240,6 +242,7 @@ pub fn resolve_styles_with_state(
         &mut matched,
         &mut deferred_scratch,
         &mut var_scratch,
+        &mut elem_indices,
         &mut styles,
     );
 
@@ -278,8 +281,10 @@ fn resolve_node<'a, 'idx>(
     matched: &mut Vec<(Specificity, usize, &'a [Declaration])>,
     scratch: &mut Vec<Declaration>,
     var_scratch: &mut String,
+    elem_indices: &mut [u32],
     styles: &mut [ComputedStyle],
 ) {
+    elem_indices[node_id.0] = elem_index as u32;
     let mut style = match parent_style {
         Some(p) => ComputedStyle::inherit_from(p),
         None => ComputedStyle::default(),
@@ -296,7 +301,7 @@ fn resolve_node<'a, 'idx>(
             if ctx
                 .stylesheet
                 .media_matches(cand.media_chain, ctx.vw, ctx.vh)
-                && selector_matches(ctx, node_id, elem_index, cand.selector)
+                && selector_matches(ctx, elem_indices, node_id, elem_index, cand.selector)
             {
                 matched.push((
                     cand.selector.specificity,
@@ -458,6 +463,7 @@ fn resolve_node<'a, 'idx>(
             matched,
             scratch,
             var_scratch,
+            elem_indices,
             styles,
         );
         child = ctx.dom.node(cid).next_sibling;

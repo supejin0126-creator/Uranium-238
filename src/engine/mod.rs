@@ -4,6 +4,7 @@ pub mod display_list;
 pub mod dom;
 mod forms;
 pub mod html;
+mod inspect;
 pub mod layout;
 pub mod style;
 mod types;
@@ -12,14 +13,14 @@ mod types;
 mod tests;
 
 pub use types::{
-    Color, DisplayCommand, FormSubmission, HitTestResult, InputKey, PipelineMetrics, Rect,
-    TextMatch,
+    Color, DisplayCommand, DomInspectNode, FormSubmission, HitTestResult, InputKey, NodeInspection,
+    PipelineMetrics, Rect, TextMatch,
 };
 
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use forms::{init_control_states, init_form_values};
+use forms::init_forms_and_controls;
 
 use crate::engine::arena::NodeId;
 use crate::engine::css::{contains_ci, parse_stylesheet, Cursor, Stylesheet};
@@ -71,8 +72,7 @@ impl PageDocument {
         let html_parse_us = t_html.elapsed().as_micros() as u64;
 
         let title = dom.extract_title();
-        let form_values = init_form_values(&dom);
-        let (checked_nodes, select_values) = init_control_states(&dom);
+        let (form_values, checked_nodes, select_values) = init_forms_and_controls(&dom);
 
         let t_css = Instant::now();
         let mut combined_css = dom.extract_styles();
@@ -518,6 +518,18 @@ impl PageDocument {
     #[inline]
     pub fn dom_node_count(&self) -> usize {
         self.dom.node_count()
+    }
+
+    pub fn inspect_node_id_at(&self, vp_x: f32, vp_y: f32, page_scroll_y: f32) -> Option<usize> {
+        inspect::inspect_node_id_at(self, vp_x, vp_y, page_scroll_y)
+    }
+
+    pub fn inspect_dom_tree(&self) -> Vec<DomInspectNode> {
+        inspect::inspect_dom_tree(&self.dom)
+    }
+
+    pub fn inspect_node(&self, node_id: usize) -> Option<NodeInspection> {
+        inspect::inspect_node(self, node_id)
     }
 }
 

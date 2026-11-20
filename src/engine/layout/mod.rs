@@ -14,10 +14,11 @@ mod text;
 mod tests;
 
 pub use hit_test::{
-    collect_fixed_boxes, find_node_rect, find_node_rect_with_scroll,
+    collect_fixed_boxes, find_node_box_with_scroll, find_node_rect, find_node_rect_with_scroll,
     find_scrollable_chain_at_viewport, hit_test_layout, hit_test_layout_with_scroll,
     hit_test_raw_element_viewport, hit_test_raw_element_viewport_with_scroll, hit_test_viewport,
     hit_test_viewport_with_scroll, hover_href_for_node, ordered_child_indices, ChildPaintOrder,
+    NodeLayoutInfo,
 };
 pub(crate) use replaced::{
     collect_select_options, is_button_input_type, is_check_input_type, is_non_text_input_type,

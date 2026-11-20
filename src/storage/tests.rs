@@ -39,3 +39,91 @@ fn bookmarks_and_history_persist_across_reopen() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cookie_jar_parsing_matching_security_and_persistence() {
+    use super::CookieJar;
+
+    let mut dir = env::temp_dir();
+    dir.push(format!(
+        "twfwb_cookie_test_{}_{}",
+        std::process::id(),
+        now_epoch_secs()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+
+    let base_now = 1_700_000_000u64;
+    {
+        let mut jar = CookieJar::in_memory();
+        jar.store_set_cookie_at(
+            "https://sub.example.com/app/page",
+            "sid=abc123; Domain=example.com; Path=/app; Secure; HttpOnly; Max-Age=3600",
+            base_now,
+        );
+        jar.store_set_cookie_at(
+            "https://sub.example.com/app/deep/page",
+            "deep=xyz; Path=/app/deep",
+            base_now,
+        );
+        // Domain mismatch must be ignored.
+        jar.store_set_cookie_at(
+            "https://example.com/",
+            "evil=1; Domain=other.com",
+            base_now,
+        );
+        // CR/LF header injection must be ignored.
+        jar.store_set_cookie_at(
+            "https://example.com/",
+            "bad=1\r\nX-Injected: true",
+            base_now,
+        );
+        // Plain HTTP must not receive `Secure` cookie `sid`.
+        assert_eq!(
+            jar.cookie_header_for_url_at("http://sub.example.com/app/deep/item", base_now + 10)
+                .as_deref(),
+            Some("deep=xyz")
+        );
+        // HTTPS sends both sorted by most-specific path first.
+        assert_eq!(
+            jar.cookie_header_for_url_at("https://sub.example.com/app/deep/item", base_now + 10)
+                .as_deref(),
+            Some("deep=xyz; sid=abc123")
+        );
+        // Past Expires must delete or skip storing.
+        jar.store_set_cookie_at(
+            "https://sub.example.com/app/page",
+            "expired=no; Expires=Wed, 21 Oct 2015 07:28:00 GMT",
+            base_now,
+        );
+        assert_eq!(jar.len(), 2);
+        // Max-Age=0 expires and deletes existing cookie.
+        jar.store_set_cookie_at(
+            "https://sub.example.com/app/page",
+            "sid=; Domain=example.com; Path=/app; Max-Age=0",
+            base_now + 20,
+        );
+        assert_eq!(jar.len(), 1);
+    }
+
+    // Persistent non-session cookies survive BrowserStorage reopen; session cookies do not.
+    {
+        let store = BrowserStorage::open_in(dir.clone());
+        let cookies = store.cookies();
+        let mut jar = cookies.lock().expect("cookie lock");
+        jar.store_set_cookie(
+            "http://localhost:8080/login",
+            "persist=ok; Path=/; Max-Age=86400",
+        );
+        jar.store_set_cookie("http://localhost:8080/login", "session=temp; Path=/");
+    }
+
+    let reopened = BrowserStorage::open_in(dir.clone());
+    let snap = reopened.cookie_snapshot();
+    assert_eq!(snap.len(), 1);
+    assert_eq!(snap[0].name, "persist");
+    assert_eq!(snap[0].value, "ok");
+    reopened.clear_cookies();
+    assert!(reopened.cookie_snapshot().is_empty());
+
+    let _ = fs::remove_dir_all(&dir);
+}

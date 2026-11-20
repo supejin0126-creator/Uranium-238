@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use crate::engine::{FormSubmission, PageDocument};
-use crate::net::{self, DecodedImage, FetchResponse, NetEvent};
+use crate::net::{self, DecodedImage, FetchResponse, NetError, NetEvent, NetworkLogEntry};
+use crate::storage::CookieJar;
 
-use super::{BrowserShell, MAX_CACHED_IMAGE_DIMS, MAX_FAILED_IMAGES};
+use super::{BrowserShell, DevToolsTab, MAX_CACHED_IMAGE_DIMS, MAX_FAILED_IMAGES};
 
 impl BrowserShell {
     /// Notify shell that `GpuRenderer` LRU-evicted image textures so they can be re-fetched if still visible.
@@ -32,11 +34,16 @@ impl BrowserShell {
             return false;
         }
 
-        let (cw, ch) = Self::content_dimensions(self.viewport_w, self.viewport_h);
         let mut changed = false;
 
         for ev in events {
             match ev {
+                NetEvent::NetworkLog(entry) => {
+                    self.push_network_log(entry);
+                    if self.devtools.open && self.devtools.active_tab == DevToolsTab::Network {
+                        changed = true;
+                    }
+                }
                 NetEvent::PageLoaded {
                     tab_id,
                     generation,
@@ -54,6 +61,7 @@ impl BrowserShell {
                     if self.tabs[idx].load_generation != generation {
                         continue;
                     }
+                    let (cw, ch) = self.layout_dimensions_for(self.tabs[idx].zoom);
                     self.apply_loaded_html(
                         idx,
                         final_url,
@@ -91,6 +99,7 @@ impl BrowserShell {
                     if expected_resolved != resolved_url {
                         continue;
                     }
+                    let (cw, ch) = self.layout_dimensions_for(self.tabs[idx].zoom);
                     match result {
                         Ok(decoded) => {
                             let dims = (decoded.width, decoded.height);
@@ -262,33 +271,32 @@ impl BrowserShell {
     }
 
     pub(super) fn load_tab_sync(&mut self, tab_idx: usize, raw_url: &str, push_history: bool) {
-        let (cw, ch) = Self::content_dimensions(self.viewport_w, self.viewport_h);
+        self.context_menu = None;
+        let zoom = self.tabs[tab_idx].zoom;
+        let (cw, ch) = self.layout_dimensions_for(zoom);
+        let tab_id = self.tabs[tab_idx].id;
         let normalized = net::normalize_url(raw_url);
+        let cookies = self.storage.cookies();
 
         let (final_url, html, extra_css, fetch_us, status_code) =
             if let Some(virtual_html) = self.virtual_storage_html(&normalized) {
+                let bytes = virtual_html.len();
+                self.push_network_log(NetworkLogEntry {
+                    seq: 0,
+                    tab_id,
+                    method: "GET".to_string(),
+                    url: normalized.clone(),
+                    kind: "document".to_string(),
+                    status: 200,
+                    content_type: "text/html; charset=utf-8".to_string(),
+                    bytes,
+                    fetch_us: 0,
+                    error: None,
+                });
                 (normalized, virtual_html, String::new(), 0, 200)
             } else {
-                match net::fetch_url(&normalized) {
-                    Ok(FetchResponse {
-                        url,
-                        html,
-                        status,
-                        fetch_us,
-                        ..
-                    }) => {
-                        let hrefs = PageDocument::extract_external_stylesheets(&html);
-                        let css = net::fetch_external_stylesheets(&url, &hrefs);
-                        (url, html, css, fetch_us, status)
-                    }
-                    Err(err) => (
-                        normalized.clone(),
-                        net::render_error_page(&normalized, &err.to_string()),
-                        String::new(),
-                        0,
-                        500,
-                    ),
-                }
+                let res = net::fetch_url_with_cookies(&normalized, Some(&cookies));
+                self.finish_sync_fetch(tab_id, "GET", "document", &normalized, res, &cookies)
             };
 
         self.tabs[tab_idx].load_generation += 1;
@@ -460,7 +468,7 @@ impl BrowserShell {
                     .is_some_and(|p| p.eq_ignore_ascii_case(b"https://"));
             if !is_http {
                 // Never downgrade POST parameters into GET URLs, address bar, or history.
-                let (cw, ch) = Self::content_dimensions(self.viewport_w, self.viewport_h);
+                let (cw, ch) = self.layout_dimensions_for(self.active().zoom);
                 let err_html = net::render_error_page(
                     &action_url,
                     "Unsupported form POST target: HTTP POST is only supported for http:// and https:// URLs.",
@@ -496,39 +504,25 @@ impl BrowserShell {
                     pool.submit_form_post(tab_id, generation, action_url, sub.params, true);
                 }
             } else {
-                let (cw, ch) = Self::content_dimensions(self.viewport_w, self.viewport_h);
+                let tab_id = self.tabs[self.active_tab].id;
+                let (cw, ch) = self.layout_dimensions_for(self.tabs[self.active_tab].zoom);
+                let cookies = self.storage.cookies();
                 self.tabs[self.active_tab].load_generation += 1;
-                match net::post_form_url(&action_url, &sub.params) {
-                    Ok(res) => {
-                        let hrefs = PageDocument::extract_external_stylesheets(&res.html);
-                        let css = net::fetch_external_stylesheets(&res.url, &hrefs);
-                        self.apply_loaded_html(
-                            self.active_tab,
-                            res.url,
-                            res.html,
-                            css,
-                            res.fetch_us,
-                            res.status,
-                            true,
-                            cw,
-                            ch,
-                        );
-                    }
-                    Err(err) => {
-                        let err_html = net::render_error_page(&action_url, &err.to_string());
-                        self.apply_loaded_html(
-                            self.active_tab,
-                            action_url,
-                            err_html,
-                            String::new(),
-                            0,
-                            500,
-                            false,
-                            cw,
-                            ch,
-                        );
-                    }
-                }
+                let res = net::post_form_url_with_cookies(&action_url, &sub.params, Some(&cookies));
+                let ok = res.is_ok();
+                let (final_url, html, css, fetch_us, status) =
+                    self.finish_sync_fetch(tab_id, "POST", "form", &action_url, res, &cookies);
+                self.apply_loaded_html(
+                    self.active_tab,
+                    final_url,
+                    html,
+                    css,
+                    fetch_us,
+                    status,
+                    ok,
+                    cw,
+                    ch,
+                );
                 self.sync_address_bar_to_active_tab();
                 self.clear_selection();
                 self.refresh_find_matches();
@@ -539,6 +533,69 @@ impl BrowserShell {
         let target_url = net::build_form_get_url(&base, &sub.action, &sub.params);
         if net::is_link_navigation_allowed(&base, &target_url) {
             self.navigate_or_async(&target_url);
+        }
+    }
+
+    fn finish_sync_fetch(
+        &mut self,
+        tab_id: u64,
+        method: &str,
+        kind: &str,
+        target_url: &str,
+        result: Result<FetchResponse, NetError>,
+        cookies: &Arc<Mutex<CookieJar>>,
+    ) -> (String, String, String, u64, u16) {
+        match result {
+            Ok(FetchResponse {
+                url,
+                html,
+                status,
+                content_type,
+                fetch_us,
+                bytes,
+            }) => {
+                self.push_network_log(NetworkLogEntry {
+                    seq: 0,
+                    tab_id,
+                    method: method.to_string(),
+                    url: url.clone(),
+                    kind: kind.to_string(),
+                    status,
+                    content_type,
+                    bytes,
+                    fetch_us,
+                    error: None,
+                });
+                let hrefs = PageDocument::extract_external_stylesheets(&html);
+                let (css, css_logs) =
+                    net::fetch_external_stylesheets_logged(tab_id, &url, &hrefs, Some(cookies));
+                for log in css_logs {
+                    self.push_network_log(log);
+                }
+                (url, html, css, fetch_us, status)
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.push_network_log(NetworkLogEntry {
+                    seq: 0,
+                    tab_id,
+                    method: method.to_string(),
+                    url: target_url.to_string(),
+                    kind: kind.to_string(),
+                    status: 500,
+                    content_type: String::new(),
+                    bytes: 0,
+                    fetch_us: 0,
+                    error: Some(msg.clone()),
+                });
+                (
+                    target_url.to_string(),
+                    net::render_error_page(target_url, &msg),
+                    String::new(),
+                    0,
+                    500,
+                )
+            }
         }
     }
 }

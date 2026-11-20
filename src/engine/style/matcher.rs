@@ -119,9 +119,10 @@ pub fn hover_chain_could_match_with_state(
                 let rule = &stylesheet.rules[r_idx];
                 if stylesheet.media_matches(&rule.media_chain, vw, vh) {
                     let seg_comp = &rule.selectors[sel_idx].segments[seg_idx].1;
-                    if matches_compound(&ctx, nid, None, seg_comp)
+                    if matches_compound(&ctx, &[], nid, None, seg_comp)
                         && match_segments_back(
                             &ctx,
+                            &[],
                             nid,
                             &rule.selectors[sel_idx].segments,
                             seg_idx,
@@ -139,6 +140,7 @@ pub fn hover_chain_could_match_with_state(
 
 pub(super) fn selector_matches(
     ctx: &StyleContext<'_>,
+    elem_indices: &[u32],
     node_id: NodeId,
     elem_index: usize,
     sel: &Selector,
@@ -146,14 +148,21 @@ pub(super) fn selector_matches(
     let Some(last) = sel.segments.last() else {
         return false;
     };
-    if !matches_compound(ctx, node_id, Some(elem_index), &last.1) {
+    if !matches_compound(ctx, elem_indices, node_id, Some(elem_index), &last.1) {
         return false;
     }
-    match_segments_back(ctx, node_id, &sel.segments, sel.segments.len() - 1)
+    match_segments_back(
+        ctx,
+        elem_indices,
+        node_id,
+        &sel.segments,
+        sel.segments.len() - 1,
+    )
 }
 
 fn match_segments_back(
     ctx: &StyleContext<'_>,
+    elem_indices: &[u32],
     cur_id: NodeId,
     segments: &[(Option<Combinator>, CompoundSelector)],
     idx: usize,
@@ -170,8 +179,8 @@ fn match_segments_back(
     match comb {
         Combinator::Child => {
             if let Some(pid) = element_parent(dom, cur_id) {
-                matches_compound(ctx, pid, None, prev_comp)
-                    && match_segments_back(ctx, pid, segments, idx - 1)
+                matches_compound(ctx, elem_indices, pid, None, prev_comp)
+                    && match_segments_back(ctx, elem_indices, pid, segments, idx - 1)
             } else {
                 false
             }
@@ -179,8 +188,8 @@ fn match_segments_back(
         Combinator::Descendant => {
             let mut anc = element_parent(dom, cur_id);
             while let Some(aid) = anc {
-                if matches_compound(ctx, aid, None, prev_comp)
-                    && match_segments_back(ctx, aid, segments, idx - 1)
+                if matches_compound(ctx, elem_indices, aid, None, prev_comp)
+                    && match_segments_back(ctx, elem_indices, aid, segments, idx - 1)
                 {
                     return true;
                 }
@@ -190,8 +199,8 @@ fn match_segments_back(
         }
         Combinator::AdjacentSibling => {
             if let Some(sid) = dom.prev_element_sibling(cur_id) {
-                matches_compound(ctx, sid, None, prev_comp)
-                    && match_segments_back(ctx, sid, segments, idx - 1)
+                matches_compound(ctx, elem_indices, sid, None, prev_comp)
+                    && match_segments_back(ctx, elem_indices, sid, segments, idx - 1)
             } else {
                 false
             }
@@ -199,8 +208,8 @@ fn match_segments_back(
         Combinator::GeneralSibling => {
             let mut sib = dom.prev_element_sibling(cur_id);
             while let Some(sid) = sib {
-                if matches_compound(ctx, sid, None, prev_comp)
-                    && match_segments_back(ctx, sid, segments, idx - 1)
+                if matches_compound(ctx, elem_indices, sid, None, prev_comp)
+                    && match_segments_back(ctx, elem_indices, sid, segments, idx - 1)
                 {
                     return true;
                 }
@@ -234,6 +243,7 @@ fn count_elem_index(dom: &DomTree, id: NodeId) -> usize {
 
 fn matches_compound(
     ctx: &StyleContext<'_>,
+    elem_indices: &[u32],
     id: NodeId,
     known_elem_index: Option<usize>,
     comp: &CompoundSelector,
@@ -311,7 +321,15 @@ fn matches_compound(
                 }
             }
             PseudoClass::NthChild(a, b) => {
-                let pos = known_elem_index.unwrap_or_else(|| count_elem_index(dom, id));
+                let pos = known_elem_index
+                    .or_else(|| {
+                        elem_indices
+                            .get(id.0)
+                            .copied()
+                            .filter(|&v| v > 0)
+                            .map(|v| v as usize)
+                    })
+                    .unwrap_or_else(|| count_elem_index(dom, id));
                 let n = pos as i32;
                 if *a == 0 {
                     if n != *b {

@@ -12,7 +12,9 @@ pub(super) struct ChromeLayout {
     pub(super) fwd_rect: Rect,
     pub(super) reload_rect: Rect,
     pub(super) address_rect: Rect,
+    pub(super) zoom_rect: Rect,
     pub(super) bookmark_rect: Rect,
+    pub(super) devtools_rect: Rect,
     pub(super) go_rect: Rect,
 }
 
@@ -54,12 +56,16 @@ impl BrowserShell {
         let fwd_rect = Rect::new(44.0, nav_y, 32.0, btn_h);
         let reload_rect = Rect::new(80.0, nav_y, 34.0, btn_h);
 
-        let go_w = 46.0;
+        let go_w = 40.0;
         let go_rect = Rect::new(self.viewport_w - go_w - 8.0, nav_y, go_w, btn_h);
-        let bm_w = 32.0;
-        let bookmark_rect = Rect::new(go_rect.x - bm_w - 6.0, nav_y, bm_w, btn_h);
+        let dev_w = 42.0;
+        let devtools_rect = Rect::new(go_rect.x - dev_w - 6.0, nav_y, dev_w, btn_h);
+        let bm_w = 30.0;
+        let bookmark_rect = Rect::new(devtools_rect.x - bm_w - 6.0, nav_y, bm_w, btn_h);
+        let zoom_w = 48.0;
+        let zoom_rect = Rect::new(bookmark_rect.x - zoom_w - 6.0, nav_y, zoom_w, btn_h);
         let addr_x = 122.0;
-        let addr_w = (bookmark_rect.x - addr_x - 6.0).max(80.0);
+        let addr_w = (zoom_rect.x - addr_x - 6.0).max(60.0);
         let address_rect = Rect::new(addr_x, nav_y, addr_w, btn_h);
 
         ChromeLayout {
@@ -70,7 +76,9 @@ impl BrowserShell {
             fwd_rect,
             reload_rect,
             address_rect,
+            zoom_rect,
             bookmark_rect,
+            devtools_rect,
             go_rect,
         }
     }
@@ -307,6 +315,31 @@ impl BrowserShell {
         });
         cmds.push(DisplayCommand::PopClip);
 
+        // Zoom percentage badge (click resets to 100%)
+        let zoom_pct = (active.zoom * 100.0).round() as i32;
+        let zoomed = (active.zoom - 1.0).abs() > 0.01;
+        cmds.push(DisplayCommand::SolidRect {
+            rect: layout.zoom_rect,
+            color: if zoomed {
+                Color::rgb(30, 58, 138)
+            } else {
+                Color::rgb(51, 65, 85)
+            },
+            border_radius: 7.0,
+        });
+        cmds.push(DisplayCommand::Text {
+            rect: Rect::new(
+                layout.zoom_rect.x + 6.0,
+                layout.zoom_rect.y + 6.0,
+                layout.zoom_rect.width - 10.0,
+                18.0,
+            ),
+            text: format!("{zoom_pct}%"),
+            color: Color::rgb(226, 232, 240),
+            font_size: 11.5,
+            bold: zoomed,
+        });
+
         // Bookmark star toggle button (★)
         let bookmarked = self.storage.is_bookmarked(&active.url);
         cmds.push(DisplayCommand::SolidRect {
@@ -320,7 +353,7 @@ impl BrowserShell {
         });
         cmds.push(DisplayCommand::Text {
             rect: Rect::new(
-                layout.bookmark_rect.x + 9.0,
+                layout.bookmark_rect.x + 8.0,
                 layout.bookmark_rect.y + 5.0,
                 20.0,
                 20.0,
@@ -335,6 +368,29 @@ impl BrowserShell {
             bold: true,
         });
 
+        // DevTools toggle button (F12)
+        cmds.push(DisplayCommand::SolidRect {
+            rect: layout.devtools_rect,
+            color: if self.devtools.open {
+                Color::rgb(14, 116, 144)
+            } else {
+                Color::rgb(51, 65, 85)
+            },
+            border_radius: 7.0,
+        });
+        cmds.push(DisplayCommand::Text {
+            rect: Rect::new(
+                layout.devtools_rect.x + 8.0,
+                layout.devtools_rect.y + 6.0,
+                32.0,
+                18.0,
+            ),
+            text: "Dev".to_string(),
+            color: Color::rgb(241, 245, 249),
+            font_size: 12.0,
+            bold: self.devtools.open,
+        });
+
         // Go button
         cmds.push(DisplayCommand::SolidRect {
             rect: layout.go_rect,
@@ -342,7 +398,7 @@ impl BrowserShell {
             border_radius: 7.0,
         });
         cmds.push(DisplayCommand::Text {
-            rect: Rect::new(layout.go_rect.x + 13.0, layout.go_rect.y + 6.0, 30.0, 20.0),
+            rect: Rect::new(layout.go_rect.x + 10.0, layout.go_rect.y + 6.0, 28.0, 20.0),
             text: "Go".to_string(),
             color: Color::rgb(255, 255, 255),
             font_size: 13.0,
@@ -366,12 +422,14 @@ impl BrowserShell {
 
         let tab = self.active();
         let m = tab.doc.metrics();
+        let zoom_pct = (tab.zoom * 100.0).round() as i32;
         let hud_text = if tab.is_loading {
             format!("Loading {} ...", tab.url)
         } else if let Some(href) = &self.hover_href {
             format!(
-                "Link: {}   |   Engine: {}us (HTML {}us / CSS {}us / Style {}us / Layout {}us / DL {}us) | GPU: {}us",
-                truncate_chars(href, 44),
+                "Link: {}   |   Zoom: {}% | Engine: {}us (HTML {}us / CSS {}us / Style {}us / Layout {}us / DL {}us) | GPU: {}us",
+                truncate_chars(href, 42),
+                zoom_pct,
                 m.total_us,
                 m.html_parse_us,
                 m.css_parse_us,
@@ -382,7 +440,7 @@ impl BrowserShell {
             )
         } else {
             format!(
-                "Net: {}us | HTML: {}us | CSS: {}us | Style: {}us | Layout: {}us | DL: {}us | Total: {}us | GPU: {}us | DOM: {} | Boxes: {} | Cmds: {}",
+                "Net: {}us | HTML: {}us | CSS: {}us | Style: {}us | Layout: {}us | DL: {}us | Total: {}us | GPU: {}us | DOM: {} | Boxes: {} | Cmds: {} | Zoom: {}%",
                 tab.fetch_us,
                 m.html_parse_us,
                 m.css_parse_us,
@@ -394,6 +452,7 @@ impl BrowserShell {
                 m.dom_nodes,
                 m.layout_boxes,
                 m.display_commands,
+                zoom_pct,
             )
         };
 
@@ -410,6 +469,46 @@ impl BrowserShell {
             bold: false,
         });
         cmds.push(DisplayCommand::PopClip);
+    }
+
+    pub(super) fn refresh_find_matches(&mut self) {
+        if !self.find_bar_open || self.find_query.is_empty() {
+            self.find_matches.clear();
+            self.find_active_idx = 0;
+            return;
+        }
+        self.find_matches = self.active().doc.find_text_matches(&self.find_query);
+        self.find_active_idx = 0;
+        self.scroll_to_active_match();
+    }
+
+    pub fn step_find_match(&mut self, delta: isize) {
+        if self.find_matches.is_empty() {
+            return;
+        }
+        let len = self.find_matches.len() as isize;
+        let next = (self.find_active_idx as isize + delta).rem_euclid(len);
+        self.find_active_idx = next as usize;
+        self.scroll_to_active_match();
+    }
+
+    fn scroll_to_active_match(&mut self) {
+        let Some(m) = self.find_matches.get(self.find_active_idx) else {
+            return;
+        };
+        let (_, ch) = self.layout_dimensions_for(self.tabs[self.active_tab].zoom);
+        let tab = &mut self.tabs[self.active_tab];
+        let max_scroll = (tab.doc.content_height() - ch).max(0.0);
+        if m.rect.y < tab.scroll_y + 20.0 || m.rect.y + m.rect.height > tab.scroll_y + ch - 20.0 {
+            tab.scroll_y = (m.rect.y - ch * 0.35).clamp(0.0, max_scroll);
+        }
+    }
+
+    pub(super) fn close_find_bar(&mut self) {
+        self.find_bar_open = false;
+        self.find_focused = false;
+        self.find_matches.clear();
+        self.find_active_idx = 0;
     }
 }
 

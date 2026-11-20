@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use super::{InlineFragment, LayoutBox};
+use super::{EdgeOffsets, InlineFragment, LayoutBox};
 use crate::engine::arena::NodeId;
 use crate::engine::css::{Overflow, Position, Visibility};
 use crate::engine::dom::{DomTree, NodeKind};
@@ -532,6 +532,92 @@ fn find_node_rect_inner(
         }
     }
     union
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct NodeLayoutInfo {
+    pub rect: Rect,
+    pub content_rect: Rect,
+    pub margin: EdgeOffsets,
+    pub padding: EdgeOffsets,
+    pub border: EdgeOffsets,
+}
+
+/// Finds scroll-adjusted box-model geometry for `target` inside the laid-out tree.
+pub fn find_node_box_with_scroll(
+    dom: &DomTree,
+    styles: &[ComputedStyle],
+    lb: &LayoutBox,
+    target: NodeId,
+    scroll_offsets: &HashMap<NodeId, f32>,
+) -> Option<NodeLayoutInfo> {
+    find_node_box_inner(dom, styles, lb, target, 0.0, scroll_offsets)
+}
+
+fn find_node_box_inner(
+    dom: &DomTree,
+    styles: &[ComputedStyle],
+    lb: &LayoutBox,
+    target: NodeId,
+    acc_scroll_y: f32,
+    scroll_offsets: &HashMap<NodeId, f32>,
+) -> Option<NodeLayoutInfo> {
+    let eff_scroll = if lb.is_fixed { 0.0 } else { acc_scroll_y };
+    if lb.node_id == Some(target) {
+        let mut rect = lb.rect;
+        rect.y -= eff_scroll;
+        let mut content_rect = lb.content_rect;
+        content_rect.y -= eff_scroll;
+        return Some(NodeLayoutInfo {
+            rect,
+            content_rect,
+            margin: lb.margin,
+            padding: lb.padding,
+            border: lb.border,
+        });
+    }
+    let child_scroll = eff_scroll + box_inner_scroll(styles, lb, scroll_offsets);
+
+    for child in &lb.children {
+        if let Some(info) =
+            find_node_box_inner(dom, styles, child, target, child_scroll, scroll_offsets)
+        {
+            return Some(info);
+        }
+    }
+
+    let mut union: Option<Rect> = None;
+    for frag in &lb.inline_items {
+        match frag {
+            InlineFragment::InlineBox(ib) => {
+                if let Some(info) =
+                    find_node_box_inner(dom, styles, ib, target, child_scroll, scroll_offsets)
+                {
+                    return Some(info);
+                }
+            }
+            InlineFragment::Text { node_id, rect, .. }
+            | InlineFragment::BoxBg { node_id, rect, .. } => {
+                if *node_id == target || is_ancestor(dom, target, *node_id) {
+                    let mut r = *rect;
+                    r.y -= child_scroll;
+                    union = Some(match union {
+                        None => r,
+                        Some(u) => union_rect(u, r),
+                    });
+                }
+            }
+            InlineFragment::Vector(_) => {}
+        }
+    }
+
+    union.map(|rect| NodeLayoutInfo {
+        rect,
+        content_rect: rect,
+        margin: EdgeOffsets::default(),
+        padding: EdgeOffsets::default(),
+        border: EdgeOffsets::default(),
+    })
 }
 
 #[inline]

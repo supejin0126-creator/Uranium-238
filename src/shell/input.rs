@@ -2,28 +2,37 @@ use crate::engine::{HitTestResult, InputKey};
 use crate::net;
 
 use super::{
-    BrowserShell, KeyAction, ShellAction, CHROME_TOP_HEIGHT, STATUS_BAR_HEIGHT, TAB_BAR_HEIGHT,
+    BrowserShell, KeyAction, ShellAction, CHROME_TOP_HEIGHT, MAX_ZOOM, MIN_ZOOM, TAB_BAR_HEIGHT,
 };
 
 impl BrowserShell {
-    /// Scroll at `last_mouse_pos` (inner scrollable container first, else outer document scroll).
+    /// Scroll at `last_mouse_pos` (DevTools panel, inner scrollable container, or outer page).
     pub fn handle_scroll(&mut self, delta_y_px: f32) -> ShellAction {
         let (mx, my) = self.last_mouse_pos;
-        let content_bottom = self.viewport_h - STATUS_BAR_HEIGHT;
-        if my >= CHROME_TOP_HEIGHT && my < content_bottom && mx >= 0.0 && mx <= self.viewport_w {
-            let vp_y = my - CHROME_TOP_HEIGHT;
+        if self
+            .devtools_panel_rect()
+            .is_some_and(|panel| panel.contains(mx, my))
+        {
+            return self.handle_devtools_scroll(delta_y_px);
+        }
+
+        let z = self.active().zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        if let Some((vp_x, vp_y)) = self.screen_to_page_coords(mx, my) {
             let tab = &mut self.tabs[self.active_tab];
             // PageDocument::scroll_element_at uses positive delta_y = scroll down.
-            if tab.doc.scroll_element_at(mx, vp_y, tab.scroll_y, -delta_y_px) {
+            if tab
+                .doc
+                .scroll_element_at(vp_x, vp_y, tab.scroll_y, -delta_y_px / z)
+            {
                 return ShellAction::Redraw;
             }
         }
 
-        let (_, ch) = Self::content_dimensions(self.viewport_w, self.viewport_h);
+        let (_, lh) = self.layout_dimensions_for(z);
         let tab = &mut self.tabs[self.active_tab];
-        let max_scroll = (tab.doc.content_height() - ch).max(0.0);
+        let max_scroll = (tab.doc.content_height() - lh).max(0.0);
         let prev = tab.scroll_y;
-        tab.scroll_y = (tab.scroll_y - delta_y_px).clamp(0.0, max_scroll);
+        tab.scroll_y = (tab.scroll_y - delta_y_px / z).clamp(0.0, max_scroll);
         if (tab.scroll_y - prev).abs() > 0.01 {
             ShellAction::Redraw
         } else {
@@ -39,13 +48,9 @@ impl BrowserShell {
 
     /// Hit-test document/fixed coordinates under screen `(x, y)` if inside the page viewport.
     pub fn hit_test_at_screen(&self, x: f32, y: f32) -> Option<HitTestResult> {
-        let content_bottom = self.viewport_h - STATUS_BAR_HEIGHT;
-        if y < CHROME_TOP_HEIGHT || y >= content_bottom || x < 0.0 || x > self.viewport_w {
-            return None;
-        }
+        let (vp_x, vp_y) = self.screen_to_page_coords(x, y)?;
         let tab = self.active();
-        let vp_y = y - CHROME_TOP_HEIGHT;
-        tab.doc.hit_test_viewport(x, vp_y, tab.scroll_y)
+        tab.doc.hit_test_viewport(vp_x, vp_y, tab.scroll_y)
     }
 
     pub fn handle_mouse_move(&mut self, x: f32, y: f32) -> ShellAction {
@@ -60,16 +65,18 @@ impl BrowserShell {
             }
         }
 
-        let content_bottom = self.viewport_h - STATUS_BAR_HEIGHT;
-        let in_viewport =
-            y >= CHROME_TOP_HEIGHT && y < content_bottom && x >= 0.0 && x <= self.viewport_w;
+        let over_menu = self
+            .context_menu
+            .as_ref()
+            .is_some_and(|m| m.rect().contains(x, y));
+        let over_find = self.find_bar_open && self.find_bar_rect().contains(x, y);
+        let page_coords = self.screen_to_page_coords(x, y);
 
-        let mut redraw = false;
-        if in_viewport && !(self.find_bar_open && self.find_bar_rect().contains(x, y)) {
-            let vp_y = y - CHROME_TOP_HEIGHT;
+        let mut redraw = over_menu;
+        if let Some((vp_x, vp_y)) = page_coords.filter(|_| !over_find && !over_menu) {
             let tab = &mut self.tabs[self.active_tab];
             let (visual_changed, next_pointer, next_href) =
-                tab.doc.hover_state_at(x, vp_y, tab.scroll_y);
+                tab.doc.hover_state_at(vp_x, vp_y, tab.scroll_y);
             if visual_changed {
                 redraw = true;
             }
@@ -106,10 +113,12 @@ impl BrowserShell {
 
     pub fn handle_mouse_down(&mut self, x: f32, y: f32) -> ShellAction {
         self.last_mouse_pos = (x, y);
-        let content_bottom = self.viewport_h - STATUS_BAR_HEIGHT;
-        let in_viewport =
-            y >= CHROME_TOP_HEIGHT && y < content_bottom && x >= 0.0 && x <= self.viewport_w;
-        if !in_viewport || (self.find_bar_open && self.find_bar_rect().contains(x, y)) {
+        if self.context_menu.is_some() {
+            let _ = self.handle_context_menu_click(x, y);
+            return ShellAction::Redraw;
+        }
+        let in_page = self.screen_to_page_coords(x, y).is_some();
+        if !in_page || (self.find_bar_open && self.find_bar_rect().contains(x, y)) {
             return self.handle_click(x, y);
         }
         self.clear_selection();
@@ -134,14 +143,16 @@ impl BrowserShell {
     }
 
     fn update_drag_selection(&mut self, x: f32, y: f32) {
-        let scroll = self.active().scroll_y;
-        let start_doc_x = self.drag_start_screen.0;
-        let start_doc_y = (self.drag_start_screen.1 - CHROME_TOP_HEIGHT) + scroll;
-        let end_doc_x = x;
-        let end_doc_y = (y - CHROME_TOP_HEIGHT) + scroll;
+        let pv = self.page_viewport_rect();
+        let tab = self.active();
+        let z = tab.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        let scroll = tab.scroll_y;
+        let start_doc_x = (self.drag_start_screen.0 - pv.x) / z;
+        let start_doc_y = (self.drag_start_screen.1 - pv.y) / z + scroll;
+        let end_doc_x = (x - pv.x) / z;
+        let end_doc_y = (y - pv.y) / z + scroll;
         let (rects, text) =
-            self.active()
-                .doc
+            tab.doc
                 .select_text_in_range(start_doc_x, start_doc_y, end_doc_x, end_doc_y);
         self.selection_rects = rects;
         self.selected_text = text;
@@ -156,6 +167,10 @@ impl BrowserShell {
 
     pub fn handle_click(&mut self, x: f32, y: f32) -> ShellAction {
         self.last_mouse_pos = (x, y);
+        if self.context_menu.is_some() {
+            let _ = self.handle_context_menu_click(x, y);
+            return ShellAction::Redraw;
+        }
         // 1. Tab bar clicks
         if (0.0..TAB_BAR_HEIGHT).contains(&y) {
             self.address_focused = false;
@@ -197,9 +212,15 @@ impl BrowserShell {
                 self.reload();
                 return ShellAction::Redraw;
             }
+            if layout.zoom_rect.contains(x, y) {
+                return self.reset_zoom();
+            }
             if layout.bookmark_rect.contains(x, y) {
                 self.toggle_bookmark_active();
                 return ShellAction::Redraw;
+            }
+            if layout.devtools_rect.contains(x, y) {
+                return self.toggle_devtools();
             }
             if layout.go_rect.contains(x, y) {
                 let target = self.address_input.clone();
@@ -241,7 +262,18 @@ impl BrowserShell {
             return ShellAction::Redraw;
         }
 
-        // 4. Page content clicks (links, form controls, focus)
+        // 4. Docked DevTools panel clicks
+        if self
+            .devtools_panel_rect()
+            .is_some_and(|panel| panel.contains(x, y))
+        {
+            self.address_focused = false;
+            self.address_selected_all = false;
+            self.find_focused = false;
+            return self.handle_devtools_click(x, y);
+        }
+
+        // 5. Page content clicks (links, form controls, focus)
         self.address_focused = false;
         self.address_selected_all = false;
         self.find_focused = false;
@@ -349,6 +381,10 @@ impl BrowserShell {
                 }
                 ShellAction::Redraw
             }
+            KeyAction::ToggleDevTools => self.toggle_devtools(),
+            KeyAction::ZoomIn => self.zoom_in(),
+            KeyAction::ZoomOut => self.zoom_out(),
+            KeyAction::ZoomReset => self.reset_zoom(),
             KeyAction::Copy => ShellAction::None,
             KeyAction::Paste(pasted) => self.handle_text_input(&pasted),
             KeyAction::NewTab => {
@@ -416,6 +452,9 @@ impl BrowserShell {
                 }
             }
             KeyAction::Escape => {
+                if self.context_menu.take().is_some() {
+                    return ShellAction::Redraw;
+                }
                 if self.address_focused {
                     self.sync_address_bar_to_active_tab();
                     return ShellAction::Redraw;
@@ -448,12 +487,12 @@ impl BrowserShell {
             KeyAction::Up => self.handle_scroll(48.0),
             KeyAction::Down => self.handle_scroll(-48.0),
             KeyAction::PageUp => {
-                let (_, ch) = Self::content_dimensions(self.viewport_w, self.viewport_h);
-                self.handle_scroll((ch * 0.85).max(120.0))
+                let (_, ch) = self.layout_dimensions_for(self.active().zoom);
+                self.handle_scroll((ch * 0.85 * self.active().zoom).max(120.0))
             }
             KeyAction::PageDown => {
-                let (_, ch) = Self::content_dimensions(self.viewport_w, self.viewport_h);
-                self.handle_scroll(-(ch * 0.85).max(120.0))
+                let (_, ch) = self.layout_dimensions_for(self.active().zoom);
+                self.handle_scroll(-(ch * 0.85 * self.active().zoom).max(120.0))
             }
         }
     }
@@ -559,50 +598,10 @@ impl BrowserShell {
         if self.active().doc.focused_is_text_input() {
             return self.forward_focused_input_key(InputKey::End);
         }
-        let (_, ch) = Self::content_dimensions(self.viewport_w, self.viewport_h);
+        let (_, ch) = self.layout_dimensions_for(self.active().zoom);
         let tab = &mut self.tabs[self.active_tab];
         tab.scroll_y = (tab.doc.content_height() - ch).max(0.0);
         ShellAction::Redraw
-    }
-
-    pub(super) fn refresh_find_matches(&mut self) {
-        if !self.find_bar_open || self.find_query.is_empty() {
-            self.find_matches.clear();
-            self.find_active_idx = 0;
-            return;
-        }
-        self.find_matches = self.active().doc.find_text_matches(&self.find_query);
-        self.find_active_idx = 0;
-        self.scroll_to_active_match();
-    }
-
-    pub fn step_find_match(&mut self, delta: isize) {
-        if self.find_matches.is_empty() {
-            return;
-        }
-        let len = self.find_matches.len() as isize;
-        let next = (self.find_active_idx as isize + delta).rem_euclid(len);
-        self.find_active_idx = next as usize;
-        self.scroll_to_active_match();
-    }
-
-    fn scroll_to_active_match(&mut self) {
-        let Some(m) = self.find_matches.get(self.find_active_idx) else {
-            return;
-        };
-        let (_, ch) = Self::content_dimensions(self.viewport_w, self.viewport_h);
-        let tab = &mut self.tabs[self.active_tab];
-        let max_scroll = (tab.doc.content_height() - ch).max(0.0);
-        if m.rect.y < tab.scroll_y + 20.0 || m.rect.y + m.rect.height > tab.scroll_y + ch - 20.0 {
-            tab.scroll_y = (m.rect.y - ch * 0.35).clamp(0.0, max_scroll);
-        }
-    }
-
-    fn close_find_bar(&mut self) {
-        self.find_bar_open = false;
-        self.find_focused = false;
-        self.find_matches.clear();
-        self.find_active_idx = 0;
     }
 
     pub(super) fn clamp_char_boundary(&self, idx: usize) -> usize {

@@ -314,9 +314,19 @@ impl PageDocument {
     }
 }
 
-pub(super) fn init_form_values(dom: &DomTree) -> HashMap<NodeId, FormFieldState> {
+pub(super) fn init_forms_and_controls(
+    dom: &DomTree,
+) -> (
+    HashMap<NodeId, FormFieldState>,
+    HashSet<NodeId>,
+    HashMap<NodeId, usize>,
+) {
     let mut map = HashMap::new();
+    let mut checked = HashSet::new();
+    let mut selects = HashMap::new();
+    let mut radio_groups: HashMap<(Option<NodeId>, &str), NodeId> = HashMap::new();
     let mut stack = vec![dom.root];
+
     while let Some(id) = stack.pop() {
         if let Some(el) = dom.node(id).as_element() {
             if el.tag == "textarea" {
@@ -334,7 +344,21 @@ pub(super) fn init_form_values(dom: &DomTree) -> HashMap<NodeId, FormFieldState>
                 );
             } else if el.tag == "input" {
                 let ty = el.attr("type").unwrap_or("text");
-                if !is_non_text_input_type(ty) {
+                if ty.eq_ignore_ascii_case("checkbox") {
+                    if el.attr("checked").is_some() {
+                        checked.insert(id);
+                    }
+                } else if ty.eq_ignore_ascii_case("radio") {
+                    if el.attr("checked").is_some() {
+                        if let Some(gname) = el.attr("name").filter(|n| !n.is_empty()) {
+                            let group_form = enclosing_form(dom, id);
+                            if let Some(prev) = radio_groups.insert((group_form, gname), id) {
+                                checked.remove(&prev);
+                            }
+                        }
+                        checked.insert(id);
+                    }
+                } else if !is_non_text_input_type(ty) {
                     let value = el.attr("value").unwrap_or("").to_owned();
                     let cursor = value.chars().count();
                     map.insert(
@@ -347,50 +371,6 @@ pub(super) fn init_form_values(dom: &DomTree) -> HashMap<NodeId, FormFieldState>
                             placeholder: el.attr("placeholder").unwrap_or("").to_owned(),
                         },
                     );
-                }
-            }
-        }
-        let mut c = dom.node(id).last_child;
-        while let Some(cid) = c {
-            stack.push(cid);
-            c = dom.node(cid).prev_sibling;
-        }
-    }
-    map
-}
-
-pub(super) fn init_control_states(dom: &DomTree) -> (HashSet<NodeId>, HashMap<NodeId, usize>) {
-    let mut checked = HashSet::new();
-    let mut selects = HashMap::new();
-    let mut stack = vec![dom.root];
-    while let Some(id) = stack.pop() {
-        if let Some(el) = dom.node(id).as_element() {
-            if el.tag == "input" {
-                let ty = el.attr("type").unwrap_or("text");
-                if ty.eq_ignore_ascii_case("checkbox") && el.attr("checked").is_some() {
-                    checked.insert(id);
-                } else if ty.eq_ignore_ascii_case("radio") && el.attr("checked").is_some() {
-                    let group_form = enclosing_form(dom, id);
-                    if let Some(gname) = el.attr("name").filter(|n| !n.is_empty()) {
-                        let to_remove: Vec<NodeId> = checked
-                            .iter()
-                            .copied()
-                            .filter(|&prev| {
-                                dom.node(prev).as_element().is_some_and(|pel| {
-                                    pel.tag == "input"
-                                        && pel
-                                            .attr("type")
-                                            .is_some_and(|t| t.eq_ignore_ascii_case("radio"))
-                                        && pel.attr("name") == Some(gname)
-                                        && enclosing_form(dom, prev) == group_form
-                                })
-                            })
-                            .collect();
-                        for r in to_remove {
-                            checked.remove(&r);
-                        }
-                    }
-                    checked.insert(id);
                 }
             } else if el.tag == "select" {
                 let (opts, init_idx) = collect_select_options(dom, id);
@@ -405,7 +385,7 @@ pub(super) fn init_control_states(dom: &DomTree) -> (HashSet<NodeId>, HashMap<No
             c = dom.node(cid).prev_sibling;
         }
     }
-    (checked, selects)
+    (map, checked, selects)
 }
 
 #[inline]

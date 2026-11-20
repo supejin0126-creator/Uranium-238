@@ -1,3 +1,4 @@
+mod bench100k;
 mod builtin;
 mod fetch;
 mod lab;
@@ -10,14 +11,30 @@ use std::fmt;
 
 pub use builtin::render_error_page;
 pub use fetch::{
-    decode_image_rgba, fetch_bytes, fetch_external_stylesheets, fetch_image_for_page, fetch_url,
-    post_form_url,
+    decode_image_rgba, fetch_bytes, fetch_bytes_with_cookies, fetch_external_stylesheets,
+    fetch_external_stylesheets_logged, fetch_image_for_page, fetch_image_for_page_with_cookies,
+    fetch_url, fetch_url_with_cookies, post_form_url, post_form_url_with_cookies,
 };
 pub use url::{
     build_form_get_url, encode_form_urlencoded, escape_html, is_link_navigation_allowed,
     is_subresource_allowed, normalize_url, resolve_url,
 };
 pub use worker::{NetEvent, NetWorkerPool};
+
+/// Telemetry record for a single network or built-in fetch visible in DevTools Network tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkLogEntry {
+    pub seq: u64,
+    pub tab_id: u64,
+    pub method: String,
+    pub url: String,
+    pub kind: String,
+    pub status: u16,
+    pub content_type: String,
+    pub bytes: usize,
+    pub fetch_us: u64,
+    pub error: Option<String>,
+}
 
 /// Maximum response/file/image size read (8 MiB).
 pub const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
