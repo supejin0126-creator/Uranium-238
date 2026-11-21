@@ -152,24 +152,43 @@ fn paint_box(
     }
 
     let style = lb.node_id.map(|id| &styles[id.0]);
+    let own_opacity = style.map(|s| s.own_opacity).unwrap_or(1.0);
+    if own_opacity <= 0.001 {
+        return;
+    }
+    let pushed_opacity = own_opacity < 0.999;
+    if pushed_opacity {
+        cmds.push(DisplayCommand::PushOpacity {
+            opacity: own_opacity,
+        });
+    }
+
     let visible = style.map(|s| s.visibility == Visibility::Visible).unwrap_or(true);
-    let opacity = style.map(|s| s.effective_opacity).unwrap_or(1.0);
     let is_scrollable_box = lb.max_scroll_y > 0.0
         && style.is_some_and(|s| matches!(s.overflow, Overflow::Scroll | Overflow::Auto));
-    let overflow_clip = matches!(lb.box_type, BoxType::FormControl | BoxType::Svg)
-        || style
-            .is_some_and(|s| matches!(s.overflow, Overflow::Hidden | Overflow::Scroll | Overflow::Auto));
+    let css_clip = style
+        .is_some_and(|s| matches!(s.overflow, Overflow::Hidden | Overflow::Scroll | Overflow::Auto));
+    let overflow_clip = matches!(lb.box_type, BoxType::FormControl | BoxType::Svg) || css_clip;
 
     let box_rect = shift_rect_y(lb.rect, -scroll_y);
     let pad_rect = shift_rect_y(lb.padding_rect, -scroll_y);
     let content_rect = shift_rect_y(lb.content_rect, -scroll_y);
+    let mut clip_radius = 0.0_f32;
 
-    if visible {
-        if let Some(st) = style {
-            let radius = resolve_radius(st, box_rect);
+    if let Some(st) = style {
+        let radius = resolve_radius(st, box_rect);
+        let min_border = lb
+            .border
+            .top
+            .min(lb.border.right)
+            .min(lb.border.bottom)
+            .min(lb.border.left);
+        clip_radius = (radius - min_border).max(0.0);
+
+        if visible {
             if let Some(sh) = st.box_shadow.as_deref() {
                 if box_rect.width > 0.0 && box_rect.height > 0.0 {
-                    let sh_col = scale_alpha(sh.color.unwrap_or(st.color), opacity);
+                    let sh_col = sh.color.unwrap_or(st.color);
                     if sh_col.a > 0 {
                         cmds.push(DisplayCommand::BoxShadow {
                             rect: box_rect,
@@ -184,28 +203,26 @@ fn paint_box(
                 }
             }
 
-            let bg = scale_alpha(st.background_color, opacity);
-            if bg.a > 0 && box_rect.width > 0.0 && box_rect.height > 0.0 {
+            if st.background_color.a > 0 && box_rect.width > 0.0 && box_rect.height > 0.0 {
                 cmds.push(DisplayCommand::SolidRect {
                     rect: box_rect,
-                    color: bg,
+                    color: st.background_color,
                     border_radius: radius,
                 });
             }
 
             if let Some(lg) = st.background_image.as_deref() {
-                if box_rect.width > 0.0 && box_rect.height > 0.0 {
-                    let c1 = scale_alpha(lg.start_color, opacity);
-                    let c2 = scale_alpha(lg.end_color, opacity);
-                    if c1.a > 0 || c2.a > 0 {
-                        cmds.push(DisplayCommand::LinearGradient {
-                            rect: box_rect,
-                            angle_deg: lg.angle_deg,
-                            start_color: c1,
-                            end_color: c2,
-                            border_radius: radius,
-                        });
-                    }
+                if box_rect.width > 0.0
+                    && box_rect.height > 0.0
+                    && (lg.start_color.a > 0 || lg.end_color.a > 0)
+                {
+                    cmds.push(DisplayCommand::LinearGradient {
+                        rect: box_rect,
+                        angle_deg: lg.angle_deg,
+                        start_color: lg.start_color,
+                        end_color: lg.end_color,
+                        border_radius: radius,
+                    });
                 }
             }
 
@@ -221,17 +238,19 @@ fn paint_box(
                 }
             }
 
-            paint_borders(
-                box_rect,
-                lb.border,
-                scale_alpha(st.border_color, opacity),
-                cmds,
-            );
+            paint_borders(box_rect, lb.border, st.border_color, cmds);
         }
     }
 
     if overflow_clip {
-        cmds.push(DisplayCommand::PushClip { rect: pad_rect });
+        if css_clip && clip_radius > 0.5 {
+            cmds.push(DisplayCommand::PushRoundedClip {
+                rect: pad_rect,
+                border_radius: clip_radius,
+            });
+        } else {
+            cmds.push(DisplayCommand::PushClip { rect: pad_rect });
+        }
     }
 
     let inner_scroll = if is_scrollable_box {
@@ -284,7 +303,7 @@ fn paint_box(
             } => {
                 let text_vis = styles[node_id.0].visibility == Visibility::Visible;
                 if text_vis && !text.is_empty() {
-                    let text_op = styles[node_id.0].effective_opacity;
+                    let text_op = styles[node_id.0].inline_opacity;
                     let col = scale_alpha(*color, text_op);
                     if col.a > 0 {
                         let r = shift_rect_y(*rect, -child_scroll);
@@ -317,7 +336,7 @@ fn paint_box(
             }
             InlineFragment::Vector(vcmd) => {
                 if visible {
-                    push_vector_cmd_shifted(vcmd, -child_scroll, opacity, cmds);
+                    push_vector_cmd_shifted(vcmd, -child_scroll, 1.0, cmds);
                 }
             }
         }
@@ -341,8 +360,8 @@ fn paint_box(
         let ratio = (pad_rect.height / (pad_rect.height + lb.max_scroll_y)).clamp(0.1, 1.0);
         let thumb_h = (track_h * ratio).max(16.0_f32.min(track_h));
         let thumb_y = track_y + (track_h - thumb_h) * (inner_scroll / lb.max_scroll_y);
-        let track_col = scale_alpha(Color::rgba(15, 23, 42, 96), opacity);
-        let thumb_col = scale_alpha(Color::rgba(148, 163, 184, 185), opacity);
+        let track_col = Color::rgba(15, 23, 42, 96);
+        let thumb_col = Color::rgba(148, 163, 184, 185);
         cmds.push(DisplayCommand::SolidRect {
             rect: Rect::new(track_x, track_y, 4.0, track_h),
             color: track_col,
@@ -357,6 +376,9 @@ fn paint_box(
 
     if overflow_clip {
         cmds.push(DisplayCommand::PopClip);
+    }
+    if pushed_opacity {
+        cmds.push(DisplayCommand::PopOpacity);
     }
 }
 
@@ -443,7 +465,10 @@ mod tests {
         let cmds = build_display_list(&layout.root, &styles);
 
         assert!(cmds.iter().any(|c| matches!(c, DisplayCommand::Border { .. })));
-        assert!(cmds.iter().any(|c| matches!(c, DisplayCommand::PushClip { .. })));
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            DisplayCommand::PushRoundedClip { border_radius, .. } if *border_radius > 5.5
+        )));
         assert!(cmds.iter().any(|c| matches!(c, DisplayCommand::PopClip)));
         assert!(cmds.iter().any(|c| matches!(c, DisplayCommand::Text { text, .. } if text == "Benchmark")));
         assert!(cmds.iter().any(|c| matches!(

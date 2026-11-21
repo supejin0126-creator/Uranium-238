@@ -189,6 +189,12 @@ pub enum TextDecoration {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextOverflow {
+    Clip,
+    Ellipsis,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WhiteSpace {
     Normal,
     Nowrap,
@@ -289,9 +295,11 @@ pub enum Property {
     Opacity(f32),
     FontSize(Length),
     FontWeightBold(bool),
+    FontStyleItalic(bool),
     LineHeightSpec(LineHeightValue),
     TextAlign(TextAlign),
     TextDecoration(TextDecoration),
+    TextOverflow(TextOverflow),
     WhiteSpace(WhiteSpace),
     Overflow(Overflow),
     Visibility(Visibility),

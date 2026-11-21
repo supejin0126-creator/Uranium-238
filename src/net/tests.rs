@@ -224,3 +224,76 @@ fn builtin_bench_100k_generates_diverse_bounded_html() {
     assert!(res.html.contains("<svg"));
     assert!(res.html.contains("<table>"));
 }
+
+#[test]
+fn charset_decoding_handles_euc_kr_header_meta_css_and_bom() {
+    let (euc_kr_bytes, _, _) = encoding_rs::EUC_KR.encode("한글 뉴스");
+    let decoded_hdr = decode_html_bytes(&euc_kr_bytes, "text/html; charset=euc-kr");
+    assert_eq!(decoded_hdr, "한글 뉴스");
+
+    let mut meta_html = b"<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=ks_c_5601-1987\"></head><body>".to_vec();
+    meta_html.extend_from_slice(&euc_kr_bytes);
+    meta_html.extend_from_slice(b"</body></html>");
+    let decoded_meta = decode_html_bytes(&meta_html, "text/html");
+    assert!(decoded_meta.contains("한글 뉴스"));
+
+    let mut css_bytes = b"@charset \"euc-kr\"; /* ".to_vec();
+    css_bytes.extend_from_slice(&euc_kr_bytes);
+    css_bytes.extend_from_slice(b" */ body { color: #fff; }");
+    let decoded_css = decode_css_bytes(&css_bytes, "text/css");
+    assert!(decoded_css.contains("한글 뉴스"));
+
+    // UTF-16LE BOM takes precedence over header/meta.
+    let mut utf16 = vec![0xFFu8, 0xFE];
+    for unit in "<title>tWFWB</title>".encode_utf16() {
+        utf16.extend_from_slice(&unit.to_le_bytes());
+    }
+    assert_eq!(decode_html_bytes(&utf16, "text/html; charset=utf-8"), "<title>tWFWB</title>");
+}
+
+#[test]
+fn redirect_per_hop_cookies_and_scheme_blocking() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+    use crate::storage::CookieJar;
+
+    // 1. 302 Set-Cookie on hop 0 must be sent on hop 1.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        for step in 0..2 {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            if step == 0 {
+                let resp = "HTTP/1.1 302 Found\r\nLocation: /dest\r\nSet-Cookie: hop=yes; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = s.write_all(resp.as_bytes());
+            } else {
+                let ok = req.lines().any(|l| l.to_ascii_lowercase().starts_with("cookie:") && l.contains("hop=yes"));
+                let body = if ok { "REDIRECT_COOKIE_OK" } else { "MISSING" };
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                let _ = s.write_all(resp.as_bytes());
+            }
+        }
+    });
+    let jar = Arc::new(Mutex::new(CookieJar::in_memory()));
+    let res = fetch_url_with_cookies(&format!("http://{addr}/start"), Some(&jar)).expect("redirect succeeds");
+    assert_eq!(res.html, "REDIRECT_COOKIE_OK");
+    assert!(res.url.ends_with("/dest"));
+    handle.join().unwrap();
+
+    // 2. Redirect from http:// to file:/// must be blocked.
+    let blocker = TcpListener::bind("127.0.0.1:0").unwrap();
+    let baddr = blocker.local_addr().unwrap();
+    let bhandle = thread::spawn(move || {
+        let (mut s, _) = blocker.accept().unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = s.read(&mut buf);
+        let _ = s.write_all(b"HTTP/1.1 302 Found\r\nLocation: file:///C:/Windows/win.ini\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    });
+    let err = fetch_url(&format!("http://{baddr}/")).unwrap_err();
+    assert!(matches!(err, NetError::Blocked(_)));
+    bhandle.join().unwrap();
+}

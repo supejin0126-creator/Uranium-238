@@ -17,6 +17,8 @@ struct InstanceInput {
     @location(2) color: vec4<f32>,
     @location(3) color2: vec4<f32>,
     @location(4) params: vec4<f32>,
+    @location(5) clip_rect: vec4<f32>,
+    @location(6) clip_params: vec4<f32>,
 };
 
 struct VsOut {
@@ -28,6 +30,9 @@ struct VsOut {
     @location(4) color2: vec4<f32>,
     @location(5) params: vec4<f32>,
     @location(6) seg: vec4<f32>,
+    @location(7) screen_pos: vec2<f32>,
+    @location(8) clip_rect: vec4<f32>,
+    @location(9) clip_params: vec4<f32>,
 };
 
 fn srgb_to_linear_ch(c: f32) -> f32 {
@@ -73,6 +78,9 @@ fn vs_main(@builtin(vertex_index) vid: u32, inst: InstanceInput) -> VsOut {
     out.color2 = maybe_linearize(inst.color2);
     out.params = inst.params;
     out.seg = inst.uv_rect;
+    out.screen_pos = px;
+    out.clip_rect = inst.clip_rect;
+    out.clip_params = inst.clip_params;
     return out;
 }
 
@@ -82,8 +90,7 @@ fn sd_rounded_box(p: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
     return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0, 0.0))) - r;
 }
 
-@fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+fn shade_fragment(in: VsOut) -> vec4<f32> {
     let mode = i32(round(in.params.x));
 
     // Mode 2: Font glyph coverage from R8 atlas
@@ -99,9 +106,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let half_size = in.size * 0.5;
     let p = in.local_pos - half_size;
 
-    // Mode 3: RGBA image texture with optional rounded corners
+    // Mode 3: RGBA image texture (or premultiplied offscreen layer when params.z > 0.5)
     if (mode == 3) {
         let texel = textureSample(u_image, u_image_sampler, in.uv);
+        var rgb = texel.rgb;
+        if (in.params.z > 0.5 && texel.a > 0.001) {
+            rgb = texel.rgb / texel.a;
+        }
         let radius = in.params.y;
         var mask = 1.0;
         if (radius > 0.01) {
@@ -112,7 +123,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         if (alpha <= 0.002) {
             discard;
         }
-        return vec4<f32>(texel.rgb, alpha);
+        return vec4<f32>(rgb, alpha);
     }
 
     // Mode 1: Rectangular border frame
@@ -223,4 +234,24 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         discard;
     }
     return vec4<f32>(in.color.rgb, alpha);
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    var clip_alpha = 1.0;
+    if (in.clip_params.y > 0.5) {
+        let clip_half = in.clip_rect.zw * 0.5;
+        let clip_p = in.screen_pos - (in.clip_rect.xy + clip_half);
+        let clip_d = sd_rounded_box(clip_p, clip_half, in.clip_params.x);
+        clip_alpha = 1.0 - smoothstep(-0.75, 0.75, clip_d);
+        if (clip_alpha <= 0.002) {
+            discard;
+        }
+    }
+    let col = shade_fragment(in);
+    let out_a = col.a * clip_alpha;
+    if (out_a <= 0.002) {
+        discard;
+    }
+    return vec4<f32>(col.rgb, out_a);
 }

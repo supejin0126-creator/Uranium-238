@@ -62,7 +62,7 @@ fn batch_builder_handles_clips_rects_images_and_text() {
 
 #[test]
 fn batch_builder_emits_shadow_gradient_circle_and_line() {
-    assert_eq!(std::mem::size_of::<QuadInstance>(), 80);
+    assert_eq!(std::mem::size_of::<QuadInstance>(), 112);
 
     let mut atlas = FontAtlas::new();
     let mut batcher = BatchBuffer::new();
@@ -141,4 +141,156 @@ fn batch_builder_emits_shadow_gradient_circle_and_line() {
     assert!((line.params[1] - 1.5).abs() < 0.01);
     assert!((line.uv_rect[2] - line.uv_rect[0] - 220.0).abs() < 0.01);
     assert!((line.uv_rect[3] - line.uv_rect[1] - 40.0).abs() < 0.01);
+}
+
+#[test]
+fn rounded_clip_and_opacity_group_batches_and_layer_plan() {
+    let mut atlas = FontAtlas::new();
+    let mut batcher = BatchBuffer::new();
+    let viewport = ViewportMetrics {
+        logical_w: 800.0,
+        logical_h: 600.0,
+        phys_w: 800,
+        phys_h: 600,
+        scale_factor: 1.0,
+    };
+
+    let cmds = vec![
+        DisplayCommand::PushRoundedClip {
+            rect: Rect::new(20.0, 30.0, 200.0, 100.0),
+            border_radius: 14.0,
+        },
+        DisplayCommand::PushOpacity { opacity: 0.5 },
+        DisplayCommand::SolidRect {
+            rect: Rect::new(20.0, 30.0, 200.0, 100.0),
+            color: Color::rgb(255, 255, 255),
+            border_radius: 0.0,
+        },
+        DisplayCommand::PopOpacity,
+        DisplayCommand::PopClip,
+    ];
+
+    batcher.build(&cmds, &mut atlas, viewport);
+    assert_eq!(batcher.instances.len(), 1);
+    let q = &batcher.instances[0];
+    assert_eq!(q.clip_rect, [20.0, 30.0, 200.0, 100.0]);
+    assert_eq!(q.clip_params[0], 14.0);
+    assert_eq!(q.clip_params[1], 1.0);
+    assert!((q.color[3] - 0.5).abs() < 0.01);
+
+    let mut plan = super::layers::LayerFramePlan::new();
+    plan.build(&cmds, &mut atlas, viewport, None);
+    assert_eq!(plan.needed_layers, 1);
+    assert!(plan.passes.len() >= 3);
+    assert_eq!(plan.instances.len(), 2);
+    // Child quad inside offscreen layer stays full alpha while composite quad applies group alpha.
+    assert!((plan.instances[0].color[3] - 1.0).abs() < 0.01);
+    assert!((plan.instances[1].color[3] - 0.5).abs() < 0.01);
+    assert_eq!(plan.instances[1].params[2], 1.0);
+    assert_eq!(plan.instances[1].clip_params[1], 1.0);
+    // Tight compositing bounds cover only [20, 30, 200, 100] with proportional UV rect.
+    assert_eq!(plan.instances[1].rect, [20.0, 30.0, 200.0, 100.0]);
+    assert_eq!(
+        plan.instances[1].uv_rect,
+        [20.0 / 800.0, 30.0 / 600.0, 220.0 / 800.0, 130.0 / 600.0]
+    );
+}
+
+#[test]
+fn empty_and_culled_opacity_groups_emit_zero_offscreen_passes() {
+    use super::layers::LayerFramePlan;
+
+    let mut atlas = FontAtlas::new();
+    let viewport = ViewportMetrics {
+        logical_w: 800.0,
+        logical_h: 600.0,
+        phys_w: 800,
+        phys_h: 600,
+        scale_factor: 1.0,
+    };
+
+    // An empty PushOpacity..PopOpacity or empty-scissor culled subtree emits 1 pass and 0 layers.
+    let cmds = vec![
+        DisplayCommand::PushOpacity { opacity: 0.7 },
+        DisplayCommand::PopOpacity,
+        DisplayCommand::PushOpacity { opacity: 0.4 },
+        DisplayCommand::PushClip {
+            rect: Rect::new(0.0, 0.0, 0.0, 0.0),
+        },
+        DisplayCommand::SolidRect {
+            rect: Rect::new(10.0, 10.0, 50.0, 20.0),
+            color: Color::rgb(255, 255, 255),
+            border_radius: 0.0,
+        },
+        DisplayCommand::PopClip,
+        DisplayCommand::PopOpacity,
+    ];
+
+    let mut plan = LayerFramePlan::new();
+    plan.build(&cmds, &mut atlas, viewport, None);
+    assert_eq!(plan.needed_layers, 0);
+    assert_eq!(plan.passes.len(), 1);
+    assert!(plan.instances.is_empty());
+}
+
+#[test]
+fn nested_and_sibling_opacity_groups_preserve_outer_draws_without_reclearing() {
+    use super::layers::{LayerFramePlan, LayerTarget};
+
+    let mut atlas = FontAtlas::new();
+    let viewport = ViewportMetrics {
+        logical_w: 800.0,
+        logical_h: 600.0,
+        phys_w: 800,
+        phys_h: 600,
+        scale_factor: 1.0,
+    };
+
+    let rect_cmd = |y: f32, r: u8| DisplayCommand::SolidRect {
+        rect: Rect::new(10.0, y, 100.0, 20.0),
+        color: Color::rgb(r, 100, 150),
+        border_radius: 0.0,
+    };
+
+    // Outer layer Offscreen(0) renders Header, then two nested inner Offscreen(1) groups, then Footer.
+    let cmds = vec![
+        DisplayCommand::PushOpacity { opacity: 0.8 },
+        rect_cmd(10.0, 200),
+        DisplayCommand::PushOpacity { opacity: 0.5 },
+        rect_cmd(40.0, 120),
+        DisplayCommand::PopOpacity,
+        DisplayCommand::PushOpacity { opacity: 0.6 },
+        rect_cmd(70.0, 160),
+        DisplayCommand::PopOpacity,
+        rect_cmd(100.0, 240),
+        DisplayCommand::PopOpacity,
+    ];
+
+    let mut plan = LayerFramePlan::new();
+    plan.build(&cmds, &mut atlas, viewport, None);
+    assert_eq!(plan.needed_layers, 2);
+
+    let off0_clears: Vec<bool> = plan
+        .passes
+        .iter()
+        .filter(|p| p.target == LayerTarget::Offscreen(0))
+        .map(|p| p.clear_existing)
+        .collect();
+    assert_eq!(
+        off0_clears,
+        vec![true, false, false],
+        "only the first pass targeting Offscreen(0) may clear; subsequent passes must preserve Header & Inner1"
+    );
+
+    let off1_clears: Vec<bool> = plan
+        .passes
+        .iter()
+        .filter(|p| p.target == LayerTarget::Offscreen(1))
+        .map(|p| p.clear_existing)
+        .collect();
+    assert_eq!(
+        off1_clears,
+        vec![true, true],
+        "each fresh sibling entering Offscreen(1) must clear before drawing"
+    );
 }

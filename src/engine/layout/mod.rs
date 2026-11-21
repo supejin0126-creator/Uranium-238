@@ -178,7 +178,8 @@ fn translate_display_cmd(cmd: &mut DisplayCommand, dx: f32, dy: f32) {
         | DisplayCommand::Image { rect, .. }
         | DisplayCommand::BoxShadow { rect, .. }
         | DisplayCommand::LinearGradient { rect, .. }
-        | DisplayCommand::PushClip { rect } => {
+        | DisplayCommand::PushClip { rect }
+        | DisplayCommand::PushRoundedClip { rect, .. } => {
             rect.x += dx;
             rect.y += dy;
         }
@@ -192,7 +193,11 @@ fn translate_display_cmd(cmd: &mut DisplayCommand, dx: f32, dy: f32) {
             *x2 += dx;
             *y2 += dy;
         }
-        DisplayCommand::PopClip | DisplayCommand::PushFixed | DisplayCommand::PopFixed => {}
+        DisplayCommand::PopClip
+        | DisplayCommand::PushOpacity { .. }
+        | DisplayCommand::PopOpacity
+        | DisplayCommand::PushFixed
+        | DisplayCommand::PopFixed => {}
     }
 }
 

@@ -23,7 +23,7 @@ use std::time::Instant;
 use forms::init_forms_and_controls;
 
 use crate::engine::arena::NodeId;
-use crate::engine::css::{contains_ci, parse_stylesheet, Cursor, Stylesheet};
+use crate::engine::css::{contains_ci, parse_stylesheet, Cursor, Position, Stylesheet};
 use crate::engine::display_list::build_display_list_ex;
 use crate::engine::dom::DomTree;
 use crate::engine::html::parse_html;
@@ -530,6 +530,14 @@ impl PageDocument {
 
     pub fn inspect_node(&self, node_id: usize) -> Option<NodeInspection> {
         inspect::inspect_node(self, node_id)
+    }
+
+    /// Returns true if the inspected node's computed style uses `position: fixed`.
+    #[inline]
+    pub fn is_node_fixed(&self, node_id: usize) -> bool {
+        self.styles
+            .get(node_id)
+            .is_some_and(|st| st.position == Position::Fixed)
     }
 }
 

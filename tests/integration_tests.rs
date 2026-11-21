@@ -460,7 +460,7 @@ fn twfwb_lab_renders_grid_calc_shaders_svg_and_batches_on_gpu() {
     let frame_cmds = shell.build_frame_commands();
     let pushes = frame_cmds
         .iter()
-        .filter(|c| matches!(c, DisplayCommand::PushClip { .. }))
+        .filter(|c| matches!(c, DisplayCommand::PushClip { .. } | DisplayCommand::PushRoundedClip { .. }))
         .count();
     let pops = frame_cmds
         .iter()

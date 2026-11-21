@@ -125,5 +125,18 @@ fn cookie_jar_parsing_matching_security_and_persistence() {
     reopened.clear_cookies();
     assert!(reopened.cookie_snapshot().is_empty());
 
+    // Malformed / invalid cookies.tsv rows (bad path without leading '/', control chars) are ignored on load.
+    let future_exp = now_epoch_secs() + 3600;
+    let bad_tsv = format!(
+        "example.com\tno-slash\t1\t0\t0\t{future_exp}\tbad_path\t1\n\
+         evil.com\\r\\n\t/\t1\t0\t0\t{future_exp}\tbad_dom\t1\n\
+         good.example.com\t/\t1\t0\t0\t{future_exp}\tok\tval\n"
+    );
+    fs::write(dir.join("cookies.tsv"), bad_tsv.as_bytes()).unwrap();
+    let validated = BrowserStorage::open_in(dir.clone());
+    let snap2 = validated.cookie_snapshot();
+    assert_eq!(snap2.len(), 1);
+    assert_eq!(snap2[0].name, "ok");
+
     let _ = fs::remove_dir_all(&dir);
 }

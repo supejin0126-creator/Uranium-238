@@ -173,7 +173,10 @@ fn should_emit_page_command(cmd: &DisplayCommand, pv: Rect, doc_dy: f32, z: f32)
             bottom >= clip_top && top <= clip_bottom
         }
         DisplayCommand::PushClip { .. }
+        | DisplayCommand::PushRoundedClip { .. }
         | DisplayCommand::PopClip
+        | DisplayCommand::PushOpacity { .. }
+        | DisplayCommand::PopOpacity
         | DisplayCommand::PushFixed
         | DisplayCommand::PopFixed => true,
     }
@@ -288,7 +291,18 @@ fn transform_command(
         DisplayCommand::PushClip { rect } => DisplayCommand::PushClip {
             rect: map_rect(*rect, pv, doc_dy, z),
         },
+        DisplayCommand::PushRoundedClip {
+            rect,
+            border_radius,
+        } => DisplayCommand::PushRoundedClip {
+            rect: map_rect(*rect, pv, doc_dy, z),
+            border_radius: *border_radius * z,
+        },
         DisplayCommand::PopClip => DisplayCommand::PopClip,
+        DisplayCommand::PushOpacity { opacity } => DisplayCommand::PushOpacity {
+            opacity: *opacity,
+        },
+        DisplayCommand::PopOpacity => DisplayCommand::PopOpacity,
         DisplayCommand::PushFixed => DisplayCommand::PushFixed,
         DisplayCommand::PopFixed => DisplayCommand::PopFixed,
     }

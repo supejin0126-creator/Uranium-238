@@ -1,5 +1,6 @@
 mod bench100k;
 mod builtin;
+pub mod encoding;
 mod fetch;
 mod lab;
 #[cfg(test)]
@@ -10,6 +11,7 @@ mod worker;
 use std::fmt;
 
 pub use builtin::render_error_page;
+pub use encoding::{decode_css_bytes, decode_html_bytes, decode_plain_bytes};
 pub use fetch::{
     decode_image_rgba, fetch_bytes, fetch_bytes_with_cookies, fetch_external_stylesheets,
     fetch_external_stylesheets_logged, fetch_image_for_page, fetch_image_for_page_with_cookies,

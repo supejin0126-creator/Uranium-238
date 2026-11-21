@@ -312,10 +312,18 @@ fn load_cookies(path: &Path, now_s: u64) -> Vec<Cookie> {
         let value = unescape_tsv(val);
         let domain = unescape_tsv(dom).to_ascii_lowercase();
         let path_val = unescape_tsv(p);
+        let path = if path_val.is_empty() {
+            "/".to_string()
+        } else {
+            path_val
+        };
         if name.is_empty()
             || domain.is_empty()
             || has_control_chars(&name)
             || has_control_chars(&value)
+            || has_control_chars(&domain)
+            || has_control_chars(&path)
+            || !path.starts_with('/')
         {
             continue;
         }
@@ -323,11 +331,7 @@ fn load_cookies(path: &Path, now_s: u64) -> Vec<Cookie> {
             name,
             value,
             domain,
-            path: if path_val.is_empty() {
-                "/".to_string()
-            } else {
-                path_val
-            },
+            path,
             host_only: ho == "1",
             secure: sec == "1",
             http_only: http == "1",

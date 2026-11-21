@@ -5,7 +5,7 @@ use super::{ComputedStyle, StyleContext};
 use crate::engine::css::{
     expand_property_resolved, resolve_css_vars_fast, AlignItems, AlignSelf, BoxSizing, Declaration,
     Display, FlexDirection, FlexWrap, GridAutoRepeat, GridTemplate, GridTrack, GridTrackBound,
-    JustifyContent, Length, LengthOrAuto, Overflow, Position, Property, ZIndex,
+    JustifyContent, Length, LengthOrAuto, Overflow, Position, Property, TextOverflow, ZIndex,
 };
 use crate::engine::dom::DomTree;
 use crate::engine::Color;
@@ -49,13 +49,17 @@ impl ComputedStyle {
             background_image: None,
             box_shadow: None,
             color: parent.color,
+            own_opacity: 1.0,
             effective_opacity: parent.effective_opacity,
+            inline_opacity: parent.inline_opacity,
             font_size: parent.font_size,
             bold: parent.bold,
+            italic: parent.italic,
             line_height_px: parent.line_height_px,
             line_height_spec: parent.line_height_spec,
             text_align: parent.text_align,
             text_decoration: parent.text_decoration,
+            text_overflow: TextOverflow::Clip,
             white_space: parent.white_space,
             overflow: Overflow::Visible,
             visibility: parent.visibility,
@@ -414,9 +418,11 @@ fn apply_declaration(
         Property::Opacity(op) => *own_opacity = op,
         Property::FontSize(_) => {}
         Property::FontWeightBold(b) => style.bold = b,
+        Property::FontStyleItalic(it) => style.italic = it,
         Property::LineHeightSpec(lh) => style.line_height_spec = lh,
         Property::TextAlign(ta) => style.text_align = ta,
         Property::TextDecoration(td) => style.text_decoration = td,
+        Property::TextOverflow(to) => style.text_overflow = to,
         Property::WhiteSpace(ws) => style.white_space = ws,
         Property::Overflow(ov) => style.overflow = ov,
         Property::Visibility(v) => style.visibility = v,

@@ -1,5 +1,5 @@
 use super::geometry::resolve_len;
-use super::text::{char_advance, collect_inline_pieces_range, InlinePiece};
+use super::text::{char_advance, collect_inline_pieces_range, measure_text, InlinePiece};
 use super::{layout_node, InlineFragment, LayoutBox, LayoutContext};
 use crate::engine::arena::NodeId;
 use crate::engine::css::{Length, TextAlign, WhiteSpace};
@@ -136,6 +136,7 @@ pub(super) fn layout_inline_range(
     positioned_cb: Rect,
     text_align: TextAlign,
     white_space: WhiteSpace,
+    ellipsis: bool,
 ) -> (Vec<InlineFragment>, f32, f32) {
     let mut pieces = Vec::new();
     collect_inline_pieces_range(ctx, first, stop_before, None, white_space, &mut pieces);
@@ -404,7 +405,10 @@ pub(super) fn layout_inline_range(
     let mut y = origin_y;
     let mut max_used_w = 0.0_f32;
 
-    for (items, line_w, line_h) in lines {
+    for (mut items, mut line_w, line_h) in lines {
+        if ellipsis && line_w > effective_max + 0.01 {
+            truncate_line_with_ellipsis(&mut items, &mut line_w, effective_max);
+        }
         max_used_w = max_used_w.max(line_w);
         let align_dx = match text_align {
             TextAlign::Center => ((effective_max - line_w) * 0.5).max(0.0),
@@ -518,9 +522,9 @@ fn push_inline_bg(
     let radius = resolve_len(style.border_radius, 0.0, ctx);
 
     let mut bg = style.background_color;
-    bg.a = ((bg.a as f32) * style.effective_opacity).round() as u8;
+    bg.a = ((bg.a as f32) * style.inline_opacity).round() as u8;
     let mut bc = style.border_color;
-    bc.a = ((bc.a as f32) * style.effective_opacity).round() as u8;
+    bc.a = ((bc.a as f32) * style.inline_opacity).round() as u8;
 
     fragments.push(InlineFragment::BoxBg {
         node_id: eid,
@@ -535,4 +539,66 @@ fn push_inline_bg(
         border_width: bw,
         border_radius: radius,
     });
+}
+
+fn truncate_line_with_ellipsis(items: &mut Vec<LineItem>, line_w: &mut f32, max_w: f32) {
+    let default_meta = items.iter().find_map(|it| match *it {
+        LineItem::Text {
+            node_id, inline_elem, font_size, bold, line_height, color, underline, line_through, ..
+        } => Some((node_id, inline_elem, font_size, bold, line_height, color, underline, line_through)),
+        LineItem::Box { .. } => None,
+    });
+
+    for idx in 0..items.len() {
+        let next_x = items.get(idx + 1).map(|it| match it {
+            LineItem::Text { x_rel, .. } | LineItem::Box { x_rel, .. } => *x_rel,
+        });
+        match &mut items[idx] {
+            LineItem::Text { x_rel, width, font_size, bold, text, .. } => {
+                let ell_w = measure_text("...", *font_size, *bold);
+                if next_x.is_some_and(|nx| *x_rel + *width <= max_w + 0.01 && nx + ell_w <= max_w + 0.01) {
+                    continue;
+                }
+                let base_x = *x_rel;
+                let (mut fit_end, mut fit_w) = (0usize, 0.0_f32);
+                for (byte_i, ch) in text.char_indices() {
+                    let cw = char_advance(ch, *font_size, *bold);
+                    if base_x + fit_w + cw + ell_w > max_w + 0.01 {
+                        break;
+                    }
+                    fit_w += cw;
+                    fit_end = byte_i + ch.len_utf8();
+                }
+                text.truncate(fit_end);
+                text.push_str("...");
+                *width = fit_w + ell_w;
+                *line_w = base_x + *width;
+                items.truncate(idx + 1);
+                return;
+            }
+            LineItem::Box { x_rel, layout_box, .. } => {
+                let box_end = *x_rel + layout_box.rect.width;
+                let (fs, b) = default_meta.map(|m| (m.2, m.3)).unwrap_or((16.0, false));
+                let ell_w = measure_text("...", fs, b);
+                if next_x.is_some() && box_end + ell_w <= max_w + 0.01 {
+                    continue;
+                }
+                let bx = *x_rel;
+                items.truncate(idx);
+                if let Some((nid, el, fs, b, lh, col, ul, lt)) = default_meta {
+                    if bx + ell_w <= max_w + 0.01 {
+                        items.push(LineItem::Text {
+                            node_id: nid, inline_elem: el, x_rel: bx, width: ell_w,
+                            font_size: fs, bold: b, line_height: lh, text: "...".to_owned(),
+                            color: col, underline: ul, line_through: lt,
+                        });
+                        *line_w = bx + ell_w;
+                        return;
+                    }
+                }
+                *line_w = bx;
+                return;
+            }
+        }
+    }
 }

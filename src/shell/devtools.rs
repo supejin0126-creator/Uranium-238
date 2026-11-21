@@ -180,7 +180,11 @@ impl BrowserShell {
         };
         let pv = self.page_viewport_rect();
         let z = tab.zoom;
-        let scroll = tab.scroll_y;
+        let scroll = if tab.doc.is_node_fixed(node_id) {
+            0.0
+        } else {
+            tab.scroll_y
+        };
 
         let margin_box = Rect::new(
             info.rect.x - info.margin[3],

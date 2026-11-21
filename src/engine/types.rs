@@ -108,7 +108,15 @@ pub enum DisplayCommand {
     PushClip {
         rect: Rect,
     },
+    PushRoundedClip {
+        rect: Rect,
+        border_radius: f32,
+    },
     PopClip,
+    PushOpacity {
+        opacity: f32,
+    },
+    PopOpacity,
     PushFixed,
     PopFixed,
 }

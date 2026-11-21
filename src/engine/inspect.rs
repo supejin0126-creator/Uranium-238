@@ -2,7 +2,7 @@ use crate::engine::arena::NodeId;
 use crate::engine::css::{
     AlignItems, BoxShadowSpec, BoxSizing, CalcLength, Display, FlexDirection, GridAutoRepeat,
     GridPlacement, GridTemplate, GridTrack, GridTrackBound, JustifyContent, Length, LengthOrAuto,
-    LinearGradient, Overflow, Position, TextAlign, Visibility, ZIndex,
+    LinearGradient, Overflow, Position, TextAlign, TextOverflow, Visibility, ZIndex,
 };
 use crate::engine::dom::{DomTree, ElementData, NodeKind};
 use crate::engine::layout::{
@@ -329,8 +329,21 @@ fn format_computed_styles(
         "font-weight".into(),
         if st.bold { "bold" } else { "normal" }.into(),
     ));
+    out.push((
+        "font-style".into(),
+        if st.italic { "italic" } else { "normal" }.into(),
+    ));
     out.push(("line-height".into(), fmt_px(st.line_height_px)));
     out.push(("text-align".into(), align_str.into()));
+    out.push((
+        "text-overflow".into(),
+        if st.text_overflow == TextOverflow::Ellipsis {
+            "ellipsis"
+        } else {
+            "clip"
+        }
+        .into(),
+    ));
     out.push(("overflow".into(), overflow_str.into()));
     out.push(("visibility".into(), vis_str.into()));
     out.push(("opacity".into(), fmt_num(st.effective_opacity)));

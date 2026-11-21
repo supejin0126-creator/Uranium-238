@@ -43,8 +43,32 @@ pub(super) fn apply_ua_defaults(
             style.margin_left = m;
         }
         "div" | "section" | "article" | "main" | "header" | "footer" | "nav" | "aside"
-        | "figure" | "figcaption" | "form" | "address" | "dt" | "dd" => {
+        | "form" | "address" | "dt" => {
             style.display = Display::Block;
+        }
+        "dl" => {
+            style.display = Display::Block;
+            let v = LengthOrAuto::Length(Length::Px(16.0));
+            style.margin_top = v;
+            style.margin_bottom = v;
+        }
+        "dd" => {
+            style.display = Display::Block;
+            style.margin_left = LengthOrAuto::Length(Length::Px(32.0));
+        }
+        "figure" => {
+            style.display = Display::Block;
+            let v = LengthOrAuto::Length(Length::Px(16.0));
+            let h = LengthOrAuto::Length(Length::Px(24.0));
+            style.margin_top = v;
+            style.margin_bottom = v;
+            style.margin_left = h;
+            style.margin_right = h;
+        }
+        "figcaption" => {
+            style.display = Display::Block;
+            style.italic = true;
+            style.font_size = (parent_fs * 0.92).max(12.0);
         }
         "table" => {
             style.display = Display::Table;
@@ -68,6 +92,7 @@ pub(super) fn apply_ua_defaults(
             style.padding_right = Length::Px(10.0);
             if tag == "th" {
                 style.bold = true;
+                style.text_align = TextAlign::Center;
             }
         }
         "img" | "svg" => {
@@ -241,6 +266,9 @@ pub(super) fn apply_ua_defaults(
             style.margin_bottom = v;
             style.margin_left = h;
             style.margin_right = h;
+            style.padding_left = Length::Px(12.0);
+            style.border_left_width = Length::Px(3.0);
+            style.border_color = Color::rgb(203, 213, 225);
         }
         "pre" => {
             style.display = Display::Block;
@@ -260,6 +288,9 @@ pub(super) fn apply_ua_defaults(
         "strong" | "b" => {
             style.bold = true;
         }
+        "em" | "i" | "cite" | "var" | "dfn" => {
+            style.italic = true;
+        }
         "a" => {
             style.display = Display::Inline;
             if el.attr("href").is_some() {
@@ -278,7 +309,7 @@ pub(super) fn apply_ua_defaults(
             style.border_radius = Length::Px(4.0);
             style.cursor = Cursor::Pointer;
         }
-        "code" => {
+        "code" | "kbd" | "samp" => {
             style.display = Display::Inline;
             style.font_size = (parent_fs * 0.9).max(12.0);
         }

@@ -83,6 +83,10 @@ impl ImageTextureCache {
         &self.bind_group_layout
     }
 
+    pub(super) fn sampler(&self) -> &wgpu::Sampler {
+        &self.sampler
+    }
+
     pub(super) fn slots(&self) -> &HashMap<String, usize> {
         &self.slots
     }

@@ -22,7 +22,8 @@ use crate::engine::css::{
     parse_inline_declarations, AlignItems, AlignSelf, BoxShadowSpec, BoxSizing, Cursor,
     Declaration, Display, FlexDirection, FlexWrap, GridPlacement, GridTemplate, JustifyContent,
     Length, LengthOrAuto, LineHeightValue, LinearGradient, ListStyleType, Overflow, Position,
-    Specificity, Stylesheet, TextAlign, TextDecoration, Visibility, WhiteSpace, ZIndex,
+    Specificity, Stylesheet, TextAlign, TextDecoration, TextOverflow, Visibility, WhiteSpace,
+    ZIndex,
 };
 use crate::engine::dom::{DomTree, NodeKind};
 use crate::engine::Color;
@@ -63,13 +64,17 @@ pub struct ComputedStyle {
     pub background_image: Option<Box<LinearGradient>>,
     pub box_shadow: Option<Box<BoxShadowSpec>>,
     pub color: Color,
+    pub own_opacity: f32,
     pub effective_opacity: f32,
+    pub inline_opacity: f32,
     pub font_size: f32,
     pub bold: bool,
+    pub italic: bool,
     pub line_height_px: f32,
     pub line_height_spec: LineHeightValue,
     pub text_align: TextAlign,
     pub text_decoration: TextDecoration,
+    pub text_overflow: TextOverflow,
     pub white_space: WhiteSpace,
     pub overflow: Overflow,
     pub visibility: Visibility,
@@ -127,13 +132,17 @@ impl Default for ComputedStyle {
             background_image: None,
             box_shadow: None,
             color: Color::rgb(17, 24, 39),
+            own_opacity: 1.0,
             effective_opacity: 1.0,
+            inline_opacity: 1.0,
             font_size: 16.0,
             bold: false,
+            italic: false,
             line_height_px: 22.4,
             line_height_spec: LineHeightValue::Multiplier(1.4),
             text_align: TextAlign::Left,
             text_decoration: TextDecoration::None,
+            text_overflow: TextOverflow::Clip,
             white_space: WhiteSpace::Normal,
             overflow: Overflow::Visible,
             visibility: Visibility::Visible,
@@ -236,6 +245,7 @@ pub fn resolve_styles_with_state(
         dom.root,
         1,
         None,
+        1.0,
         16.0,
         &index,
         &mut candidates,
@@ -275,6 +285,7 @@ fn resolve_node<'a, 'idx>(
     node_id: NodeId,
     elem_index: usize,
     parent_style: Option<&ComputedStyle>,
+    parent_inline_op: f32,
     mut root_font_size: f32,
     index: &'idx RuleIndex<'a>,
     candidates: &mut Vec<&'idx IndexedSelector<'a>>,
@@ -289,6 +300,7 @@ fn resolve_node<'a, 'idx>(
         Some(p) => ComputedStyle::inherit_from(p),
         None => ComputedStyle::default(),
     };
+    let child_inline_op;
 
     if let NodeKind::Element(ref el) = ctx.dom.node(node_id).kind {
         let parent_fs = parent_style.map(|p| p.font_size).unwrap_or(16.0);
@@ -433,7 +445,21 @@ fn resolve_node<'a, 'idx>(
         );
 
         let parent_op = parent_style.map(|p| p.effective_opacity).unwrap_or(1.0);
-        style.effective_opacity = (parent_op * own_opacity).clamp(0.0, 1.0);
+        style.own_opacity = own_opacity.clamp(0.0, 1.0);
+        style.effective_opacity = (parent_op * style.own_opacity).clamp(0.0, 1.0);
+        let creates_layout_box = style.display != Display::Inline
+            || matches!(
+                el.tag.as_str(),
+                "img" | "svg" | "input" | "textarea" | "select" | "button"
+            );
+        if creates_layout_box {
+            style.inline_opacity = 1.0;
+            child_inline_op = 1.0;
+        } else {
+            let inl = (parent_inline_op * style.own_opacity).clamp(0.0, 1.0);
+            style.inline_opacity = inl;
+            child_inline_op = inl;
+        }
         style.line_height_px = match style.line_height_spec {
             LineHeightValue::Normal => own_fs * 1.4,
             LineHeightValue::Multiplier(m) => own_fs * m,
@@ -441,6 +467,9 @@ fn resolve_node<'a, 'idx>(
                 resolve_em_rem(len, own_fs, root_font_size, ctx.vw, ctx.vh).to_px_or(own_fs * 1.4)
             }
         };
+    } else {
+        style.inline_opacity = parent_inline_op;
+        child_inline_op = parent_inline_op;
     }
 
     let mut child = ctx.dom.node(node_id).first_child;
@@ -457,6 +486,7 @@ fn resolve_node<'a, 'idx>(
             cid,
             next_idx,
             Some(&style),
+            child_inline_op,
             root_font_size,
             index,
             candidates,

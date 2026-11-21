@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::geometry::is_out_of_flow;
 use super::LayoutContext;
 use crate::engine::arena::NodeId;
@@ -126,19 +128,67 @@ fn tokenize_text_into_pieces(
                 });
             }
             let clean = line.strip_suffix('\r').unwrap_or(line);
-            if !clean.is_empty() {
-                let w = measure_text(clean, style.font_size, style.bold);
+            if clean.is_empty() {
+                continue;
+            }
+            let expanded: Cow<'_, str> = if clean.contains('\t') {
+                Cow::Owned(clean.replace('\t', "    "))
+            } else {
+                Cow::Borrowed(clean)
+            };
+            let ul = style.text_decoration == TextDecoration::Underline;
+            let lt = style.text_decoration == TextDecoration::LineThrough;
+            if ws == WhiteSpace::PreWrap {
+                let mut cur = String::new();
+                let mut cur_ws: Option<bool> = None;
+                for ch in expanded.chars() {
+                    let is_ws = ch == ' ';
+                    if cur_ws.is_some_and(|p| p != is_ws) {
+                        let w = measure_text(&cur, style.font_size, style.bold);
+                        out.push(InlinePiece::Word {
+                            node_id,
+                            inline_elem,
+                            text: std::mem::take(&mut cur),
+                            width: w,
+                            font_size: style.font_size,
+                            bold: style.bold,
+                            line_height: style.line_height_px,
+                            color: style.color,
+                            underline: ul,
+                            line_through: lt,
+                        });
+                    }
+                    cur_ws = Some(is_ws);
+                    cur.push(ch);
+                }
+                if !cur.is_empty() {
+                    let w = measure_text(&cur, style.font_size, style.bold);
+                    out.push(InlinePiece::Word {
+                        node_id,
+                        inline_elem,
+                        text: cur,
+                        width: w,
+                        font_size: style.font_size,
+                        bold: style.bold,
+                        line_height: style.line_height_px,
+                        color: style.color,
+                        underline: ul,
+                        line_through: lt,
+                    });
+                }
+            } else {
+                let w = measure_text(&expanded, style.font_size, style.bold);
                 out.push(InlinePiece::Word {
                     node_id,
                     inline_elem,
-                    text: clean.to_owned(),
+                    text: expanded.into_owned(),
                     width: w,
                     font_size: style.font_size,
                     bold: style.bold,
                     line_height: style.line_height_px,
                     color: style.color,
-                    underline: style.text_decoration == TextDecoration::Underline,
-                    line_through: style.text_decoration == TextDecoration::LineThrough,
+                    underline: ul,
+                    line_through: lt,
                 });
             }
         }

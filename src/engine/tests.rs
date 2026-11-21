@@ -515,3 +515,120 @@ fn bench_scale_100k_diverse_dom_nodes_linear() {
     let hit = doc.inspect_node_id_at(40.0, 40.0, 0.0).unwrap();
     assert!(doc.inspect_node(hit).is_some());
 }
+
+#[test]
+fn rounded_clip_opacity_group_ellipsis_pre_italic_ua_and_fixed() {
+    let html = r#"<html><head><style>
+        body { margin: 0; font-size: 16px; }
+        .hdr { position: fixed; top: 0; left: 0; width: 200px; height: 24px; background: #0f172a; color: #fff; }
+        .rclip { width: 160px; height: 40px; overflow: hidden; border: 2px solid #334155; border-radius: 10px; }
+        .fade { opacity: 0.45; background: #ef4444; color: #112233; padding: 4px; }
+        .fade .child { color: #22c55e; }
+        .hidden-op { opacity: 0; background: #000; }
+        .ell { width: 110px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .prewrap { width: 70px; white-space: pre-wrap; }
+        .it { font-style: italic; }
+    </style></head><body>
+        <div id="hdr" class="hdr">Fixed</div>
+        <div class="rclip"><span>Clipped Child</span></div>
+        <div class="fade"><p class="child">GroupText</p><span style="opacity: 0.5;">Inl</span></div>
+        <div class="hidden-op">GhostText</div>
+        <div class="ell">LongASCIIPrefixTruncatedHere</div>
+        <div class="ell">안녕하세요매우긴한국어제목텍스트말줄임</div>
+        <pre><code>  fn main() {
+    println!("ok");
+}</code></pre>
+        <div class="prewrap">a    b wrapword</div>
+        <blockquote id="bq"><em id="em">Em</em> <span id="it" class="it">It</span> <strong>B</strong></blockquote>
+        <dl><dt>Key</dt><dd id="dd">Val</dd></dl>
+        <figure><figcaption id="fc">Cap</figcaption></figure>
+        <table><tr><th id="th">Head</th></tr></table>
+        <hr/>
+    </body></html>"#;
+
+    let doc = PageDocument::render_page(html, "", 800.0, 600.0);
+    let cmds = doc.display_list();
+
+    // 1. PushRoundedClip + balanced PopClip
+    assert!(cmds.iter().any(|c| matches!(
+        c,
+        DisplayCommand::PushRoundedClip { border_radius, .. } if (*border_radius - 8.0).abs() < 0.2
+    )));
+    let clip_pushes = cmds
+        .iter()
+        .filter(|c| {
+            matches!(
+                c,
+                DisplayCommand::PushClip { .. } | DisplayCommand::PushRoundedClip { .. }
+            )
+        })
+        .count();
+    let clip_pops = cmds
+        .iter()
+        .filter(|c| matches!(c, DisplayCommand::PopClip))
+        .count();
+    assert_eq!(clip_pushes, clip_pops);
+
+    // 2. PushOpacity group without double-scaling child RGB alpha, opacity: 0 omitted
+    assert!(cmds.iter().any(|c| matches!(
+        c,
+        DisplayCommand::PushOpacity { opacity } if (*opacity - 0.45).abs() < 0.01
+    )));
+    let op_pushes = cmds
+        .iter()
+        .filter(|c| matches!(c, DisplayCommand::PushOpacity { .. }))
+        .count();
+    let op_pops = cmds
+        .iter()
+        .filter(|c| matches!(c, DisplayCommand::PopOpacity))
+        .count();
+    assert_eq!(op_pushes, op_pops);
+    assert!(cmds.iter().any(|c| matches!(
+        c,
+        DisplayCommand::Text { text, color, .. } if text == "GroupText" && color.a == 255
+    )));
+    assert!(cmds.iter().any(|c| matches!(
+        c,
+        DisplayCommand::Text { text, color, .. } if text == "Inl" && (120..=135).contains(&color.a)
+    )));
+    assert!(!cmds
+        .iter()
+        .any(|c| matches!(c, DisplayCommand::Text { text, .. } if text == "GhostText")));
+
+    // 3. Ellipsis truncation on ASCII + Korean
+    let ell_texts: Vec<&str> = cmds.iter().filter_map(|c| match c {
+        DisplayCommand::Text { text, .. } if text.ends_with("...") => Some(text.as_str()),
+        _ => None,
+    }).collect();
+    assert!(ell_texts.iter().any(|t| t.starts_with("Long") && t.len() < 24));
+    assert!(ell_texts.iter().any(|t| t.starts_with("안녕") && t.ends_with("...")));
+
+    // 4. <pre> preserves leading indentation & newlines; pre-wrap preserves spaces & wraps
+    assert!(cmds.iter().any(|c| matches!(c, DisplayCommand::Text { text, .. } if text.starts_with("  fn main()"))));
+    let y_ab = cmds.iter().find_map(|c| match c {
+        DisplayCommand::Text { text, rect, .. } if text.starts_with("a    b") => Some(rect.y),
+        _ => None,
+    }).expect("pre-wrap should preserve 4 consecutive spaces");
+    let y_wrap = cmds.iter().find_map(|c| match c {
+        DisplayCommand::Text { text, rect, .. } if text.trim() == "wrapword" => Some(rect.y),
+        _ => None,
+    }).expect("pre-wrap should wrap overflowing word onto next line");
+    assert!(y_wrap > y_ab);
+
+    // 5. is_node_fixed, font-style: italic, & UA defaults inspect cleanly
+    let hdr_id = doc.dom.find_by_id("hdr").unwrap().0;
+    let bq_id = doc.dom.find_by_id("bq").unwrap().0;
+    let em_id = doc.dom.find_by_id("em").unwrap().0;
+    let it_id = doc.dom.find_by_id("it").unwrap().0;
+    let dd_id = doc.dom.find_by_id("dd").unwrap().0;
+    let th_id = doc.dom.find_by_id("th").unwrap().0;
+    assert!(doc.is_node_fixed(hdr_id));
+    assert!(!doc.is_node_fixed(bq_id));
+    assert!(!doc.is_node_fixed(usize::MAX));
+    for nid in [em_id, it_id] {
+        let ins = doc.inspect_node(nid).unwrap();
+        assert!(ins.computed_styles.iter().any(|(k, v)| k == "font-style" && v == "italic"));
+    }
+    assert!((doc.inspect_node(dd_id).unwrap().margin[3] - 32.0).abs() < 0.1);
+    assert!(doc.inspect_node(th_id).unwrap().computed_styles.iter().any(|(k, v)| k == "text-align" && v == "center"));
+}

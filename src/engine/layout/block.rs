@@ -7,7 +7,9 @@ use super::inline::layout_inline_range;
 use super::text::measure_text;
 use super::{layout_node, BoxType, EdgeOffsets, InlineFragment, LayoutBox, LayoutContext};
 use crate::engine::arena::NodeId;
-use crate::engine::css::{Display, LengthOrAuto, ListStyleType, Position};
+use crate::engine::css::{
+    Display, LengthOrAuto, ListStyleType, Overflow, Position, TextOverflow, WhiteSpace,
+};
 use crate::engine::dom::NodeKind;
 use crate::engine::Rect;
 
@@ -199,6 +201,9 @@ pub(super) fn layout_block_node(
             scan_oof = ctx.dom.node(cid).next_sibling;
         }
         if let Some(fc) = first_child {
+            let ellipsis = matches!(style.white_space, WhiteSpace::Nowrap)
+                && style.overflow != Overflow::Visible
+                && style.text_overflow == TextOverflow::Ellipsis;
             let (frags, used_h, used_w) = layout_inline_range(
                 ctx,
                 fc,
@@ -209,6 +214,7 @@ pub(super) fn layout_block_node(
                 child_pos_cb,
                 style.text_align,
                 style.white_space,
+                ellipsis,
             );
             inline_items.extend(frags);
             cursor_y += used_h;
@@ -279,7 +285,10 @@ pub(super) fn layout_block_node(
                             only_ws = false;
                         }
                     } else if let NodeKind::Text(t) = &ctx.dom.node(sid).kind {
-                        if !t.trim().is_empty() {
+                        if !t.trim().is_empty()
+                            || (!t.is_empty()
+                                && matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap))
+                        {
                             only_ws = false;
                         }
                     }
@@ -291,6 +300,9 @@ pub(super) fn layout_block_node(
                 if !only_ws {
                     cursor_y += prev_margin_bottom;
                     prev_margin_bottom = 0.0;
+                    let ellipsis = matches!(style.white_space, WhiteSpace::Nowrap)
+                        && style.overflow != Overflow::Visible
+                        && style.text_overflow == TextOverflow::Ellipsis;
                     let (frags, used_h, used_w) = layout_inline_range(
                         ctx,
                         start,
@@ -301,6 +313,7 @@ pub(super) fn layout_block_node(
                         child_pos_cb,
                         style.text_align,
                         style.white_space,
+                        ellipsis,
                     );
                     if !frags.is_empty() || used_h > 0.0 {
                         let anon = LayoutBox {

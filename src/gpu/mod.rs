@@ -1,4 +1,5 @@
 mod batch;
+mod layers;
 mod textures;
 #[cfg(test)]
 mod tests;
@@ -17,6 +18,7 @@ use crate::font::{ATLAS_SIZE, FontAtlas};
 use crate::net::DecodedImage;
 
 use batch::INITIAL_INSTANCE_CAPACITY;
+use layers::{BatchTextureSource, LayerFramePlan, LayerTarget, OpacityLayerPool};
 use textures::ImageTextureCache;
 
 const QUAD_SHADER_WGSL: &str = include_str!("shader.wgsl");
@@ -43,6 +45,8 @@ pub struct GpuRenderer {
     bind_group: wgpu::BindGroup,
     image_cache: ImageTextureCache,
     batch_buffer: BatchBuffer,
+    layer_pool: OpacityLayerPool,
+    layer_plan: LayerFramePlan,
     scale_factor: f32,
 }
 
@@ -254,6 +258,16 @@ impl GpuRenderer {
                     shader_location: 4,
                     format: wgpu::VertexFormat::Float32x4,
                 },
+                wgpu::VertexAttribute {
+                    offset: 80,
+                    shader_location: 5,
+                    format: wgpu::VertexFormat::Float32x4,
+                },
+                wgpu::VertexAttribute {
+                    offset: 96,
+                    shader_location: 6,
+                    format: wgpu::VertexFormat::Float32x4,
+                },
             ],
         };
 
@@ -296,6 +310,8 @@ impl GpuRenderer {
             bind_group,
             image_cache,
             batch_buffer: BatchBuffer::new(),
+            layer_pool: OpacityLayerPool::new(format),
+            layer_plan: LayerFramePlan::new(),
             scale_factor,
         })
     }
@@ -346,20 +362,96 @@ impl GpuRenderer {
         }
         let start = Instant::now();
         let (logical_w, logical_h) = self.logical_size();
+        let viewport = ViewportMetrics {
+            logical_w,
+            logical_h,
+            phys_w: self.config.width,
+            phys_h: self.config.height,
+            scale_factor: self.scale_factor,
+        };
+        let has_opacity = commands
+            .iter()
+            .any(|c| matches!(c, DisplayCommand::PushOpacity { .. }));
 
-        self.batch_buffer.build_with_images(
-            commands,
-            font_atlas,
-            ViewportMetrics {
-                logical_w,
-                logical_h,
-                phys_w: self.config.width,
-                phys_h: self.config.height,
-                scale_factor: self.scale_factor,
-            },
-            Some(self.image_cache.slots()),
-        );
+        if has_opacity {
+            self.layer_plan.build(
+                commands,
+                font_atlas,
+                viewport,
+                Some(self.image_cache.slots()),
+            );
+            self.layer_pool.ensure(
+                &self.device,
+                self.image_cache.bind_group_layout(),
+                self.image_cache.sampler(),
+                self.config.width,
+                self.config.height,
+                self.layer_plan.needed_layers,
+            );
+            Self::upload_instances(
+                &self.device,
+                &self.queue,
+                &mut self.instance_buffer,
+                &mut self.instance_capacity,
+                &self.layer_plan.instances,
+            );
+        } else {
+            self.batch_buffer.build_with_images(
+                commands,
+                font_atlas,
+                viewport,
+                Some(self.image_cache.slots()),
+            );
+            Self::upload_instances(
+                &self.device,
+                &self.queue,
+                &mut self.instance_buffer,
+                &mut self.instance_capacity,
+                &self.batch_buffer.instances,
+            );
+        }
 
+        self.upload_font_and_uniforms(font_atlas, logical_w, logical_h);
+
+        let output = match self.surface.get_current_texture() {
+            Ok(tex) => tex,
+            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                self.surface.configure(&self.device, &self.config);
+                return Ok(start.elapsed().as_micros() as u64);
+            }
+            Err(wgpu::SurfaceError::Timeout) => {
+                return Ok(start.elapsed().as_micros() as u64);
+            }
+            Err(e) => return Err(format!("Surface acquire error: {e}")),
+        };
+
+        let view = output
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("twfwb-encoder"),
+            });
+
+        if has_opacity {
+            self.record_layered_passes(&mut encoder, &view);
+        } else {
+            self.record_fast_pass(&mut encoder, &view);
+        }
+
+        self.queue.submit(std::iter::once(encoder.finish()));
+        output.present();
+        Ok(start.elapsed().as_micros() as u64)
+    }
+
+    fn upload_font_and_uniforms(
+        &self,
+        font_atlas: &mut FontAtlas,
+        logical_w: f32,
+        logical_h: f32,
+    ) {
         if let Some((min_y, max_y)) = font_atlas.take_dirty_rows() {
             let row_count = max_y - min_y;
             let start_byte = (min_y * ATLAS_SIZE) as usize;
@@ -396,61 +488,96 @@ impl GpuRenderer {
         };
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+    }
 
-        let needed = self.batch_buffer.instances.len();
-        if needed > self.instance_capacity {
+    fn upload_instances(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        buffer: &mut wgpu::Buffer,
+        capacity: &mut usize,
+        instances: &[QuadInstance],
+    ) {
+        let needed = instances.len();
+        if needed > *capacity {
             let new_cap = needed.next_power_of_two();
-            self.instance_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            *buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("twfwb-instances"),
                 size: (new_cap * std::mem::size_of::<QuadInstance>()) as u64,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            self.instance_capacity = new_cap;
+            *capacity = new_cap;
         }
         if needed > 0 {
-            self.queue.write_buffer(
-                &self.instance_buffer,
-                0,
-                bytemuck::cast_slice(&self.batch_buffer.instances),
-            );
+            queue.write_buffer(buffer, 0, bytemuck::cast_slice(instances));
         }
+    }
 
-        let output = match self.surface.get_current_texture() {
-            Ok(tex) => tex,
-            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
-                self.surface.configure(&self.device, &self.config);
-                return Ok(start.elapsed().as_micros() as u64);
+    fn record_fast_pass(&self, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("twfwb-main-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: 0.043,
+                        g: 0.067,
+                        b: 0.125,
+                        a: 1.0,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        if !self.batch_buffer.batches.is_empty() {
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
+            for batch in &self.batch_buffer.batches {
+                let img_bg = self.image_cache.bind_group_for_slot(batch.image_slot);
+                pass.set_bind_group(1, img_bg, &[]);
+                pass.set_scissor_rect(
+                    batch.scissor[0],
+                    batch.scissor[1],
+                    batch.scissor[2],
+                    batch.scissor[3],
+                );
+                pass.draw(0..6, batch.start..batch.end);
             }
-            Err(wgpu::SurfaceError::Timeout) => {
-                return Ok(start.elapsed().as_micros() as u64);
-            }
-            Err(e) => return Err(format!("Surface acquire error: {e}")),
-        };
+        }
+    }
 
-        let view = output
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+    fn record_layered_passes(&self, encoder: &mut wgpu::CommandEncoder, main_view: &wgpu::TextureView) {
+        for layer_pass in &self.layer_plan.passes {
+            let target_view = match layer_pass.target {
+                LayerTarget::Main => main_view,
+                LayerTarget::Offscreen(idx) => &self.layer_pool.layers[idx].view,
+            };
+            let load = if !layer_pass.clear_existing {
+                wgpu::LoadOp::Load
+            } else if layer_pass.target == LayerTarget::Main {
+                wgpu::LoadOp::Clear(wgpu::Color {
+                    r: 0.043,
+                    g: 0.067,
+                    b: 0.125,
+                    a: 1.0,
+                })
+            } else {
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+            };
 
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("twfwb-encoder"),
-            });
-
-        {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("twfwb-main-pass"),
+                label: Some("twfwb-layer-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: target_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.043,
-                            g: 0.067,
-                            b: 0.125,
-                            a: 1.0,
-                        }),
+                        load,
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -459,13 +586,23 @@ impl GpuRenderer {
                 occlusion_query_set: None,
             });
 
-            if !self.batch_buffer.batches.is_empty() {
+            if !layer_pass.batches.is_empty() {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, &self.bind_group, &[]);
                 pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
-                for batch in &self.batch_buffer.batches {
-                    let img_bg = self.image_cache.bind_group_for_slot(batch.image_slot);
-                    pass.set_bind_group(1, img_bg, &[]);
+                for batch in &layer_pass.batches {
+                    let bg = match batch.source {
+                        BatchTextureSource::SolidOrAtlas => {
+                            self.image_cache.bind_group_for_slot(None)
+                        }
+                        BatchTextureSource::ImageSlot(slot) => {
+                            self.image_cache.bind_group_for_slot(Some(slot))
+                        }
+                        BatchTextureSource::OffscreenLayer(idx) => {
+                            &self.layer_pool.layers[idx].bind_group
+                        }
+                    };
+                    pass.set_bind_group(1, bg, &[]);
                     pass.set_scissor_rect(
                         batch.scissor[0],
                         batch.scissor[1],
@@ -476,9 +613,5 @@ impl GpuRenderer {
                 }
             }
         }
-
-        self.queue.submit(std::iter::once(encoder.finish()));
-        output.present();
-        Ok(start.elapsed().as_micros() as u64)
     }
 }

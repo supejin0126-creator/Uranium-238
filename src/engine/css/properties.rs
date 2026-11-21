@@ -10,7 +10,7 @@ use super::values::{
 use super::{
     AlignItems, AlignSelf, BoxSizing, Cursor, Declaration, Display, FlexDirection, FlexWrap,
     JustifyContent, Length, LengthOrAuto, LineHeightValue, ListStyleType, Overflow, Position,
-    Property, TextAlign, TextDecoration, Visibility, WhiteSpace, ZIndex,
+    Property, TextAlign, TextDecoration, TextOverflow, Visibility, WhiteSpace, ZIndex,
 };
 use crate::engine::Color;
 
@@ -353,6 +353,13 @@ pub fn expand_property_resolved(
                 push(Property::FontWeightBold(num >= 600));
             }
         }
+        "font-style" => {
+            if val.eq_ignore_ascii_case("italic") || val.eq_ignore_ascii_case("oblique") {
+                push(Property::FontStyleItalic(true));
+            } else if val.eq_ignore_ascii_case("normal") {
+                push(Property::FontStyleItalic(false));
+            }
+        }
         "line-height" => {
             if val.eq_ignore_ascii_case("normal") {
                 push(Property::LineHeightSpec(LineHeightValue::Normal));
@@ -382,6 +389,13 @@ pub fn expand_property_resolved(
                 push(Property::TextDecoration(TextDecoration::LineThrough));
             } else if contains_ci(val, "none") {
                 push(Property::TextDecoration(TextDecoration::None));
+            }
+        }
+        "text-overflow" => {
+            if val.eq_ignore_ascii_case("ellipsis") {
+                push(Property::TextOverflow(TextOverflow::Ellipsis));
+            } else if val.eq_ignore_ascii_case("clip") {
+                push(Property::TextOverflow(TextOverflow::Clip));
             }
         }
         "white-space" => {

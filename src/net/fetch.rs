@@ -10,9 +10,10 @@ use image::ImageReader;
 use crate::storage::CookieJar;
 
 use super::builtin::{builtin_page, embedded_logo_png_bytes};
+use super::encoding::{decode_css_bytes, decode_html_bytes, decode_plain_bytes};
 use super::url::{
-    decode_file_path, encode_form_urlencoded, escape_html, is_subresource_allowed, normalize_url,
-    resolve_url,
+    decode_file_path, encode_form_urlencoded, escape_html, is_link_navigation_allowed,
+    is_subresource_allowed, normalize_url, resolve_url,
 };
 use super::{
     DecodedImage, FetchBytesResponse, FetchResponse, NetError, NetworkLogEntry, MAX_BODY_BYTES,
@@ -21,6 +22,7 @@ use super::{
 
 const HTTP_TIMEOUT_SECS: u64 = 10;
 const MAX_STYLESHEETS: usize = 16;
+const MAX_REDIRECTS: usize = 5;
 
 static HTTP_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 
@@ -28,10 +30,20 @@ fn http_agent() -> &'static ureq::Agent {
     HTTP_AGENT.get_or_init(|| {
         ureq::AgentBuilder::new()
             .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
-            .redirects(5)
-            .user_agent("tWFWB/0.2 (Custom Rust Browser Engine)")
+            .redirects(0)
+            .user_agent("tWFWB/0.3 (Custom Rust Browser Engine)")
             .build()
     })
+}
+
+fn is_http_url(url: &str) -> bool {
+    url.as_bytes()
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"http://"))
+        || url
+            .as_bytes()
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"https://"))
 }
 
 /// Submit an HTTP/HTTPS `POST` form with `application/x-www-form-urlencoded` body.
@@ -48,24 +60,15 @@ pub fn post_form_url_with_cookies(
 ) -> Result<FetchResponse, NetError> {
     let start = Instant::now();
     let url = normalize_url(raw_url);
-    if !url.starts_with("http://") && !url.starts_with("https://") {
+    if !is_http_url(&url) {
         return Err(NetError::Blocked(format!(
             "HTTP POST is only supported for http:// and https:// targets (got {url})"
         )));
     }
     let body = encode_form_urlencoded(params);
-    let req = apply_cookie_header(
-        http_agent()
-            .post(&url)
-            .set("Content-Type", "application/x-www-form-urlencoded"),
-        &url,
-        cookies,
-    );
-    let response = req
-        .send_string(&body)
-        .map_err(|e| NetError::Http(format!("POST {url}: {e}")))?;
-
-    read_http_html_response(response, cookies, start)
+    let (final_url, response) =
+        execute_http_with_redirects(HttpMethod::Post, &url, Some(&body), cookies, false)?;
+    read_http_html_response(&final_url, response, start)
 }
 
 /// Fetch a URL and return its HTML document along with microsecond fetch timing.
@@ -99,7 +102,7 @@ pub fn fetch_url_with_cookies(
         return fetch_file(&url, file_part, start);
     }
 
-    if url.starts_with("http://") || url.starts_with("https://") {
+    if is_http_url(&url) {
         return fetch_http(&url, cookies, start);
     }
 
@@ -155,28 +158,15 @@ pub fn fetch_bytes_with_cookies(
         });
     }
 
-    if url.starts_with("http://") || url.starts_with("https://") {
-        let req = apply_cookie_header(http_agent().get(&url), &url, cookies);
-        let response = req
-            .call()
-            .map_err(|e| NetError::Http(format!("{url}: {e}")))?;
-        store_response_cookies(&response, cookies);
-        let final_url = response.get_url().to_string();
+    if is_http_url(&url) {
+        let (final_url, response) =
+            execute_http_with_redirects(HttpMethod::Get, &url, None, cookies, true)?;
         let status = response.status();
         let content_type = response
             .header("Content-Type")
             .unwrap_or("application/octet-stream")
             .to_string();
-        let mut reader = response.into_reader().take((MAX_BODY_BYTES + 1) as u64);
-        let mut buf = Vec::with_capacity(16 * 1024);
-        reader
-            .read_to_end(&mut buf)
-            .map_err(|e| NetError::Io(format!("Failed reading {final_url}: {e}")))?;
-        if buf.len() > MAX_BODY_BYTES {
-            return Err(NetError::Http(format!(
-                "Resource {final_url} exceeded {MAX_BODY_BYTES} bytes"
-            )));
-        }
+        let buf = read_bounded_http_body(&final_url, response, "Resource")?;
         return Ok(FetchBytesResponse {
             url: final_url,
             bytes: buf,
@@ -334,7 +324,7 @@ fn fetch_css_text_logged(
     match fetch_bytes_with_cookies(url, cookies) {
         Ok(res) => {
             let bytes = res.bytes.len();
-            let css = String::from_utf8_lossy(&res.bytes).into_owned();
+            let css = decode_css_bytes(&res.bytes, &res.content_type);
             let log = NetworkLogEntry {
                 seq: 0,
                 tab_id,
@@ -402,7 +392,6 @@ fn fetch_file(full_url: &str, file_part: &str, start: Instant) -> Result<FetchRe
     let path = decode_file_path(file_part)?;
     let raw_bytes = read_bounded_file(&path)?;
 
-    let text = String::from_utf8_lossy(&raw_bytes).into_owned();
     let is_html = matches!(
         path.extension()
             .and_then(|s| s.to_str())
@@ -411,8 +400,9 @@ fn fetch_file(full_url: &str, file_part: &str, start: Instant) -> Result<FetchRe
         Some("html" | "htm" | "xhtml")
     );
     let html = if is_html {
-        text
+        decode_html_bytes(&raw_bytes, "")
     } else {
+        let text = decode_plain_bytes(&raw_bytes, "");
         let safe_title = escape_html(&path.display().to_string());
         let safe_body = escape_html(&text);
         format!(
@@ -438,17 +428,80 @@ fn fetch_file(full_url: &str, file_part: &str, start: Instant) -> Result<FetchRe
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HttpMethod {
+    Get,
+    Post,
+}
+
 fn fetch_http(
     url: &str,
     cookies: Option<&Arc<Mutex<CookieJar>>>,
     start: Instant,
 ) -> Result<FetchResponse, NetError> {
-    let req = apply_cookie_header(http_agent().get(url), url, cookies);
-    let response = req
-        .call()
-        .map_err(|e| NetError::Http(format!("{url}: {e}")))?;
+    let (final_url, response) =
+        execute_http_with_redirects(HttpMethod::Get, url, None, cookies, false)?;
+    read_http_html_response(&final_url, response, start)
+}
 
-    read_http_html_response(response, cookies, start)
+fn execute_http_with_redirects(
+    mut method: HttpMethod,
+    initial_url: &str,
+    mut post_body: Option<&str>,
+    cookies: Option<&Arc<Mutex<CookieJar>>>,
+    is_subresource: bool,
+) -> Result<(String, ureq::Response), NetError> {
+    let mut current_url = initial_url.to_string();
+    for hop in 0..=MAX_REDIRECTS {
+        let req = match method {
+            HttpMethod::Get => apply_cookie_header(http_agent().get(&current_url), &current_url, cookies),
+            HttpMethod::Post => apply_cookie_header(
+                http_agent()
+                    .post(&current_url)
+                    .set("Content-Type", "application/x-www-form-urlencoded"),
+                &current_url,
+                cookies,
+            ),
+        };
+        let call_res = match (method, post_body) {
+            (HttpMethod::Post, Some(body)) => req.send_string(body),
+            _ => req.call(),
+        };
+        let response = call_res.map_err(|e| NetError::Http(format!("{current_url}: {e}")))?;
+        store_response_cookies(&current_url, &response, cookies);
+
+        let status = response.status();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if let Some(location) = response.header("Location") {
+                if hop == MAX_REDIRECTS {
+                    return Err(NetError::Http(format!(
+                        "Too many redirects (>{MAX_REDIRECTS}) at {current_url}"
+                    )));
+                }
+                let next_url = resolve_url(&current_url, location);
+                let policy_ok = if is_subresource {
+                    is_subresource_allowed(&current_url, &next_url)
+                } else {
+                    is_link_navigation_allowed(&current_url, &next_url)
+                };
+                if !is_http_url(&next_url) || !policy_ok {
+                    return Err(NetError::Blocked(format!(
+                        "Blocked redirect from {current_url} to {next_url}"
+                    )));
+                }
+                if matches!(status, 301..=303) && method == HttpMethod::Post {
+                    method = HttpMethod::Get;
+                    post_body = None;
+                }
+                current_url = next_url;
+                continue;
+            }
+        }
+        return Ok((current_url, response));
+    }
+    Err(NetError::Http(format!(
+        "Too many redirects (>{MAX_REDIRECTS}) at {current_url}"
+    )))
 }
 
 fn apply_cookie_header(
@@ -467,61 +520,66 @@ fn apply_cookie_header(
 }
 
 fn store_response_cookies(
+    url: &str,
     response: &ureq::Response,
     cookies: Option<&Arc<Mutex<CookieJar>>>,
 ) {
     let Some(jar_lock) = cookies else {
         return;
     };
-    let final_url = response.get_url();
     if let Ok(mut jar) = jar_lock.lock() {
         for set_cookie in response.all("Set-Cookie") {
-            jar.store_set_cookie(final_url, set_cookie);
+            jar.store_set_cookie(url, set_cookie);
         }
     }
 }
 
-fn read_http_html_response(
+fn read_bounded_http_body(
+    final_url: &str,
     response: ureq::Response,
-    cookies: Option<&Arc<Mutex<CookieJar>>>,
+    label: &str,
+) -> Result<Vec<u8>, NetError> {
+    let mut reader = response.into_reader().take((MAX_BODY_BYTES + 1) as u64);
+    let mut buf = Vec::with_capacity(16 * 1024);
+    reader
+        .read_to_end(&mut buf)
+        .map_err(|e| NetError::Io(format!("Failed reading {final_url}: {e}")))?;
+    if buf.len() > MAX_BODY_BYTES {
+        return Err(NetError::Http(format!(
+            "{label} from {final_url} exceeded {MAX_BODY_BYTES} bytes"
+        )));
+    }
+    Ok(buf)
+}
+
+fn read_http_html_response(
+    final_url: &str,
+    response: ureq::Response,
     start: Instant,
 ) -> Result<FetchResponse, NetError> {
-    store_response_cookies(&response, cookies);
-    let final_url = response.get_url().to_string();
     let status = response.status();
     let content_type = response
         .header("Content-Type")
         .unwrap_or("text/html; charset=utf-8")
         .to_string();
-
-    let mut reader = response.into_reader().take((MAX_BODY_BYTES + 1) as u64);
-    let mut buf = Vec::with_capacity(16 * 1024);
-    reader
-        .read_to_end(&mut buf)
-        .map_err(|e| NetError::Io(format!("Failed reading HTTP body from {final_url}: {e}")))?;
-
-    if buf.len() > MAX_BODY_BYTES {
-        return Err(NetError::Http(format!(
-            "Response from {final_url} exceeded {MAX_BODY_BYTES} bytes"
-        )));
-    }
-
+    let buf = read_bounded_http_body(final_url, response, "Response")?;
     let bytes = buf.len();
-    let body = String::from_utf8_lossy(&buf).into_owned();
+
     let html = if content_type.to_ascii_lowercase().contains("text/plain") {
-        let safe_url = escape_html(&final_url);
+        let body = decode_plain_bytes(&buf, &content_type);
+        let safe_url = escape_html(final_url);
         let safe_body = escape_html(&body);
         format!(
             "<!DOCTYPE html><html><head><title>{safe_url}</title></head>\
              <body style=\"background-color:#0f172a;color:#e2e8f0;padding:24px;\"><p>{safe_body}</p></body></html>"
         )
     } else {
-        body
+        decode_html_bytes(&buf, &content_type)
     };
 
     let elapsed = start.elapsed().as_micros() as u64;
     Ok(FetchResponse {
-        url: final_url,
+        url: final_url.to_string(),
         html,
         status,
         content_type,
