@@ -1,11 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
-use super::{FormSubmission, InputKey, PageDocument};
+use super::{FormSubmission, HitTestResult, InputKey, PageDocument};
 use crate::engine::arena::NodeId;
-use crate::engine::dom::DomTree;
+use crate::engine::css::{Display, Visibility};
+use crate::engine::dom::{DomTree, ElementData};
 use crate::engine::layout::{
-    collect_select_options, is_button_input_type, is_check_input_type, is_non_text_input_type,
-    FormFieldState,
+    collect_select_options, find_node_box_with_scroll, find_node_rect, is_button_input_type,
+    is_check_input_type, is_non_text_input_type, FormFieldState,
 };
 
 impl PageDocument {
@@ -40,6 +41,95 @@ impl PageDocument {
         self.focused_node
             .map(|nid| self.form_values.contains_key(&nid))
             .unwrap_or(false)
+    }
+
+    /// Move keyboard focus to next (or previous when `backwards == true`) visible, enabled
+    /// interactive element (`a[href]`, `button`, `input`, `textarea`, `select`) in DOM order.
+    pub fn focus_next_interactive(&mut self, backwards: bool) -> bool {
+        let mut focusables = Vec::new();
+        let mut stack = vec![self.dom.root];
+        while let Some(id) = stack.pop() {
+            if let Some(el) = self.dom.node(id).as_element() {
+                let st = &self.styles[id.0];
+                if st.display == Display::None || el.attr("hidden").is_some() {
+                    continue;
+                }
+                if st.visibility == Visibility::Visible
+                    && el.attr("disabled").is_none()
+                    && is_focusable_interactive(el)
+                {
+                    focusables.push(id);
+                }
+            }
+            let mut c = self.dom.node(id).last_child;
+            while let Some(cid) = c {
+                stack.push(cid);
+                c = self.dom.node(cid).prev_sibling;
+            }
+        }
+
+        let len = focusables.len();
+        if len == 0 {
+            return false;
+        }
+        let next = match self.focused_node {
+            Some(cur) => {
+                if let Some(pos) = focusables.iter().position(|&id| id == cur) {
+                    if backwards {
+                        focusables[(pos + len - 1) % len]
+                    } else {
+                        focusables[(pos + 1) % len]
+                    }
+                } else if backwards {
+                    focusables
+                        .iter()
+                        .rev()
+                        .find(|&&id| id.0 < cur.0)
+                        .copied()
+                        .unwrap_or(focusables[len - 1])
+                } else {
+                    focusables
+                        .iter()
+                        .find(|&&id| id.0 > cur.0)
+                        .copied()
+                        .unwrap_or(focusables[0])
+                }
+            }
+            None => {
+                if backwards {
+                    focusables[len - 1]
+                } else {
+                    focusables[0]
+                }
+            }
+        };
+
+        if self.focused_node != Some(next) {
+            self.focus_node(Some(next.0));
+        }
+        true
+    }
+
+    /// Return tag, href, text, and document-space rect of the currently focused node.
+    pub fn focused_node_info(&self) -> Option<HitTestResult> {
+        let nid = self.focused_node?;
+        let el = self.dom.node(nid).as_element()?;
+        let rect = find_node_box_with_scroll(
+            &self.dom,
+            &self.styles,
+            &self.layout_root,
+            nid,
+            &self.scroll_offsets,
+        )
+        .map(|info| info.rect)
+        .or_else(|| find_node_rect(&self.dom, &self.layout_root, nid))?;
+        Some(HitTestResult {
+            node_id: nid.0,
+            tag: el.tag.clone(),
+            href: el.attr("href").map(str::to_owned),
+            text: self.dom.collect_text(nid).trim().to_owned(),
+            rect,
+        })
     }
 
     pub fn handle_focused_text_input(&mut self, ch: char) -> bool {
@@ -402,9 +492,119 @@ fn enclosing_form(dom: &DomTree, mut cur: NodeId) -> Option<NodeId> {
 }
 
 #[inline]
+fn is_focusable_interactive(el: &ElementData) -> bool {
+    match el.tag.as_str() {
+        "a" => el.attr("href").is_some(),
+        "button" | "textarea" | "select" => true,
+        "input" => !el
+            .attr("type")
+            .unwrap_or("text")
+            .eq_ignore_ascii_case("hidden"),
+        _ => false,
+    }
+}
+
+#[inline]
 fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
     s.char_indices()
         .nth(char_idx)
         .map(|(b, _)| b)
         .unwrap_or(s.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::engine::{DisplayCommand, PageDocument};
+
+    #[test]
+    fn tab_focus_traversal_focus_rings_inline_opacity_and_ancestor_fixed() {
+        let html = r##"<html><head><style>
+            body { margin: 0; font-size: 16px; }
+            .fixed-bar { position: fixed; top: 0; left: 0; width: 300px; height: 32px; }
+            .none-box { display: none; }
+            .vis-hide { visibility: hidden; }
+        </style></head><body>
+            <div id="fbar" class="fixed-bar"><span id="fixed-child"><a id="l1" href="twfwb://one">FirstLink</a></span></div>
+            <div class="none-box"><a id="skip-none" href="twfwb://skip">SkipNone</a></div>
+            <button id="skip-dis" disabled>DisabledBtn</button>
+            <input type="hidden" id="skip-hid" value="x" />
+            <a id="skip-nohref">AnchorNoHref</a>
+            <button id="skip-vis" class="vis-hide">HiddenBtn</button>
+            <button id="b1">Submit</button>
+            <input id="c1" type="checkbox" />
+            <select id="s1"><option value="a">OptA</option><option value="b">OptB</option></select>
+            <span style="opacity: 0.5;">
+                <img id="inl-img" src="twfwb://logo.png" width="24" height="24" />
+                <svg width="20" height="20" viewBox="0 0 20 20"><rect x="1" y="1" width="10" height="10" fill="#ff0000" /></svg>
+                <span style="display: inline-block; opacity: 0.4;">BoxOp</span>
+            </span>
+        </body></html>"##;
+
+        let mut doc = PageDocument::render_page(html, "", 800.0, 600.0);
+        let l1 = doc.dom.find_by_id("l1").unwrap().0;
+        let b1 = doc.dom.find_by_id("b1").unwrap().0;
+        let c1 = doc.dom.find_by_id("c1").unwrap().0;
+        let s1 = doc.dom.find_by_id("s1").unwrap().0;
+        let fixed_child = doc.dom.find_by_id("fixed-child").unwrap().0;
+        let fbar = doc.dom.find_by_id("fbar").unwrap().0;
+
+        // 1. Ancestor-aware is_node_fixed (#128 Polish Fix #2)
+        assert!(doc.is_node_fixed(fbar));
+        assert!(doc.is_node_fixed(fixed_child));
+        assert!(doc.is_node_fixed(l1));
+        assert!(!doc.is_node_fixed(b1));
+        assert!(!doc.is_node_fixed(usize::MAX));
+
+        // 2. Inline opacity propagation onto <img>, <svg>, & inline-block without double-scaling (#128 Polish Fix #1)
+        let cmds = doc.display_list();
+        assert!(cmds
+            .iter()
+            .any(|c| matches!(c, DisplayCommand::PushOpacity { opacity } if (*opacity - 0.5).abs() < 0.01)));
+        assert!(cmds
+            .iter()
+            .any(|c| matches!(c, DisplayCommand::PushOpacity { opacity } if (*opacity - 0.2).abs() < 0.01)));
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            DisplayCommand::Text { text, color, .. } if text == "BoxOp" && color.a == 255
+        )));
+
+        // 3. Tab forward & Shift+Tab wrap-around skipping none/disabled/hidden/no-href, plus focus info & ring
+        assert!(doc.focus_next_interactive(false));
+        assert_eq!(doc.focused_node(), Some(l1));
+        let info = doc.focused_node_info().unwrap();
+        assert_eq!(info.tag, "a");
+        assert_eq!(info.href.as_deref(), Some("twfwb://one"));
+        assert_eq!(info.text, "FirstLink");
+        assert!(info.rect.width > 10.0 && info.rect.height > 8.0);
+        assert!(doc.display_list().iter().any(|c| matches!(
+            c,
+            DisplayCommand::Border { color, .. } if *color == crate::engine::Color::rgb(59, 130, 246)
+        )));
+
+        assert!(doc.focus_next_interactive(false));
+        assert_eq!(doc.focused_node(), Some(b1));
+        assert!(doc.display_list().iter().any(|c| matches!(
+            c,
+            DisplayCommand::Border { color, .. } if *color == crate::engine::Color::rgb(59, 130, 246)
+        )));
+
+        assert!(doc.focus_next_interactive(false));
+        assert_eq!(doc.focused_node(), Some(c1));
+        assert!(doc.display_list().iter().any(|c| matches!(
+            c,
+            DisplayCommand::Border { color, .. } if *color == crate::engine::Color::rgb(59, 130, 246)
+        )));
+
+        assert!(doc.focus_next_interactive(false));
+        assert_eq!(doc.focused_node(), Some(s1));
+        assert!(doc.focus_next_interactive(false));
+        assert_eq!(doc.focused_node(), Some(l1));
+        assert!(doc.focus_next_interactive(true));
+        assert_eq!(doc.focused_node(), Some(s1));
+
+        // 4. Page with no interactive focusables returns false cleanly
+        let mut plain = PageDocument::render_page("<div>Static</div>", "", 400.0, 300.0);
+        assert!(!plain.focus_next_interactive(false));
+        assert!(plain.focused_node_info().is_none());
+    }
 }

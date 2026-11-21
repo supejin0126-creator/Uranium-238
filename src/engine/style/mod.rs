@@ -70,6 +70,7 @@ pub struct ComputedStyle {
     pub font_size: f32,
     pub bold: bool,
     pub italic: bool,
+    pub is_focused: bool,
     pub line_height_px: f32,
     pub line_height_spec: LineHeightValue,
     pub text_align: TextAlign,
@@ -138,6 +139,7 @@ impl Default for ComputedStyle {
             font_size: 16.0,
             bold: false,
             italic: false,
+            is_focused: false,
             line_height_px: 22.4,
             line_height_spec: LineHeightValue::Multiplier(1.4),
             text_align: TextAlign::Left,
@@ -305,6 +307,7 @@ fn resolve_node<'a, 'idx>(
     if let NodeKind::Element(ref el) = ctx.dom.node(node_id).kind {
         let parent_fs = parent_style.map(|p| p.font_size).unwrap_or(16.0);
         let is_focused = ctx.focused == Some(node_id);
+        style.is_focused = is_focused;
         apply_ua_defaults(&el.tag, el, is_focused, &mut style, parent_fs);
 
         index.collect_candidates(el, candidates);
@@ -453,6 +456,7 @@ fn resolve_node<'a, 'idx>(
                 "img" | "svg" | "input" | "textarea" | "select" | "button"
             );
         if creates_layout_box {
+            style.own_opacity = (parent_inline_op * style.own_opacity).clamp(0.0, 1.0);
             style.inline_opacity = 1.0;
             child_inline_op = 1.0;
         } else {

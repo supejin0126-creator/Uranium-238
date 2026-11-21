@@ -1,9 +1,16 @@
 mod cookies;
+mod downloads;
 mod html;
 #[cfg(test)]
 mod tests;
+mod web_storage;
 
 pub use cookies::{Cookie, CookieJar, MAX_COOKIES};
+pub use downloads::{
+    sanitize_download_filename, unique_download_path, DownloadEntry, DownloadStatus,
+    MAX_DOWNLOAD_BYTES,
+};
+pub use web_storage::{origin_for_url, WebStorageStore, MAX_WEB_STORAGE_KEYS_PER_ORIGIN};
 
 use std::env;
 use std::fs::{self, File};
@@ -29,13 +36,17 @@ pub struct HistoryEntry {
     pub visited_epoch_s: u64,
 }
 
-/// Persistent storage for browser bookmarks, browsing history, and cookies.
+/// Persistent storage for browser bookmarks, history, cookies, localStorage, and downloads.
 #[derive(Debug, Clone)]
 pub struct BrowserStorage {
     dir: Option<PathBuf>,
+    downloads_dir: Option<PathBuf>,
     pub(super) bookmarks: Vec<BookmarkEntry>,
     pub(super) history: Vec<HistoryEntry>,
+    pub(super) downloads: Vec<DownloadEntry>,
+    next_dl_id: u64,
     cookies: Arc<Mutex<CookieJar>>,
+    web_storage: WebStorageStore,
 }
 
 impl BrowserStorage {
@@ -79,11 +90,24 @@ impl BrowserStorage {
             history.drain(0..drain);
         }
         let cookies = CookieJar::open_path(dir.join("cookies.tsv"));
+        let web_storage = WebStorageStore::open_path(dir.join("local_storage.tsv"));
+        let downloads = downloads::load_downloads(&dir.join("downloads.tsv"));
+        let next_dl_id = downloads
+            .iter()
+            .map(|d| d.id)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        let downloads_dir = dir.join("downloads");
         Self {
             dir: Some(dir),
+            downloads_dir: Some(downloads_dir),
             bookmarks,
             history,
+            downloads,
+            next_dl_id,
             cookies: Arc::new(Mutex::new(cookies)),
+            web_storage,
         }
     }
 
@@ -91,9 +115,13 @@ impl BrowserStorage {
     pub fn in_memory() -> Self {
         Self {
             dir: None,
+            downloads_dir: None,
             bookmarks: Vec::new(),
             history: Vec::new(),
+            downloads: Vec::new(),
+            next_dl_id: 1,
             cookies: Arc::new(Mutex::new(CookieJar::in_memory())),
+            web_storage: WebStorageStore::in_memory(),
         }
     }
 
@@ -111,6 +139,81 @@ impl BrowserStorage {
     pub fn clear_cookies(&self) {
         if let Ok(mut jar) = self.cookies.lock() {
             jar.clear();
+        }
+    }
+
+    pub fn get_local(&self, origin_or_url: &str, key: &str) -> Option<&str> {
+        self.web_storage.get(origin_or_url, key)
+    }
+
+    pub fn set_local(&mut self, origin_or_url: &str, key: &str, value: &str) -> bool {
+        self.web_storage.set(origin_or_url, key, value)
+    }
+
+    pub fn remove_local(&mut self, origin_or_url: &str, key: &str) -> bool {
+        self.web_storage.remove(origin_or_url, key)
+    }
+
+    pub fn clear_local_origin(&mut self, origin_or_url: &str) {
+        self.web_storage.clear_origin(origin_or_url);
+    }
+
+    pub fn clear_all_local(&mut self) {
+        self.web_storage.clear_all();
+    }
+
+    pub fn list_local(&self, origin_or_url: Option<&str>) -> Vec<(String, String, String)> {
+        match origin_or_url {
+            Some(target) => {
+                let origin = origin_for_url(target);
+                self.web_storage
+                    .entries_for_origin(target)
+                    .into_iter()
+                    .map(|(k, v)| (origin.clone(), k, v))
+                    .collect()
+            }
+            None => self.web_storage.all_entries(),
+        }
+    }
+
+    pub fn downloads(&self) -> &[DownloadEntry] {
+        &self.downloads
+    }
+
+    pub fn downloads_dir(&self) -> Option<&Path> {
+        self.downloads_dir.as_deref()
+    }
+
+    pub fn set_downloads_dir(&mut self, dir: PathBuf) {
+        self.downloads_dir = Some(dir);
+    }
+
+    pub fn next_download_id(&mut self) -> u64 {
+        let id = self.next_dl_id.max(1);
+        self.next_dl_id = id.saturating_add(1);
+        id
+    }
+
+    pub fn record_download(&mut self, entry: DownloadEntry) {
+        self.next_dl_id = self.next_dl_id.max(entry.id.saturating_add(1));
+        if let Some(slot) = self.downloads.iter_mut().find(|d| d.id == entry.id) {
+            *slot = entry;
+        } else {
+            self.downloads.push(entry);
+            if self.downloads.len() > 256 {
+                let drain = self.downloads.len() - 256;
+                self.downloads.drain(0..drain);
+            }
+        }
+        if let Some(dir) = &self.dir {
+            downloads::save_downloads(&dir.join("downloads.tsv"), &self.downloads);
+        }
+    }
+
+    pub fn clear_downloads(&mut self) {
+        self.downloads.clear();
+        if let Some(dir) = &self.dir {
+            downloads::save_downloads(&dir.join("downloads.tsv"), &self.downloads);
         }
     }
 
@@ -284,9 +387,6 @@ fn load_records(path: &Path) -> Vec<(u64, String, String)> {
 }
 
 fn save_records<'a>(path: &Path, rows: impl Iterator<Item = (u64, &'a str, &'a str)>) {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     let mut buf = String::new();
     for (ts, url, title) in rows {
         buf.push_str(&ts.to_string());
@@ -295,6 +395,13 @@ fn save_records<'a>(path: &Path, rows: impl Iterator<Item = (u64, &'a str, &'a s
         buf.push('\t');
         buf.push_str(&escape_tsv(title));
         buf.push('\n');
+    }
+    write_atomic_tsv(path, &buf);
+}
+
+pub(super) fn write_atomic_tsv(path: &Path, buf: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
     }
     let tmp = path.with_extension("tsv.tmp");
     if fs::write(&tmp, buf.as_bytes()).is_ok() {

@@ -140,3 +140,78 @@ fn cookie_jar_parsing_matching_security_and_persistence() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn web_storage_origin_scoping_persistence_and_download_sanitization() {
+    use super::{
+        origin_for_url, sanitize_download_filename, unique_download_path, DownloadEntry,
+        DownloadStatus,
+    };
+
+    assert_eq!(origin_for_url("https://Example.COM:8443/path?a=1"), "https://example.com:8443");
+    assert_eq!(origin_for_url("twfwb://bench/sub"), "twfwb://bench");
+    assert_eq!(origin_for_url("file:///C:/test.html"), "file://local");
+
+    assert_eq!(
+        sanitize_download_filename(
+            "https://example.com/files/report.pdf?dl=1",
+            Some("attachment; filename=\"../../bad\\name?.pdf\""),
+            None
+        ),
+        "name_.pdf"
+    );
+    assert_eq!(
+        sanitize_download_filename("https://example.com/...", None, Some("../override:name.txt")),
+        "override_name.txt"
+    );
+
+    let mut dir = env::temp_dir();
+    dir.push(format!(
+        "twfwb_web_storage_test_{}_{}",
+        std::process::id(),
+        now_epoch_secs()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+
+    {
+        let mut store = BrowserStorage::open_in(dir.clone());
+        assert!(store.set_local("https://a.example/page1", "theme", "dark\t1\nline"));
+        assert!(store.set_local("https://b.example/page2", "theme", "light"));
+        assert!(!store.set_local("https://a.example/", "bad\nkey", "v"));
+        assert_eq!(store.get_local("https://a.example/other", "theme"), Some("dark\t1\nline"));
+        assert_eq!(store.get_local("https://b.example/", "theme"), Some("light"));
+
+        let dl_dir = dir.join("downloads");
+        let p1 = unique_download_path(&dl_dir, "archive.zip");
+        fs::write(&p1, b"zip1").unwrap();
+        let p2 = unique_download_path(&dl_dir, "archive.zip");
+        assert!(p2.file_name().unwrap().to_string_lossy().contains("(1)"));
+
+        let dl_id1 = store.next_download_id();
+        let dl_id2 = store.next_download_id();
+        assert_ne!(dl_id1, dl_id2);
+        assert!(dl_id2 > dl_id1);
+
+        store.record_download(DownloadEntry {
+            id: dl_id1,
+            url: "https://example.com/archive.zip".to_string(),
+            filename: "archive.zip".to_string(),
+            saved_path: p1.display().to_string(),
+            bytes: 4,
+            mime: "application/zip".to_string(),
+            status: DownloadStatus::Completed,
+            epoch_s: now_epoch_secs(),
+            error: None,
+        });
+    }
+
+    let reopened = BrowserStorage::open_in(dir.clone());
+    assert_eq!(reopened.get_local("https://a.example/", "theme"), Some("dark\t1\nline"));
+    assert_eq!(reopened.get_local("https://b.example/", "theme"), Some("light"));
+    assert_eq!(reopened.downloads().len(), 1);
+    assert_eq!(reopened.downloads()[0].filename, "archive.zip");
+    assert!(reopened.render_downloads_html().contains("archive.zip"));
+    assert!(reopened.render_storage_html().contains("https://a.example"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

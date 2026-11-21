@@ -36,7 +36,7 @@ fn http_agent() -> &'static ureq::Agent {
     })
 }
 
-fn is_http_url(url: &str) -> bool {
+pub(super) fn is_http_url(url: &str) -> bool {
     url.as_bytes()
         .get(..7)
         .is_some_and(|p| p.eq_ignore_ascii_case(b"http://"))
@@ -429,7 +429,7 @@ fn fetch_file(full_url: &str, file_part: &str, start: Instant) -> Result<FetchRe
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum HttpMethod {
+pub(super) enum HttpMethod {
     Get,
     Post,
 }
@@ -444,7 +444,7 @@ fn fetch_http(
     read_http_html_response(&final_url, response, start)
 }
 
-fn execute_http_with_redirects(
+pub(super) fn execute_http_with_redirects(
     mut method: HttpMethod,
     initial_url: &str,
     mut post_body: Option<&str>,
@@ -539,20 +539,29 @@ fn read_bounded_http_body(
     response: ureq::Response,
     label: &str,
 ) -> Result<Vec<u8>, NetError> {
-    let mut reader = response.into_reader().take((MAX_BODY_BYTES + 1) as u64);
+    read_bounded_http_body_limit(final_url, response, label, MAX_BODY_BYTES)
+}
+
+pub(super) fn read_bounded_http_body_limit(
+    final_url: &str,
+    response: ureq::Response,
+    label: &str,
+    limit_bytes: usize,
+) -> Result<Vec<u8>, NetError> {
+    let mut reader = response.into_reader().take((limit_bytes + 1) as u64);
     let mut buf = Vec::with_capacity(16 * 1024);
     reader
         .read_to_end(&mut buf)
         .map_err(|e| NetError::Io(format!("Failed reading {final_url}: {e}")))?;
-    if buf.len() > MAX_BODY_BYTES {
+    if buf.len() > limit_bytes {
         return Err(NetError::Http(format!(
-            "{label} from {final_url} exceeded {MAX_BODY_BYTES} bytes"
+            "{label} from {final_url} exceeded {limit_bytes} bytes"
         )));
     }
     Ok(buf)
 }
 
-fn read_http_html_response(
+pub(super) fn read_http_html_response(
     final_url: &str,
     response: ureq::Response,
     start: Instant,

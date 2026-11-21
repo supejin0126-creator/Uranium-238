@@ -239,6 +239,18 @@ fn paint_box(
             }
 
             paint_borders(box_rect, lb.border, st.border_color, cmds);
+            if st.is_focused && box_rect.width > 0.0 && box_rect.height > 0.0 {
+                cmds.push(DisplayCommand::Border {
+                    rect: Rect::new(
+                        box_rect.x - 2.0,
+                        box_rect.y - 2.0,
+                        box_rect.width + 4.0,
+                        box_rect.height + 4.0,
+                    ),
+                    width: 2.0,
+                    color: Color::rgb(59, 130, 246),
+                });
+            }
         }
     }
 

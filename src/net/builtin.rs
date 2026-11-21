@@ -171,6 +171,16 @@ fn build_search_html(query: &str) -> String {
             "Browsing History (방문 기록)",
             "Persistent visited URLs history table",
         ),
+        (
+            "twfwb://downloads",
+            "Downloads Manager (다운로드)",
+            "Saved downloaded files & status (Ctrl+J)",
+        ),
+        (
+            "twfwb://storage",
+            "Web Storage (localStorage)",
+            "Origin-scoped persisted localStorage keys",
+        ),
     ];
     let lower_term = term.trim().to_ascii_lowercase();
     let mut rows = String::new();

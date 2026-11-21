@@ -204,6 +204,7 @@ fn net_worker_pool_loads_page_and_image_nonblocking() {
                     assert_eq!(entry.status, 200);
                     log_count += 1;
                 }
+                NetEvent::DownloadCompleted { .. } => {}
             }
         }
         if got_page && got_img && log_count >= 2 {
@@ -296,4 +297,22 @@ fn redirect_per_hop_cookies_and_scheme_blocking() {
     let err = fetch_url(&format!("http://{baddr}/")).unwrap_err();
     assert!(matches!(err, NetError::Blocked(_)));
     bhandle.join().unwrap();
+}
+
+#[test]
+fn view_source_normalization_and_download_mime_detection() {
+    assert_eq!(
+        normalize_url("VIEW-SOURCE:example.com/path"),
+        "view-source:https://example.com/path"
+    );
+    assert_eq!(
+        normalize_url("view-source:twfwb://welcome"),
+        "view-source:twfwb://welcome"
+    );
+    assert!(looks_like_download(
+        "text/plain",
+        Some("attachment; filename=\"notes.txt\"")
+    ));
+    assert!(looks_like_download("application/zip", None));
+    assert!(!looks_like_download("text/html; charset=utf-8", None));
 }

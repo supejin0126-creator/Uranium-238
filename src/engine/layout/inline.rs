@@ -426,7 +426,8 @@ pub(super) fn layout_inline_range(
             } = item
             {
                 let estyle = &ctx.styles[eid.0];
-                let has_bg = estyle.background_color.a > 0
+                let has_bg = estyle.is_focused
+                    || estyle.background_color.a > 0
                     || estyle.border_top_width != Length::Px(0.0)
                     || estyle.border_bottom_width != Length::Px(0.0);
                 if has_bg {
@@ -517,13 +518,18 @@ fn push_inline_bg(
     let pad_v = resolve_len(style.padding_top, 0.0, ctx)
         .max(resolve_len(style.padding_bottom, 0.0, ctx))
         .min(3.0);
-    let bw = resolve_len(style.border_top_width, 0.0, ctx)
+    let mut bw = resolve_len(style.border_top_width, 0.0, ctx)
         .max(resolve_len(style.border_left_width, 0.0, ctx));
-    let radius = resolve_len(style.border_radius, 0.0, ctx);
+    let mut radius = resolve_len(style.border_radius, 0.0, ctx);
 
     let mut bg = style.background_color;
     bg.a = ((bg.a as f32) * style.inline_opacity).round() as u8;
     let mut bc = style.border_color;
+    if style.is_focused && bw < 1.5 {
+        bw = 2.0;
+        bc = Color::rgb(59, 130, 246);
+        radius = radius.max(3.0);
+    }
     bc.a = ((bc.a as f32) * style.inline_opacity).round() as u8;
 
     fragments.push(InlineFragment::BoxBg {

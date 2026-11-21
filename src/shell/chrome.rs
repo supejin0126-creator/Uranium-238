@@ -12,6 +12,7 @@ pub(super) struct ChromeLayout {
     pub(super) fwd_rect: Rect,
     pub(super) reload_rect: Rect,
     pub(super) address_rect: Rect,
+    pub(super) bookmarks_bar_btn_rect: Rect,
     pub(super) zoom_rect: Rect,
     pub(super) bookmark_rect: Rect,
     pub(super) devtools_rect: Rect,
@@ -64,8 +65,10 @@ impl BrowserShell {
         let bookmark_rect = Rect::new(devtools_rect.x - bm_w - 6.0, nav_y, bm_w, btn_h);
         let zoom_w = 48.0;
         let zoom_rect = Rect::new(bookmark_rect.x - zoom_w - 6.0, nav_y, zoom_w, btn_h);
+        let bar_w = 34.0;
+        let bookmarks_bar_btn_rect = Rect::new(zoom_rect.x - bar_w - 6.0, nav_y, bar_w, btn_h);
         let addr_x = 122.0;
-        let addr_w = (zoom_rect.x - addr_x - 6.0).max(60.0);
+        let addr_w = (bookmarks_bar_btn_rect.x - addr_x - 6.0).max(60.0);
         let address_rect = Rect::new(addr_x, nav_y, addr_w, btn_h);
 
         ChromeLayout {
@@ -76,6 +79,7 @@ impl BrowserShell {
             fwd_rect,
             reload_rect,
             address_rect,
+            bookmarks_bar_btn_rect,
             zoom_rect,
             bookmark_rect,
             devtools_rect,
@@ -85,7 +89,7 @@ impl BrowserShell {
 
     pub(super) fn find_bar_rect(&self) -> Rect {
         let w = 360.0f32.min((self.viewport_w - 24.0).max(220.0));
-        Rect::new(self.viewport_w - w - 14.0, CHROME_TOP_HEIGHT + 8.0, w, 36.0)
+        Rect::new(self.viewport_w - w - 14.0, self.chrome_top_height() + 8.0, w, 36.0)
     }
 
     pub(super) fn find_bar_layout(&self) -> FindBarLayout {
@@ -340,6 +344,29 @@ impl BrowserShell {
             bold: zoomed,
         });
 
+        // Bookmarks bar toggle button (Ctrl+Shift+B)
+        cmds.push(DisplayCommand::SolidRect {
+            rect: layout.bookmarks_bar_btn_rect,
+            color: if self.show_bookmarks_bar {
+                Color::rgb(14, 116, 144)
+            } else {
+                Color::rgb(51, 65, 85)
+            },
+            border_radius: 7.0,
+        });
+        cmds.push(DisplayCommand::Text {
+            rect: Rect::new(
+                layout.bookmarks_bar_btn_rect.x + 6.0,
+                layout.bookmarks_bar_btn_rect.y + 6.0,
+                layout.bookmarks_bar_btn_rect.width - 10.0,
+                18.0,
+            ),
+            text: "Bar".to_string(),
+            color: Color::rgb(226, 232, 240),
+            font_size: 11.5,
+            bold: self.show_bookmarks_bar,
+        });
+
         // Bookmark star toggle button (★)
         let bookmarked = self.storage.is_bookmarked(&active.url);
         cmds.push(DisplayCommand::SolidRect {
@@ -423,11 +450,19 @@ impl BrowserShell {
         let tab = self.active();
         let m = tab.doc.metrics();
         let zoom_pct = (tab.zoom * 100.0).round() as i32;
+        let dl_count = self.storage.downloads().len();
+        let dl_suffix = if let Some(banner) = &self.last_download_banner {
+            format!(" | {} (DL: {})", truncate_chars(banner, 36), dl_count)
+        } else if dl_count > 0 {
+            format!(" | Downloads: {dl_count}")
+        } else {
+            String::new()
+        };
         let hud_text = if tab.is_loading {
             format!("Loading {} ...", tab.url)
         } else if let Some(href) = &self.hover_href {
             format!(
-                "Link: {}   |   Zoom: {}% | Engine: {}us (HTML {}us / CSS {}us / Style {}us / Layout {}us / DL {}us) | GPU: {}us",
+                "Link: {}   |   Zoom: {}% | Engine: {}us (HTML {}us / CSS {}us / Style {}us / Layout {}us / DL {}us) | GPU: {}us{dl_suffix}",
                 truncate_chars(href, 42),
                 zoom_pct,
                 m.total_us,
@@ -440,7 +475,7 @@ impl BrowserShell {
             )
         } else {
             format!(
-                "Net: {}us | HTML: {}us | CSS: {}us | Style: {}us | Layout: {}us | DL: {}us | Total: {}us | GPU: {}us | DOM: {} | Boxes: {} | Cmds: {} | Zoom: {}%",
+                "Net: {}us | HTML: {}us | CSS: {}us | Style: {}us | Layout: {}us | DL: {}us | Total: {}us | GPU: {}us | DOM: {} | Boxes: {} | Cmds: {} | Zoom: {}%{dl_suffix}",
                 tab.fetch_us,
                 m.html_parse_us,
                 m.css_parse_us,

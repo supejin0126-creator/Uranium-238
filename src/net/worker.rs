@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     mpsc::{self, Receiver, Sender},
@@ -7,15 +8,18 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 
 use crate::engine::PageDocument;
-use crate::storage::CookieJar;
+use crate::storage::{CookieJar, DownloadEntry};
 
 use super::builtin::render_error_page;
+use super::download::{
+    download_url_to_dir, fetch_navigation_with_cookies, save_download_to_dir, FetchOutcome,
+};
 use super::fetch::{
     fetch_external_stylesheets_logged, fetch_image_for_page_logged, fetch_url_with_cookies,
     post_form_url_with_cookies,
 };
 use super::url::normalize_url;
-use super::{DecodedImage, NetworkLogEntry};
+use super::{DecodedImage, FetchResponse, NetError, NetworkLogEntry};
 
 /// Background request submitted to `NetWorkerPool`.
 enum NetJob {
@@ -24,6 +28,15 @@ enum NetJob {
         generation: u64,
         url: String,
         push_history: bool,
+        downloads_dir: Option<PathBuf>,
+        download_id: u64,
+    },
+    Download {
+        download_id: u64,
+        tab_id: u64,
+        url: String,
+        override_filename: Option<String>,
+        dest_dir: PathBuf,
     },
     PostForm {
         tab_id: u64,
@@ -61,6 +74,11 @@ pub enum NetEvent {
         src: String,
         resolved_url: String,
         result: Result<DecodedImage, String>,
+    },
+    DownloadCompleted {
+        tab_id: u64,
+        generation: Option<u64>,
+        entry: DownloadEntry,
     },
     NetworkLog(NetworkLogEntry),
 }
@@ -127,6 +145,44 @@ impl NetWorkerPool {
             generation,
             url,
             push_history,
+            downloads_dir: None,
+            download_id: 0,
+        });
+    }
+
+    pub fn submit_page_or_download(
+        &self,
+        tab_id: u64,
+        generation: u64,
+        url: String,
+        push_history: bool,
+        downloads_dir: Option<PathBuf>,
+        download_id: u64,
+    ) {
+        self.enqueue(NetJob::LoadPage {
+            tab_id,
+            generation,
+            url,
+            push_history,
+            downloads_dir,
+            download_id,
+        });
+    }
+
+    pub fn submit_download(
+        &self,
+        download_id: u64,
+        tab_id: u64,
+        url: String,
+        override_filename: Option<String>,
+        dest_dir: PathBuf,
+    ) {
+        self.enqueue(NetJob::Download {
+            download_id,
+            tab_id,
+            url,
+            override_filename,
+            dest_dir,
         });
     }
 
@@ -231,71 +287,104 @@ fn worker_loop(
                 generation,
                 url,
                 push_history,
+                downloads_dir,
+                download_id,
             } => {
                 let normalized = normalize_url(&url);
-                match fetch_url_with_cookies(&normalized, jar_ref) {
-                    Ok(res) => {
-                        logs.push(NetworkLogEntry {
-                            seq: next_seq.fetch_add(1, Ordering::Relaxed),
+                if let Some(dest) = downloads_dir {
+                    match fetch_navigation_with_cookies(&normalized, false, None, jar_ref) {
+                        Ok(FetchOutcome::Page(res)) => finish_page_event(
                             tab_id,
-                            method: "GET".to_string(),
-                            url: res.url.clone(),
-                            kind: "document".to_string(),
-                            status: res.status,
-                            content_type: res.content_type.clone(),
-                            bytes: res.bytes,
-                            fetch_us: res.fetch_us,
-                            error: None,
-                        });
-                        let css_hrefs = PageDocument::extract_external_stylesheets(&res.html);
-                        let (extra_css, mut css_logs) = fetch_external_stylesheets_logged(
-                            tab_id,
-                            &res.url,
-                            &css_hrefs,
+                            generation,
+                            "GET",
+                            "document",
+                            normalized,
+                            Ok(res),
+                            push_history,
                             jar_ref,
-                        );
-                        for log in &mut css_logs {
-                            log.seq = next_seq.fetch_add(1, Ordering::Relaxed);
+                            &next_seq,
+                            &mut logs,
+                        ),
+                        Ok(FetchOutcome::Download(dl)) => {
+                            logs.push(NetworkLogEntry {
+                                seq: next_seq.fetch_add(1, Ordering::Relaxed),
+                                tab_id,
+                                method: "GET".to_string(),
+                                url: dl.url.clone(),
+                                kind: "download".to_string(),
+                                status: 200,
+                                content_type: dl.content_type.clone(),
+                                bytes: dl.bytes.len(),
+                                fetch_us: dl.fetch_us,
+                                error: None,
+                            });
+                            let entry = save_download_to_dir(&dl, &dest, download_id);
+                            NetEvent::DownloadCompleted {
+                                tab_id,
+                                generation: Some(generation),
+                                entry,
+                            }
                         }
-                        logs.extend(css_logs);
-                        NetEvent::PageLoaded {
+                        Err(err) => finish_page_event(
                             tab_id,
                             generation,
-                            requested_url: normalized,
-                            final_url: res.url,
-                            html: res.html,
-                            extra_css,
-                            fetch_us: res.fetch_us,
-                            status: res.status,
+                            "GET",
+                            "document",
+                            normalized,
+                            Err(err),
                             push_history,
-                        }
+                            jar_ref,
+                            &next_seq,
+                            &mut logs,
+                        ),
                     }
-                    Err(err) => {
-                        let msg = err.to_string();
-                        logs.push(NetworkLogEntry {
-                            seq: next_seq.fetch_add(1, Ordering::Relaxed),
-                            tab_id,
-                            method: "GET".to_string(),
-                            url: normalized.clone(),
-                            kind: "document".to_string(),
-                            status: 500,
-                            content_type: String::new(),
-                            bytes: 0,
-                            fetch_us: 0,
-                            error: Some(msg.clone()),
-                        });
-                        NetEvent::PageLoaded {
-                            tab_id,
-                            generation,
-                            requested_url: normalized.clone(),
-                            final_url: normalized.clone(),
-                            html: render_error_page(&normalized, &msg),
-                            extra_css: String::new(),
-                            fetch_us: 0,
-                            status: 500,
-                            push_history,
-                        }
-                    }
+                } else {
+                    let res = fetch_url_with_cookies(&normalized, jar_ref);
+                    finish_page_event(
+                        tab_id,
+                        generation,
+                        "GET",
+                        "document",
+                        normalized,
+                        res,
+                        push_history,
+                        jar_ref,
+                        &next_seq,
+                        &mut logs,
+                    )
+                }
+            }
+            NetJob::Download {
+                download_id,
+                tab_id,
+                url,
+                override_filename,
+                dest_dir,
+            } => {
+                let normalized = normalize_url(&url);
+                let entry = download_url_to_dir(
+                    &normalized,
+                    &dest_dir,
+                    download_id,
+                    override_filename.as_deref(),
+                    jar_ref,
+                );
+                logs.push(NetworkLogEntry {
+                    seq: next_seq.fetch_add(1, Ordering::Relaxed),
+                    tab_id,
+                    method: "GET".to_string(),
+                    url: entry.url.clone(),
+                    kind: "download".to_string(),
+                    status: if entry.error.is_none() { 200 } else { 500 },
+                    content_type: entry.mime.clone(),
+                    bytes: entry.bytes,
+                    fetch_us: 0,
+                    error: entry.error.clone(),
+                });
+                NetEvent::DownloadCompleted {
+                    tab_id,
+                    generation: None,
+                    entry,
                 }
             }
             NetJob::PostForm {
@@ -306,70 +395,19 @@ fn worker_loop(
                 push_history,
             } => {
                 let normalized = normalize_url(&url);
-                match post_form_url_with_cookies(&normalized, &params, jar_ref) {
-                    Ok(res) => {
-                        logs.push(NetworkLogEntry {
-                            seq: next_seq.fetch_add(1, Ordering::Relaxed),
-                            tab_id,
-                            method: "POST".to_string(),
-                            url: res.url.clone(),
-                            kind: "form".to_string(),
-                            status: res.status,
-                            content_type: res.content_type.clone(),
-                            bytes: res.bytes,
-                            fetch_us: res.fetch_us,
-                            error: None,
-                        });
-                        let css_hrefs = PageDocument::extract_external_stylesheets(&res.html);
-                        let (extra_css, mut css_logs) = fetch_external_stylesheets_logged(
-                            tab_id,
-                            &res.url,
-                            &css_hrefs,
-                            jar_ref,
-                        );
-                        for log in &mut css_logs {
-                            log.seq = next_seq.fetch_add(1, Ordering::Relaxed);
-                        }
-                        logs.extend(css_logs);
-                        NetEvent::PageLoaded {
-                            tab_id,
-                            generation,
-                            requested_url: normalized,
-                            final_url: res.url,
-                            html: res.html,
-                            extra_css,
-                            fetch_us: res.fetch_us,
-                            status: res.status,
-                            push_history,
-                        }
-                    }
-                    Err(err) => {
-                        let msg = err.to_string();
-                        logs.push(NetworkLogEntry {
-                            seq: next_seq.fetch_add(1, Ordering::Relaxed),
-                            tab_id,
-                            method: "POST".to_string(),
-                            url: normalized.clone(),
-                            kind: "form".to_string(),
-                            status: 500,
-                            content_type: String::new(),
-                            bytes: 0,
-                            fetch_us: 0,
-                            error: Some(msg.clone()),
-                        });
-                        NetEvent::PageLoaded {
-                            tab_id,
-                            generation,
-                            requested_url: normalized.clone(),
-                            final_url: normalized.clone(),
-                            html: render_error_page(&normalized, &msg),
-                            extra_css: String::new(),
-                            fetch_us: 0,
-                            status: 500,
-                            push_history,
-                        }
-                    }
-                }
+                let res = post_form_url_with_cookies(&normalized, &params, jar_ref);
+                finish_page_event(
+                    tab_id,
+                    generation,
+                    "POST",
+                    "form",
+                    normalized,
+                    res,
+                    push_history,
+                    jar_ref,
+                    &next_seq,
+                    &mut logs,
+                )
             }
             NetJob::LoadImage {
                 tab_id,
@@ -421,6 +459,81 @@ fn worker_loop(
         }
         if let Some(cb) = &wake {
             cb();
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_page_event(
+    tab_id: u64,
+    generation: u64,
+    method: &str,
+    kind: &str,
+    normalized: String,
+    result: Result<FetchResponse, NetError>,
+    push_history: bool,
+    jar_ref: Option<&Arc<Mutex<CookieJar>>>,
+    next_seq: &AtomicU64,
+    logs: &mut Vec<NetworkLogEntry>,
+) -> NetEvent {
+    match result {
+        Ok(res) => {
+            logs.push(NetworkLogEntry {
+                seq: next_seq.fetch_add(1, Ordering::Relaxed),
+                tab_id,
+                method: method.to_string(),
+                url: res.url.clone(),
+                kind: kind.to_string(),
+                status: res.status,
+                content_type: res.content_type.clone(),
+                bytes: res.bytes,
+                fetch_us: res.fetch_us,
+                error: None,
+            });
+            let css_hrefs = PageDocument::extract_external_stylesheets(&res.html);
+            let (extra_css, mut css_logs) =
+                fetch_external_stylesheets_logged(tab_id, &res.url, &css_hrefs, jar_ref);
+            for log in &mut css_logs {
+                log.seq = next_seq.fetch_add(1, Ordering::Relaxed);
+            }
+            logs.extend(css_logs);
+            NetEvent::PageLoaded {
+                tab_id,
+                generation,
+                requested_url: normalized,
+                final_url: res.url,
+                html: res.html,
+                extra_css,
+                fetch_us: res.fetch_us,
+                status: res.status,
+                push_history,
+            }
+        }
+        Err(err) => {
+            let msg = err.to_string();
+            logs.push(NetworkLogEntry {
+                seq: next_seq.fetch_add(1, Ordering::Relaxed),
+                tab_id,
+                method: method.to_string(),
+                url: normalized.clone(),
+                kind: kind.to_string(),
+                status: 500,
+                content_type: String::new(),
+                bytes: 0,
+                fetch_us: 0,
+                error: Some(msg.clone()),
+            });
+            NetEvent::PageLoaded {
+                tab_id,
+                generation,
+                requested_url: normalized.clone(),
+                final_url: normalized.clone(),
+                html: render_error_page(&normalized, &msg),
+                extra_css: String::new(),
+                fetch_us: 0,
+                status: 500,
+                push_history,
+            }
         }
     }
 }

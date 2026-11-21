@@ -1,5 +1,4 @@
 use crate::engine::{HitTestResult, InputKey};
-use crate::net;
 
 use super::{
     BrowserShell, KeyAction, ShellAction, CHROME_TOP_HEIGHT, MAX_ZOOM, MIN_ZOOM, TAB_BAR_HEIGHT,
@@ -215,6 +214,9 @@ impl BrowserShell {
             if layout.zoom_rect.contains(x, y) {
                 return self.reset_zoom();
             }
+            if layout.bookmarks_bar_btn_rect.contains(x, y) {
+                return self.toggle_bookmarks_bar();
+            }
             if layout.bookmark_rect.contains(x, y) {
                 self.toggle_bookmark_active();
                 return ShellAction::Redraw;
@@ -242,6 +244,14 @@ impl BrowserShell {
             self.address_focused = false;
             self.address_selected_all = false;
             return ShellAction::Redraw;
+        }
+
+        // 2b. Optional Bookmarks Bar clicks (Ctrl+Shift+B)
+        if self.bookmarks_bar_rect().is_some_and(|r| r.contains(x, y)) {
+            self.address_focused = false;
+            self.address_selected_all = false;
+            self.find_focused = false;
+            return self.handle_bookmarks_bar_click(x, y);
         }
 
         // 3. Floating Find-in-page bar clicks
@@ -279,10 +289,8 @@ impl BrowserShell {
         self.find_focused = false;
         if let Some(hit) = self.hit_test_at_screen(x, y) {
             if let Some(href) = hit.href {
-                let resolved = net::resolve_url(&self.active().url, &href);
-                if net::is_link_navigation_allowed(&self.active().url, &resolved) {
-                    self.navigate_or_async(&resolved);
-                }
+                let dl_override = Self::link_download_override(&self.active().raw_html, &href);
+                self.follow_or_download_link(&href, dl_override);
                 return ShellAction::Redraw;
             }
 
@@ -382,6 +390,18 @@ impl BrowserShell {
                 ShellAction::Redraw
             }
             KeyAction::ToggleDevTools => self.toggle_devtools(),
+            KeyAction::ToggleBookmarksBar => self.toggle_bookmarks_bar(),
+            KeyAction::FocusNext => self.handle_tab_focus(false),
+            KeyAction::FocusPrev => self.handle_tab_focus(true),
+            KeyAction::ActivateFocused => self.handle_space_activate(),
+            KeyAction::ViewSource => {
+                self.open_view_source_tab();
+                ShellAction::Redraw
+            }
+            KeyAction::OpenDownloads => {
+                self.navigate_or_async("twfwb://downloads");
+                ShellAction::Redraw
+            }
             KeyAction::ZoomIn => self.zoom_in(),
             KeyAction::ZoomOut => self.zoom_out(),
             KeyAction::ZoomReset => self.reset_zoom(),
@@ -441,7 +461,7 @@ impl BrowserShell {
                     }
                     return ShellAction::Redraw;
                 }
-                ShellAction::None
+                self.handle_enter_focused()
             }
             KeyAction::ShiftEnter => {
                 if self.find_bar_open {

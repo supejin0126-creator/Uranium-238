@@ -595,6 +595,14 @@ fn find_node_box_inner(
                 {
                     return Some(info);
                 }
+                if ib.node_id.is_some_and(|id| is_ancestor(dom, target, id)) {
+                    let mut r = ib.rect;
+                    r.y -= child_scroll;
+                    union = Some(match union {
+                        None => r,
+                        Some(u) => union_rect(u, r),
+                    });
+                }
             }
             InlineFragment::Text { node_id, rect, .. }
             | InlineFragment::BoxBg { node_id, rect, .. } => {

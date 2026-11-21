@@ -1,10 +1,8 @@
 use crate::engine::{Color, DisplayCommand, DomInspectNode, Rect};
 
-use super::{
-    BrowserShell, ShellAction, CHROME_TOP_HEIGHT, STATUS_BAR_HEIGHT,
-};
+use super::{BrowserShell, ShellAction, STATUS_BAR_HEIGHT};
 
-const DEVTOOLS_HEADER_H: f32 = 30.0;
+pub(super) const DEVTOOLS_HEADER_H: f32 = 30.0;
 const DEVTOOLS_ROW_H: f32 = 20.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +41,7 @@ struct DevToolsLayout {
     close_btn: Rect,
     clear_cookies_btn: Option<Rect>,
     clear_history_btn: Option<Rect>,
+    clear_storage_btn: Option<Rect>,
 }
 
 impl BrowserShell {
@@ -51,9 +50,10 @@ impl BrowserShell {
         if !self.devtools.open {
             return None;
         }
+        let top = self.chrome_top_height();
         let panel_w = (self.viewport_w * 0.34).clamp(280.0, 440.0);
-        let h = (self.viewport_h - CHROME_TOP_HEIGHT - STATUS_BAR_HEIGHT).max(80.0);
-        Some(Rect::new(self.viewport_w - panel_w, CHROME_TOP_HEIGHT, panel_w, h))
+        let h = (self.viewport_h - top - STATUS_BAR_HEIGHT).max(80.0);
+        Some(Rect::new(self.viewport_w - panel_w, top, panel_w, h))
     }
 
     pub fn toggle_devtools(&mut self) -> ShellAction {
@@ -122,16 +122,14 @@ impl BrowserShell {
                 }
             }
             DevToolsTab::Storage => {
-                if layout.clear_cookies_btn.is_some_and(|r| r.contains(x, y)) {
-                    self.storage.clear_cookies();
-                    return ShellAction::Redraw;
-                }
-                if layout.clear_history_btn.is_some_and(|r| r.contains(x, y)) {
-                    self.storage.clear_history();
-                    if self.active().url.eq_ignore_ascii_case("twfwb://history") {
-                        self.reload();
-                    }
-                    return ShellAction::Redraw;
+                if let Some(res) = self.handle_devtools_storage_action(
+                    layout.clear_cookies_btn,
+                    layout.clear_history_btn,
+                    layout.clear_storage_btn,
+                    x,
+                    y,
+                ) {
+                    return res;
                 }
             }
             DevToolsTab::Network => {}
@@ -497,50 +495,13 @@ impl BrowserShell {
     }
 
     fn append_devtools_storage(&self, cmds: &mut Vec<DisplayCommand>, layout: &DevToolsLayout) {
-        let cookies = self.storage.cookie_snapshot();
-        let panel = layout.panel;
-        let top_y = panel.y + DEVTOOLS_HEADER_H + 8.0;
-        if let Some(btn) = layout.clear_cookies_btn {
-            draw_tab_btn(cmds, btn, "Clear Cookies", false);
-        }
-        if let Some(btn) = layout.clear_history_btn {
-            draw_tab_btn(cmds, btn, "Clear History", false);
-        }
-
-        let mut y = top_y + 30.0;
-        cmds.push(DisplayCommand::Text {
-            rect: Rect::new(panel.x + 8.0, y, panel.width - 16.0, 16.0),
-            text: format!(
-                "Cookies ({}) · Bookmarks ({}) · History ({})",
-                cookies.len(),
-                self.storage.bookmarks().len(),
-                self.storage.history().len()
-            ),
-            color: Color::rgb(56, 189, 248),
-            font_size: 11.5,
-            bold: true,
-        });
-        y += 20.0;
-
-        for c in cookies.iter().take(24) {
-            if y + 18.0 > panel.y + panel.height {
-                break;
-            }
-            let flags = format!(
-                "{}{}",
-                if c.secure { " Sec" } else { "" },
-                if c.http_only { " HttpOnly" } else { "" }
-            );
-            let line = format!("{}={} ({}{}){flags}", c.name, c.value, c.domain, c.path);
-            cmds.push(DisplayCommand::Text {
-                rect: Rect::new(panel.x + 8.0, y, panel.width - 16.0, 16.0),
-                text: truncate_chars(&line, 50),
-                color: Color::rgb(226, 232, 240),
-                font_size: 11.0,
-                bold: false,
-            });
-            y += 18.0;
-        }
+        self.append_devtools_storage_panel(
+            cmds,
+            layout.panel,
+            layout.clear_cookies_btn,
+            layout.clear_history_btn,
+            layout.clear_storage_btn,
+        );
     }
 
     fn compute_devtools_layout(&self) -> Option<DevToolsLayout> {
@@ -553,15 +514,11 @@ impl BrowserShell {
         let tab_storage = Rect::new(tab_network.x + tab_w + 4.0, ty, tab_w, th);
         let close_btn = Rect::new(panel.x + panel.width - 28.0, ty, 22.0, th);
 
-        let (clear_cookies_btn, clear_history_btn) =
+        let (clear_cookies_btn, clear_history_btn, clear_storage_btn) =
             if self.devtools.active_tab == DevToolsTab::Storage {
-                let by = panel.y + DEVTOOLS_HEADER_H + 8.0;
-                (
-                    Some(Rect::new(panel.x + 8.0, by, 108.0, 22.0)),
-                    Some(Rect::new(panel.x + 124.0, by, 108.0, 22.0)),
-                )
+                self.compute_devtools_storage_buttons(panel)
             } else {
-                (None, None)
+                (None, None, None)
             };
 
         Some(DevToolsLayout {
@@ -572,6 +529,7 @@ impl BrowserShell {
             close_btn,
             clear_cookies_btn,
             clear_history_btn,
+            clear_storage_btn,
         })
     }
 }
@@ -590,7 +548,7 @@ fn elements_split_rects(panel: Rect) -> (Rect, Rect) {
     (tree, detail)
 }
 
-fn draw_tab_btn(cmds: &mut Vec<DisplayCommand>, rect: Rect, label: &str, active: bool) {
+pub(super) fn draw_tab_btn(cmds: &mut Vec<DisplayCommand>, rect: Rect, label: &str, active: bool) {
     cmds.push(DisplayCommand::SolidRect {
         rect,
         color: if active {
@@ -609,7 +567,7 @@ fn draw_tab_btn(cmds: &mut Vec<DisplayCommand>, rect: Rect, label: &str, active:
     });
 }
 
-fn truncate_chars(s: &str, max_chars: usize) -> String {
+pub(super) fn truncate_chars(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         return s.to_string();
     }

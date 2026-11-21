@@ -104,6 +104,7 @@ impl BrowserShell {
 
         // 3. Top browser chrome (Tab bar + Nav/Address bar + Zoom + Bookmark + Dev)
         self.append_chrome_commands(&mut cmds);
+        self.append_bookmarks_bar_commands(&mut cmds);
 
         // 4. Optional floating Ctrl+F Find Bar
         if self.find_bar_open {

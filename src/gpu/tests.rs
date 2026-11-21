@@ -234,6 +234,45 @@ fn empty_and_culled_opacity_groups_emit_zero_offscreen_passes() {
 }
 
 #[test]
+fn deep_opacity_nesting_beyond_pool_propagates_bounds_to_pooled_parent() {
+    use super::layers::{LayerFramePlan, MAX_OPACITY_LAYERS};
+
+    let mut atlas = FontAtlas::new();
+    let viewport = ViewportMetrics {
+        logical_w: 800.0,
+        logical_h: 600.0,
+        phys_w: 800,
+        phys_h: 600,
+        scale_factor: 1.0,
+    };
+
+    // Nest 10 opacity groups (depths 9..=10 exceed MAX_OPACITY_LAYERS=8 and share Offscreen(7)).
+    let mut cmds = Vec::new();
+    for _ in 0..(MAX_OPACITY_LAYERS + 2) {
+        cmds.push(DisplayCommand::PushOpacity { opacity: 0.9 });
+    }
+    cmds.push(DisplayCommand::SolidRect {
+        rect: Rect::new(30.0, 40.0, 120.0, 50.0),
+        color: Color::rgb(255, 255, 255),
+        border_radius: 0.0,
+    });
+    for _ in 0..(MAX_OPACITY_LAYERS + 2) {
+        cmds.push(DisplayCommand::PopOpacity);
+    }
+
+    let mut plan = LayerFramePlan::new();
+    plan.build(&cmds, &mut atlas, viewport, None);
+    assert_eq!(plan.needed_layers, MAX_OPACITY_LAYERS);
+    // Child quad + 8 pooled composite quads must all retain the [30, 40, 120, 50] bounds.
+    assert_eq!(plan.instances.len(), 1 + MAX_OPACITY_LAYERS);
+    for inst in &plan.instances {
+        assert_eq!(inst.rect, [30.0, 40.0, 120.0, 50.0]);
+    }
+    // Depth 9 & 10 (unpooled: 0.9 * 0.9 = 0.81) scaled the child quad alpha before compositing.
+    assert!((plan.instances[0].color[3] - 0.81).abs() < 0.01);
+}
+
+#[test]
 fn nested_and_sibling_opacity_groups_preserve_outer_draws_without_reclearing() {
     use super::layers::{LayerFramePlan, LayerTarget};
 

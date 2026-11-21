@@ -16,6 +16,8 @@ pub enum ContextMenuAction {
     OpenLinkInNewTab(String),
     CopyLink(String),
     ToggleBookmark,
+    ToggleBookmarksBar,
+    ViewPageSource,
     ResetZoom,
     InspectElement(Option<usize>),
 }
@@ -117,6 +119,21 @@ impl BrowserShell {
             action: ContextMenuAction::ResetZoom,
         });
         items.push(ContextMenuItem {
+            label: if self.show_bookmarks_bar {
+                "Hide Bookmarks Bar"
+            } else {
+                "Toggle Bookmarks Bar"
+            }
+            .to_string(),
+            enabled: true,
+            action: ContextMenuAction::ToggleBookmarksBar,
+        });
+        items.push(ContextMenuItem {
+            label: "View Page Source".to_string(),
+            enabled: true,
+            action: ContextMenuAction::ViewPageSource,
+        });
+        items.push(ContextMenuItem {
             label: "Inspect Element".to_string(),
             enabled: true,
             action: ContextMenuAction::InspectElement(inspect_node),
@@ -176,6 +193,12 @@ impl BrowserShell {
             }
             ContextMenuAction::ToggleBookmark => {
                 self.toggle_bookmark_active();
+            }
+            ContextMenuAction::ToggleBookmarksBar => {
+                self.toggle_bookmarks_bar();
+            }
+            ContextMenuAction::ViewPageSource => {
+                self.open_view_source_tab();
             }
             ContextMenuAction::ResetZoom => {
                 self.reset_zoom();

@@ -303,6 +303,8 @@ impl LayerFramePlan {
                                 union_bounds(&mut parent.bounds, [x0, y0, x1, y1]);
                             }
                         }
+                    } else if let (Some(b), Some(parent)) = (group.bounds, group_stack.last_mut()) {
+                        union_bounds(&mut parent.bounds, b);
                     }
                 }
                 _ => {

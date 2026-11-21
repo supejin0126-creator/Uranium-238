@@ -130,4 +130,35 @@ impl BrowserStorage {
             self.history.len()
         )
     }
+
+    /// Generate the HTML page for `twfwb://storage` showing persisted `localStorage` entries.
+    pub fn render_storage_html(&self) -> String {
+        let entries = self.list_local(None);
+        let mut rows = String::new();
+        if entries.is_empty() {
+            rows.push_str(r#"<tr><td colspan="3">저장된 Web Storage 항목이 없습니다.</td></tr>"#);
+        } else {
+            for (origin, key, val) in &entries {
+                rows.push_str(&format!(
+                    "<tr><td>{}</td><td>{}</td><td>{}</td></tr>\n",
+                    escape_html(origin),
+                    escape_html(key),
+                    escape_html(val),
+                ));
+            }
+        }
+        format!(
+            r#"<!DOCTYPE html><html><head><title>tWFWB Storage — Web Storage</title>
+<style>body {{ background: #0b1120; color: #e2e8f0; margin: 0; padding: 28px; font-size: 13px; }}
+.header {{ background: #111c33; border: 1px solid #38bdf8; border-radius: 10px; padding: 18px; margin-bottom: 16px; }}
+h1 {{ color: #38bdf8; font-size: 22px; margin: 0 0 8px 0; }}
+table {{ width: 100%; background: #111c33; border: 1px solid #334155; border-radius: 8px; }}
+th {{ background: #1e293b; color: #f8fafc; padding: 9px 10px; }}
+td {{ padding: 8px 10px; border-top: 1px solid #1e293b; color: #cbd5e1; }}</style></head>
+<body><div class="header"><h1>Web Storage (localStorage — {} keys)</h1>
+<p>오리진별로 격리 저장되는 영속 키-값 저장소입니다.</p></div>
+<table><thead><tr><th>Origin</th><th>Key</th><th>Value</th></tr></thead><tbody>{rows}</tbody></table></body></html>"#,
+            entries.len()
+        )
+    }
 }

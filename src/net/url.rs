@@ -10,6 +10,9 @@ pub fn normalize_url(raw: &str) -> String {
     if trimmed.is_empty() {
         return "twfwb://welcome".to_string();
     }
+    if let Some(inner) = strip_prefix_ignore_ascii_case(trimmed, "view-source:") {
+        return format!("view-source:{}", normalize_url(inner));
+    }
     for scheme in ["twfwb://", "http://", "https://", "file://"] {
         if let Some(rest) = strip_prefix_ignore_ascii_case(trimmed, scheme) {
             return format!("{scheme}{rest}");

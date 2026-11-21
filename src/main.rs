@@ -242,9 +242,25 @@ fn run_gui(initial_url: &str) -> Result<(), String> {
                         Key::Named(NamedKey::Tab) if ctrl => {
                             action = shell.handle_key_action(KeyAction::TabSwitch);
                         }
+                        Key::Named(NamedKey::Tab) => {
+                            action = shell.handle_key_action(if shift {
+                                KeyAction::FocusPrev
+                            } else {
+                                KeyAction::FocusNext
+                            });
+                        }
+                        Key::Named(NamedKey::Space) if !ctrl && !alt => {
+                            action = shell.handle_key_action(KeyAction::ActivateFocused);
+                        }
                         Key::Character(ch) if ctrl => {
                             if ch.eq_ignore_ascii_case("l") {
                                 action = shell.handle_key_action(KeyAction::FocusAddress);
+                            } else if shift && ch.eq_ignore_ascii_case("b") {
+                                action = shell.handle_key_action(KeyAction::ToggleBookmarksBar);
+                            } else if ch.eq_ignore_ascii_case("u") {
+                                action = shell.handle_key_action(KeyAction::ViewSource);
+                            } else if ch.eq_ignore_ascii_case("j") {
+                                action = shell.handle_key_action(KeyAction::OpenDownloads);
                             } else if ch.eq_ignore_ascii_case("f") {
                                 action = shell.handle_key_action(KeyAction::FindInPage);
                             } else if ch.eq_ignore_ascii_case("d") {

@@ -44,6 +44,15 @@ impl BrowserShell {
                         changed = true;
                     }
                 }
+                NetEvent::DownloadCompleted {
+                    tab_id,
+                    generation,
+                    entry,
+                } => {
+                    if self.handle_download_completed(tab_id, generation, entry) {
+                        changed = true;
+                    }
+                }
                 NetEvent::PageLoaded {
                     tab_id,
                     generation,
@@ -241,7 +250,7 @@ impl BrowserShell {
 
     pub(super) fn start_async_load(&mut self, tab_idx: usize, raw_url: &str, push_history: bool) {
         let normalized = net::normalize_url(raw_url);
-        if is_storage_virtual_url(&normalized) {
+        if is_storage_virtual_url(&normalized) || normalized.starts_with("view-source:") {
             self.load_tab_sync(tab_idx, &normalized, push_history);
             if tab_idx == self.active_tab {
                 self.sync_address_bar_to_active_tab();
@@ -251,12 +260,7 @@ impl BrowserShell {
             return;
         }
 
-        let tab = &mut self.tabs[tab_idx];
-        tab.load_generation += 1;
-        tab.is_loading = true;
-        tab.url = normalized.clone();
-        let tab_id = tab.id;
-        let generation = tab.load_generation;
+        let (tab_id, generation) = self.begin_async_page_url(tab_idx, &normalized);
 
         if tab_idx == self.active_tab {
             self.address_input = normalized.clone();
@@ -266,7 +270,16 @@ impl BrowserShell {
         }
 
         if let Some(pool) = &self.net_pool {
-            pool.submit_page_load(tab_id, generation, normalized, push_history);
+            let dl_dir = self.effective_downloads_dir();
+            let dl_id = self.storage.next_download_id();
+            pool.submit_page_or_download(
+                tab_id,
+                generation,
+                normalized,
+                push_history,
+                Some(dl_dir),
+                dl_id,
+            );
         }
     }
 
@@ -279,7 +292,9 @@ impl BrowserShell {
         let cookies = self.storage.cookies();
 
         let (final_url, html, extra_css, fetch_us, status_code) =
-            if let Some(virtual_html) = self.virtual_storage_html(&normalized) {
+            if let Some(vs) = self.try_load_view_source_sync(tab_idx, &normalized) {
+                vs
+            } else if let Some(virtual_html) = self.virtual_storage_html(&normalized) {
                 let bytes = virtual_html.len();
                 self.push_network_log(NetworkLogEntry {
                     seq: 0,
@@ -295,8 +310,28 @@ impl BrowserShell {
                 });
                 (normalized, virtual_html, String::new(), 0, 200)
             } else {
-                let res = net::fetch_url_with_cookies(&normalized, Some(&cookies));
-                self.finish_sync_fetch(tab_id, "GET", "document", &normalized, res, &cookies)
+                match net::fetch_navigation_with_cookies(&normalized, false, None, Some(&cookies)) {
+                    Ok(net::FetchOutcome::Download(dl)) => {
+                        self.finish_sync_download(tab_id, dl);
+                        return;
+                    }
+                    Ok(net::FetchOutcome::Page(page)) => self.finish_sync_fetch(
+                        tab_id,
+                        "GET",
+                        "document",
+                        &normalized,
+                        Ok(page),
+                        &cookies,
+                    ),
+                    Err(err) => self.finish_sync_fetch(
+                        tab_id,
+                        "GET",
+                        "document",
+                        &normalized,
+                        Err(err),
+                        &cookies,
+                    ),
+                }
             };
 
         self.tabs[tab_idx].load_generation += 1;
@@ -314,19 +349,23 @@ impl BrowserShell {
         self.load_local_images_sync(tab_idx, cw, ch);
     }
 
-    fn virtual_storage_html(&self, url: &str) -> Option<String> {
+    pub(super) fn virtual_storage_html(&self, url: &str) -> Option<String> {
         let trimmed = url.trim_end_matches('/');
         if trimmed.eq_ignore_ascii_case("twfwb://bookmarks") {
             Some(self.storage.render_bookmarks_html())
         } else if trimmed.eq_ignore_ascii_case("twfwb://history") {
             Some(self.storage.render_history_html())
+        } else if trimmed.eq_ignore_ascii_case("twfwb://downloads") {
+            Some(self.storage.render_downloads_html())
+        } else if trimmed.eq_ignore_ascii_case("twfwb://storage") {
+            Some(self.storage.render_storage_html())
         } else {
             None
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn apply_loaded_html(
+    pub(super) fn apply_loaded_html(
         &mut self,
         tab_idx: usize,
         final_url: String,
@@ -361,12 +400,14 @@ impl BrowserShell {
         let tab = &mut self.tabs[tab_idx];
         tab.title = title.clone();
         tab.url = final_url.clone();
+        tab.raw_html = html;
         tab.doc = doc;
         tab.fetch_us = fetch_us;
         tab.status_code = status_code;
         tab.scroll_y = 0.0;
         tab.layout_dirty = false;
         tab.is_loading = false;
+        tab.pending_restore_url = None;
         tab.image_sizes = cached_sizes;
 
         if push_history {
@@ -536,7 +577,7 @@ impl BrowserShell {
         }
     }
 
-    fn finish_sync_fetch(
+    pub(super) fn finish_sync_fetch(
         &mut self,
         tab_id: u64,
         method: &str,
@@ -604,4 +645,6 @@ pub(super) fn is_storage_virtual_url(url: &str) -> bool {
     let trimmed = url.trim_end_matches('/');
     trimmed.eq_ignore_ascii_case("twfwb://bookmarks")
         || trimmed.eq_ignore_ascii_case("twfwb://history")
+        || trimmed.eq_ignore_ascii_case("twfwb://downloads")
+        || trimmed.eq_ignore_ascii_case("twfwb://storage")
 }

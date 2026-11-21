@@ -532,12 +532,21 @@ impl PageDocument {
         inspect::inspect_node(self, node_id)
     }
 
-    /// Returns true if the inspected node's computed style uses `position: fixed`.
+    /// Returns true if `node_id` or any element ancestor uses `position: fixed`.
     #[inline]
     pub fn is_node_fixed(&self, node_id: usize) -> bool {
-        self.styles
-            .get(node_id)
-            .is_some_and(|st| st.position == Position::Fixed)
+        let mut cur = (node_id < self.dom.node_count()).then_some(NodeId(node_id));
+        while let Some(nid) = cur {
+            if self
+                .styles
+                .get(nid.0)
+                .is_some_and(|st| st.position == Position::Fixed)
+            {
+                return true;
+            }
+            cur = self.dom.node(nid).parent;
+        }
+        false
     }
 }
 

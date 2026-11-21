@@ -1,7 +1,9 @@
 use crate::engine::{DisplayCommand, FormSubmission, PageDocument};
 use crate::net::{DecodedImage, NetEvent};
 
-use super::{BrowserShell, KeyAction, ShellAction, CHROME_TOP_HEIGHT};
+use super::{
+    BrowserShell, KeyAction, ShellAction, BOOKMARK_BAR_HEIGHT, CHROME_TOP_HEIGHT,
+};
 
 #[test]
 fn address_bar_utf8_editing_and_escape() {
@@ -373,4 +375,140 @@ fn context_menu_inspect_copy_and_escape() {
     assert!(shell.context_menu.is_some());
     assert_eq!(shell.handle_key_action(KeyAction::Escape), ShellAction::Redraw);
     assert!(shell.context_menu.is_none());
+}
+
+#[test]
+fn bookmarks_bar_view_source_focus_and_session_storage_unit() {
+    let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    assert!(!shell.show_bookmarks_bar);
+    assert_eq!(shell.page_viewport_rect().y, CHROME_TOP_HEIGHT);
+
+    // Ctrl+Shift+B toggles bookmarks bar cleanly and shifts viewport down.
+    assert_eq!(
+        shell.handle_key_action(KeyAction::ToggleBookmarksBar),
+        ShellAction::Redraw
+    );
+    assert!(shell.show_bookmarks_bar);
+    assert_eq!(
+        shell.page_viewport_rect().y,
+        CHROME_TOP_HEIGHT + BOOKMARK_BAR_HEIGHT
+    );
+
+    // Click bookmark bar pill ("CSS Lab") to navigate.
+    let bar_items = shell.compute_bookmarks_bar_items();
+    let lab_item = bar_items
+        .iter()
+        .find(|i| i.url == "twfwb://lab")
+        .expect("default bookmarks bar includes twfwb://lab");
+    shell.handle_click(lab_item.rect.x + 8.0, lab_item.rect.y + 6.0);
+    assert_eq!(shell.active().url, "twfwb://lab");
+
+    // Ctrl+U opens line-numbered view-source tab.
+    shell.handle_key_action(KeyAction::ViewSource);
+    assert_eq!(shell.tabs.len(), 2);
+    assert_eq!(shell.active().url, "view-source:twfwb://lab");
+    let vs_texts: Vec<String> = shell
+        .build_frame_commands()
+        .into_iter()
+        .filter_map(|c| match c {
+            DisplayCommand::Text { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert!(vs_texts.iter().any(|t| t.contains("Page Source:")));
+
+    // Per-tab session storage isolation + close cleanup.
+    shell.set_session_storage("twfwb://lab", "token", "tab2_secret");
+    assert_eq!(
+        shell.get_session_storage("twfwb://lab", "token"),
+        Some("tab2_secret")
+    );
+    shell.switch_tab(0);
+    assert_eq!(shell.get_session_storage("twfwb://lab", "token"), None);
+    shell.close_tab(1);
+    assert_eq!(shell.tabs.len(), 1);
+
+    // Tab focus traversal across interactive links on twfwb://welcome.
+    shell.navigate("twfwb://welcome");
+    assert_eq!(
+        shell.handle_key_action(KeyAction::FocusNext),
+        ShellAction::Redraw
+    );
+    let first_focus = shell
+        .active()
+        .doc
+        .focused_node_info()
+        .expect("Tab focuses interactive element");
+    assert_eq!(
+        shell.handle_key_action(KeyAction::FocusNext),
+        ShellAction::Redraw
+    );
+    let second_focus = shell
+        .active()
+        .doc
+        .focused_node_info()
+        .expect("second Tab moves focus");
+    assert_ne!(first_focus.node_id, second_focus.node_id);
+    shell.handle_key_action(KeyAction::FocusPrev);
+    assert_eq!(
+        shell.active().doc.focused_node_info().map(|h| h.node_id),
+        Some(first_focus.node_id)
+    );
+}
+
+#[test]
+fn fixed_focus_does_not_yank_scroll_and_stale_download_event_preserves_state() {
+    let mut shell = BrowserShell::new("twfwb://welcome", 1024.0, 768.0);
+    let (cw, ch) = shell.layout_dimensions_for(1.0);
+    shell.tabs[0].doc = PageDocument::render_page(
+        r##"<!DOCTYPE html><html><body>
+        <div style="position: fixed; top: 0; left: 0;"><a href="#top">FixedHome</a></div>
+        <div style="height: 2400px;">Long content</div>
+        </body></html>"##,
+        "",
+        cw,
+        ch,
+    );
+    shell.last_mouse_pos = (300.0, CHROME_TOP_HEIGHT + 200.0);
+    shell.handle_scroll(-420.0);
+    let scrolled = shell.active().scroll_y;
+    assert!(scrolled > 350.0);
+
+    // Focusing an element inside a position: fixed bar must not yank scroll_y to 0.
+    shell.handle_key_action(KeyAction::FocusNext);
+    let hit = shell
+        .active()
+        .doc
+        .focused_node_info()
+        .expect("fixed link receives Tab focus");
+    assert_eq!(hit.href.as_deref(), Some("#top"));
+    assert!(shell.active().doc.is_node_fixed(hit.node_id));
+    assert!((shell.active().scroll_y - scrolled).abs() < 0.01);
+
+    // Stale-generation LoadPage -> DownloadCompleted must not clear newer is_loading or url.
+    shell.tabs[0].load_generation = 5;
+    shell.tabs[0].is_loading = true;
+    shell.tabs[0].url = "https://newer.example/page".to_string();
+    shell.tabs[0].pending_restore_url = Some((5, "https://stable.example/home".to_string()));
+    shell.address_input = "https://newer.example/page".to_string();
+
+    let stale_entry = crate::storage::DownloadEntry {
+        id: shell.storage.next_download_id(),
+        url: "https://old.example/file.zip".to_string(),
+        filename: "file.zip".to_string(),
+        saved_path: String::new(),
+        bytes: 12,
+        mime: "application/zip".to_string(),
+        status: crate::storage::DownloadStatus::Completed,
+        epoch_s: 0,
+        error: None,
+    };
+    shell.apply_network_events(vec![NetEvent::DownloadCompleted {
+        tab_id: shell.tabs[0].id,
+        generation: Some(4),
+        entry: stale_entry,
+    }]);
+    assert!(shell.active().is_loading);
+    assert_eq!(shell.active().url, "https://newer.example/page");
+    assert_eq!(shell.storage.downloads().len(), 1);
 }

@@ -1,25 +1,31 @@
+mod bookmarks_bar;
 mod chrome;
 mod context_menu;
 mod devtools;
+mod devtools_storage;
+mod downloads;
+mod focus;
 mod frame;
 mod input;
 mod navigation;
 #[cfg(test)]
 mod tests;
+mod view_source;
 
 pub use context_menu::{ContextMenuAction, ContextMenuItem, ContextMenuState};
 pub use devtools::{DevToolsState, DevToolsTab};
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use crate::engine::{PageDocument, PipelineMetrics, Rect, TextMatch};
 use crate::net::{self, DecodedImage, NetWorkerPool, NetworkLogEntry};
-use crate::storage::BrowserStorage;
+use crate::storage::{origin_for_url, BrowserStorage, MAX_WEB_STORAGE_KEYS_PER_ORIGIN};
 
 pub const TAB_BAR_HEIGHT: f32 = 34.0;
 pub const NAV_BAR_HEIGHT: f32 = 42.0;
 pub const CHROME_TOP_HEIGHT: f32 = TAB_BAR_HEIGHT + NAV_BAR_HEIGHT;
+pub const BOOKMARK_BAR_HEIGHT: f32 = 28.0;
 pub const STATUS_BAR_HEIGHT: f32 = 26.0;
 const MAX_CACHED_IMAGE_DIMS: usize = 512;
 const MAX_FAILED_IMAGES: usize = 512;
@@ -60,7 +66,13 @@ pub enum KeyAction {
     SelectAll,
     FindInPage,
     ToggleBookmark,
+    ToggleBookmarksBar,
     ToggleDevTools,
+    FocusNext,
+    FocusPrev,
+    ActivateFocused,
+    ViewSource,
+    OpenDownloads,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -75,6 +87,7 @@ pub struct TabState {
     pub is_loading: bool,
     pub title: String,
     pub url: String,
+    pub raw_html: String,
     pub history: Vec<String>,
     pub history_idx: usize,
     pub scroll_y: f32,
@@ -84,6 +97,8 @@ pub struct TabState {
     pub status_code: u16,
     pub layout_dirty: bool,
     pub image_sizes: HashMap<String, (u32, u32)>,
+    pub session_storage: BTreeMap<String, BTreeMap<String, String>>,
+    pub(super) pending_restore_url: Option<(u64, String)>,
 }
 
 impl TabState {
@@ -94,6 +109,7 @@ impl TabState {
             is_loading: false,
             title: "Loading...".to_string(),
             url: url.to_string(),
+            raw_html: String::new(),
             history: vec![url.to_string()],
             history_idx: 0,
             scroll_y: 0.0,
@@ -103,6 +119,8 @@ impl TabState {
             status_code: 200,
             layout_dirty: false,
             image_sizes: HashMap::new(),
+            session_storage: BTreeMap::new(),
+            pending_restore_url: None,
         }
     }
 
@@ -139,6 +157,8 @@ pub struct BrowserShell {
     pub devtools: DevToolsState,
     pub context_menu: Option<ContextMenuState>,
     pub network_log: VecDeque<NetworkLogEntry>,
+    pub show_bookmarks_bar: bool,
+    pub last_download_banner: Option<String>,
     pub(crate) pending_clipboard_text: Option<String>,
     dragging_selection: bool,
     drag_start_screen: (f32, f32),
@@ -198,6 +218,8 @@ impl BrowserShell {
             devtools: DevToolsState::default(),
             context_menu: None,
             network_log: VecDeque::new(),
+            show_bookmarks_bar: false,
+            last_download_banner: None,
             pending_clipboard_text: None,
             dragging_selection: false,
             drag_start_screen: (0.0, 0.0),
@@ -235,16 +257,60 @@ impl BrowserShell {
         (w, h)
     }
 
+    pub fn chrome_top_height(&self) -> f32 {
+        CHROME_TOP_HEIGHT + if self.show_bookmarks_bar { BOOKMARK_BAR_HEIGHT } else { 0.0 }
+    }
+
     /// Screen rectangle occupied by the rendered page viewport (excludes right-docked DevTools when open).
     pub fn page_viewport_rect(&self) -> Rect {
-        let h = (self.viewport_h - CHROME_TOP_HEIGHT - STATUS_BAR_HEIGHT).max(80.0);
+        let top = self.chrome_top_height();
+        let h = (self.viewport_h - top - STATUS_BAR_HEIGHT).max(80.0);
         let panel_w = if self.devtools.open {
             (self.viewport_w * 0.34).clamp(280.0, 440.0)
         } else {
             0.0
         };
         let w = (self.viewport_w - panel_w).max(160.0);
-        Rect::new(0.0, CHROME_TOP_HEIGHT, w, h)
+        Rect::new(0.0, top, w, h)
+    }
+
+    pub fn set_session_storage(&mut self, origin_or_url: &str, key: &str, value: &str) -> bool {
+        if key.is_empty() || key.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
+            return false;
+        }
+        let origin = origin_for_url(origin_or_url);
+        let map = self.tabs[self.active_tab]
+            .session_storage
+            .entry(origin)
+            .or_default();
+        if !map.contains_key(key) && map.len() >= MAX_WEB_STORAGE_KEYS_PER_ORIGIN {
+            return false;
+        }
+        map.insert(key.to_string(), value.to_string());
+        true
+    }
+
+    pub fn get_session_storage(&self, origin_or_url: &str, key: &str) -> Option<&str> {
+        let origin = origin_for_url(origin_or_url);
+        self.active()
+            .session_storage
+            .get(&origin)
+            .and_then(|m| m.get(key))
+            .map(String::as_str)
+    }
+
+    pub fn clear_session_storage(&mut self, origin_or_url: &str) {
+        let origin = origin_for_url(origin_or_url);
+        self.tabs[self.active_tab].session_storage.remove(&origin);
+    }
+
+    pub fn session_storage_entries(&self, origin_or_url: &str) -> Vec<(String, String)> {
+        let origin = origin_for_url(origin_or_url);
+        self.active()
+            .session_storage
+            .get(&origin)
+            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+            .unwrap_or_default()
     }
 
     pub(super) fn layout_dimensions_for(&self, zoom: f32) -> (f32, f32) {
@@ -432,7 +498,7 @@ impl BrowserShell {
         }
     }
 
-    fn sync_address_bar_to_active_tab(&mut self) {
+    pub(super) fn sync_address_bar_to_active_tab(&mut self) {
         self.address_input = self.tabs[self.active_tab].url.clone();
         self.cursor_byte_idx = self.address_input.len();
         self.address_focused = false;

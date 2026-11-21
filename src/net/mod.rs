@@ -1,5 +1,6 @@
 mod bench100k;
 mod builtin;
+mod download;
 pub mod encoding;
 mod fetch;
 mod lab;
@@ -11,6 +12,10 @@ mod worker;
 use std::fmt;
 
 pub use builtin::render_error_page;
+pub use download::{
+    download_url_to_dir, fetch_navigation_with_cookies, looks_like_download, save_download_to_dir,
+    DownloadFetchResult, FetchOutcome,
+};
 pub use encoding::{decode_css_bytes, decode_html_bytes, decode_plain_bytes};
 pub use fetch::{
     decode_image_rgba, fetch_bytes, fetch_bytes_with_cookies, fetch_external_stylesheets,

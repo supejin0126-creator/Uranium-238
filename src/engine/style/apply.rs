@@ -55,6 +55,7 @@ impl ComputedStyle {
             font_size: parent.font_size,
             bold: parent.bold,
             italic: parent.italic,
+            is_focused: false,
             line_height_px: parent.line_height_px,
             line_height_spec: parent.line_height_spec,
             text_align: parent.text_align,

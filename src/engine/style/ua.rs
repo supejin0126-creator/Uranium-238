@@ -148,7 +148,12 @@ pub(super) fn apply_ua_defaults(
                     Length::Px(3.0)
                 };
                 style.cursor = Cursor::Pointer;
-                set_uniform_border(style, 1.0, Color::rgb(100, 116, 139));
+                let border_col = if is_focused {
+                    Color::rgb(59, 130, 246)
+                } else {
+                    Color::rgb(100, 116, 139)
+                };
+                set_uniform_border(style, if is_focused { 2.0 } else { 1.0 }, border_col);
             } else {
                 style.display = Display::InlineBlock;
                 style.width = LengthOrAuto::Length(Length::Px(180.0));
@@ -297,6 +302,10 @@ pub(super) fn apply_ua_defaults(
                 style.color = Color::rgb(37, 99, 235);
                 style.text_decoration = TextDecoration::Underline;
                 style.cursor = Cursor::Pointer;
+                if is_focused {
+                    set_uniform_border(style, 2.0, Color::rgb(59, 130, 246));
+                    style.border_radius = Length::Px(3.0);
+                }
             }
         }
         "button" => {
