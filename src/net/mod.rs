@@ -3,6 +3,7 @@ mod builtin;
 mod download;
 pub mod encoding;
 mod fetch;
+mod js_lab;
 mod lab;
 #[cfg(test)]
 mod tests;

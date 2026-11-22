@@ -198,6 +198,7 @@ impl BrowserShell {
         // 2. Nav / Address bar clicks
         if (TAB_BAR_HEIGHT..CHROME_TOP_HEIGHT).contains(&y) {
             self.find_focused = false;
+            self.devtools.console_focused = false;
             let layout = self.compute_chrome_layout();
             if layout.back_rect.contains(x, y) {
                 self.go_back();
@@ -251,6 +252,7 @@ impl BrowserShell {
             self.address_focused = false;
             self.address_selected_all = false;
             self.find_focused = false;
+            self.devtools.console_focused = false;
             return self.handle_bookmarks_bar_click(x, y);
         }
 
@@ -258,6 +260,7 @@ impl BrowserShell {
         if self.find_bar_open && self.find_bar_rect().contains(x, y) {
             self.address_focused = false;
             self.address_selected_all = false;
+            self.devtools.console_focused = false;
             let fb = self.find_bar_layout();
             if fb.prev_rect.contains(x, y) {
                 self.step_find_match(-1);
@@ -283,31 +286,8 @@ impl BrowserShell {
             return self.handle_devtools_click(x, y);
         }
 
-        // 5. Page content clicks (links, form controls, focus)
-        self.address_focused = false;
-        self.address_selected_all = false;
-        self.find_focused = false;
-        if let Some(hit) = self.hit_test_at_screen(x, y) {
-            if let Some(href) = hit.href {
-                let dl_override = Self::link_download_override(&self.active().raw_html, &href);
-                self.follow_or_download_link(&href, dl_override);
-                return ShellAction::Redraw;
-            }
-
-            let node_id = hit.node_id;
-            let submission = {
-                let tab = &mut self.tabs[self.active_tab];
-                tab.doc.focus_node(Some(node_id));
-                let _ = tab.doc.activate_control(node_id);
-                tab.doc.submit_form_for_node(node_id)
-            };
-            if let Some(sub) = submission {
-                self.submit_form(sub);
-            }
-            return ShellAction::Redraw;
-        }
-        self.tabs[self.active_tab].doc.focus_node(None);
-        ShellAction::Redraw
+        // 5. Page content clicks (JS click/change/submit events, links, form controls, focus)
+        self.handle_page_click(x, y)
     }
 
     pub fn handle_text_input(&mut self, text: &str) -> ShellAction {
@@ -337,6 +317,11 @@ impl BrowserShell {
             return ShellAction::Redraw;
         }
 
+        if self.devtools_console_is_focused() {
+            self.devtools.console_input.push_str(&clean);
+            return ShellAction::Redraw;
+        }
+
         if self.active().doc.focused_is_text_input() {
             let mut changed = false;
             for ch in clean.chars() {
@@ -345,6 +330,7 @@ impl BrowserShell {
                 }
             }
             if changed {
+                self.notify_focused_text_input_changed();
                 return ShellAction::Redraw;
             }
         }
@@ -367,6 +353,7 @@ impl BrowserShell {
         match action {
             KeyAction::FocusAddress => {
                 self.find_focused = false;
+                self.devtools.console_focused = false;
                 self.tabs[self.active_tab].doc.focus_node(None);
                 self.address_focused = true;
                 self.address_selected_all = true;
@@ -376,6 +363,7 @@ impl BrowserShell {
             KeyAction::FindInPage => {
                 self.address_focused = false;
                 self.address_selected_all = false;
+                self.devtools.console_focused = false;
                 self.tabs[self.active_tab].doc.focus_node(None);
                 self.find_bar_open = true;
                 self.find_focused = true;
@@ -452,12 +440,20 @@ impl BrowserShell {
                     self.step_find_match(1);
                     return ShellAction::Redraw;
                 }
+                if self.devtools_console_is_focused() {
+                    return self.eval_devtools_console_input();
+                }
                 if self.active().doc.focused_is_text_input() {
+                    let nid = self.active().doc.focused_node_info().map(|h| h.node_id);
                     if let Some(sub) = self.tabs[self.active_tab]
                         .doc
                         .handle_focused_key(InputKey::Enter)
                     {
-                        self.submit_form(sub);
+                        if let Some(id) = nid {
+                            self.submit_form_with_js_event(id, sub);
+                        } else {
+                            self.submit_form(sub);
+                        }
                     }
                     return ShellAction::Redraw;
                 }
@@ -520,6 +516,9 @@ impl BrowserShell {
     fn forward_focused_input_key(&mut self, key: InputKey) -> ShellAction {
         if self.active().doc.focused_is_text_input() {
             let _ = self.tabs[self.active_tab].doc.handle_focused_key(key);
+            if matches!(key, InputKey::Backspace | InputKey::Delete) {
+                self.notify_focused_text_input_changed();
+            }
             ShellAction::Redraw
         } else {
             ShellAction::None
@@ -551,6 +550,10 @@ impl BrowserShell {
             }
             return ShellAction::None;
         }
+        if self.devtools_console_is_focused() {
+            self.devtools.console_input.pop();
+            return ShellAction::Redraw;
+        }
         self.forward_focused_input_key(InputKey::Backspace)
     }
 
@@ -568,6 +571,10 @@ impl BrowserShell {
                 return ShellAction::Redraw;
             }
             return ShellAction::None;
+        }
+        if self.devtools_console_is_focused() {
+            self.devtools.console_input.clear();
+            return ShellAction::Redraw;
         }
         self.forward_focused_input_key(InputKey::Delete)
     }

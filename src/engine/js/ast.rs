@@ -1,0 +1,160 @@
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stmt {
+    Block(Vec<Stmt>),
+    VarDecl {
+        decls: Vec<(String, Option<Expr>)>,
+    },
+    FuncDecl {
+        name: String,
+        params: Vec<String>,
+        body: Vec<Stmt>,
+    },
+    If {
+        cond: Expr,
+        then_branch: Box<Stmt>,
+        else_branch: Option<Box<Stmt>>,
+    },
+    While {
+        cond: Expr,
+        body: Box<Stmt>,
+    },
+    For {
+        init: Option<Box<Stmt>>,
+        cond: Option<Expr>,
+        step: Option<Expr>,
+        body: Box<Stmt>,
+    },
+    ForOf {
+        var_name: String,
+        iterable: Expr,
+        body: Box<Stmt>,
+        is_in: bool,
+    },
+    Return(Option<Expr>),
+    Break,
+    Continue,
+    TryCatch {
+        try_body: Vec<Stmt>,
+        catch_param: Option<String>,
+        catch_body: Vec<Stmt>,
+        finally_body: Option<Vec<Stmt>>,
+    },
+    Throw(Expr),
+    Expr(Expr),
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TemplateExprPart {
+    Lit(String),
+    Expr(Box<Expr>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp {
+    Neg,
+    Pos,
+    Not,
+    Typeof,
+    Void,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateOp {
+    Inc,
+    Dec,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Pow,
+    Eq,
+    StrictEq,
+    Ne,
+    StrictNe,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+    Nullish,
+    In,
+    Instanceof,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssignOp {
+    Assign,
+    AddAssign,
+    SubAssign,
+    MulAssign,
+    DivAssign,
+    RemAssign,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Expr {
+    Number(f64),
+    Str(String),
+    Bool(bool),
+    Null,
+    Undefined,
+    This,
+    Ident(String),
+    Template(Vec<TemplateExprPart>),
+    Array(Vec<Expr>),
+    Object(Vec<(String, Expr)>),
+    Func {
+        name: Option<String>,
+        params: Vec<String>,
+        body: Vec<Stmt>,
+    },
+    Member {
+        obj: Box<Expr>,
+        prop: String,
+        optional: bool,
+    },
+    Index {
+        obj: Box<Expr>,
+        index: Box<Expr>,
+        optional: bool,
+    },
+    Call {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+    },
+    New {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+    },
+    Unary {
+        op: UnaryOp,
+        expr: Box<Expr>,
+    },
+    Update {
+        op: UpdateOp,
+        target: Box<Expr>,
+        prefix: bool,
+    },
+    Binary {
+        op: BinOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    Assign {
+        op: AssignOp,
+        target: Box<Expr>,
+        value: Box<Expr>,
+    },
+    Ternary {
+        cond: Box<Expr>,
+        then_expr: Box<Expr>,
+        else_expr: Box<Expr>,
+    },
+}

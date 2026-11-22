@@ -158,6 +158,14 @@ impl BrowserStorage {
         self.web_storage.clear_origin(origin_or_url);
     }
 
+    pub fn replace_local_origin(
+        &mut self,
+        origin_or_url: &str,
+        entries: impl IntoIterator<Item = (String, String)>,
+    ) {
+        self.web_storage.replace_origin(origin_or_url, entries);
+    }
+
     pub fn clear_all_local(&mut self) {
         self.web_storage.clear_all();
     }

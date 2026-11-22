@@ -105,6 +105,40 @@ impl WebStorageStore {
         }
     }
 
+    /// Replaces all keys for `origin_or_url` in memory and performs at most one atomic disk save.
+    pub fn replace_origin(
+        &mut self,
+        origin_or_url: &str,
+        entries: impl IntoIterator<Item = (String, String)>,
+    ) {
+        let origin = normalize_origin_arg(origin_or_url);
+        if origin.is_empty() || has_ctrl(&origin) {
+            return;
+        }
+        let mut next = BTreeMap::new();
+        for (k, v) in entries {
+            if k.is_empty() || has_ctrl(&k) || v.bytes().any(|b| b == 0) {
+                continue;
+            }
+            if !next.contains_key(&k) && next.len() >= MAX_WEB_STORAGE_KEYS_PER_ORIGIN {
+                break;
+            }
+            next.insert(k, v);
+        }
+        let changed = if next.is_empty() {
+            self.origins.remove(&origin).is_some()
+        } else {
+            let differs = self.origins.get(&origin) != Some(&next);
+            if differs {
+                self.origins.insert(origin, next);
+            }
+            differs
+        };
+        if changed {
+            self.save();
+        }
+    }
+
     pub fn clear_all(&mut self) {
         if !self.origins.is_empty() {
             self.origins.clear();

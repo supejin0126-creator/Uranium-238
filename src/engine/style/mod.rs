@@ -5,6 +5,7 @@ mod ua;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use matcher::query_selector_dom;
 pub use matcher::{hover_chain_could_match, hover_chain_could_match_with_state};
 
 use std::collections::{HashMap, HashSet};

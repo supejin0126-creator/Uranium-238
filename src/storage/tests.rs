@@ -164,6 +164,14 @@ fn web_storage_origin_scoping_persistence_and_download_sanitization() {
         sanitize_download_filename("https://example.com/...", None, Some("../override:name.txt")),
         "override_name.txt"
     );
+    assert_eq!(
+        sanitize_download_filename("https://example.com/con.txt", None, None),
+        "_con.txt"
+    );
+    assert_eq!(
+        sanitize_download_filename("https://example.com/file", None, Some("LPT1")),
+        "_LPT1"
+    );
 
     let mut dir = env::temp_dir();
     dir.push(format!(
@@ -180,6 +188,19 @@ fn web_storage_origin_scoping_persistence_and_download_sanitization() {
         assert!(!store.set_local("https://a.example/", "bad\nkey", "v"));
         assert_eq!(store.get_local("https://a.example/other", "theme"), Some("dark\t1\nline"));
         assert_eq!(store.get_local("https://b.example/", "theme"), Some("light"));
+
+        // Batch replace_local_origin validates keys/values and saves in one atomic write.
+        store.replace_local_origin(
+            "https://c.example/path",
+            vec![
+                ("k1".to_string(), "v1".to_string()),
+                ("bad\nkey".to_string(), "skip".to_string()),
+                ("k2".to_string(), "v2".to_string()),
+            ],
+        );
+        assert_eq!(store.get_local("https://c.example/", "k1"), Some("v1"));
+        assert_eq!(store.get_local("https://c.example/", "k2"), Some("v2"));
+        assert_eq!(store.get_local("https://c.example/", "bad\nkey"), None);
 
         let dl_dir = dir.join("downloads");
         let p1 = unique_download_path(&dl_dir, "archive.zip");

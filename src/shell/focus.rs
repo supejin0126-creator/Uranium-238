@@ -8,6 +8,7 @@ impl BrowserShell {
         self.address_focused = false;
         self.address_selected_all = false;
         self.find_focused = false;
+        self.devtools.console_focused = false;
         self.context_menu = None;
         let focused = self.tabs[self.active_tab].doc.focus_next_interactive(backwards);
         if focused {
@@ -39,26 +40,29 @@ impl BrowserShell {
         let Some(hit) = self.active().doc.focused_node_info() else {
             return ShellAction::None;
         };
+        let nid = hit.node_id;
+        let click_res = self.dispatch_js_event_and_sync(nid, "click");
+        if click_res.prevent_default {
+            return ShellAction::Redraw;
+        }
         if let Some(href) = hit.href {
-            let dl_override = Self::link_download_override(&self.active().raw_html, &href);
+            let dl_override = self.link_download_override(nid);
             self.follow_or_download_link(&href, dl_override);
             return ShellAction::Redraw;
         }
-        let nid = hit.node_id;
-        let sub = {
-            let tab = &mut self.tabs[self.active_tab];
-            let _ = tab.doc.activate_control(nid);
-            tab.doc.submit_form_for_node(nid)
-        };
-        if let Some(form_sub) = sub {
-            self.submit_form(form_sub);
+        let activated = self.tabs[self.active_tab].doc.activate_control(nid);
+        if activated {
+            let _ = self.dispatch_js_event_and_sync(nid, "input");
+            let _ = self.dispatch_js_event_and_sync(nid, "change");
         }
+        let _ = self.try_submit_form_for_node_with_js(nid);
         ShellAction::Redraw
     }
 
     pub(super) fn handle_space_activate(&mut self) -> ShellAction {
         if self.address_focused
             || (self.find_bar_open && self.find_focused)
+            || self.devtools_console_is_focused()
             || self.active().doc.focused_is_text_input()
         {
             return self.handle_text_input(" ");
@@ -67,17 +71,16 @@ impl BrowserShell {
             return self.handle_key_action(KeyAction::PageDown);
         };
         let nid = hit.node_id;
-        let (activated, sub) = {
-            let tab = &mut self.tabs[self.active_tab];
-            let act = tab.doc.activate_control(nid);
-            let sub = tab.doc.submit_form_for_node(nid);
-            (act, sub)
-        };
-        if let Some(form_sub) = sub {
-            self.submit_form(form_sub);
+        let act = self.tabs[self.active_tab].doc.activate_control(nid);
+        let click_res = self.dispatch_js_event_and_sync(nid, "click");
+        if click_res.prevent_default {
             return ShellAction::Redraw;
         }
-        if activated {
+        if act {
+            let _ = self.dispatch_js_event_and_sync(nid, "input");
+            let _ = self.dispatch_js_event_and_sync(nid, "change");
+        }
+        if self.try_submit_form_for_node_with_js(nid) || act || click_res.handled {
             ShellAction::Redraw
         } else {
             self.handle_key_action(KeyAction::PageDown)

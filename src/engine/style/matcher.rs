@@ -346,3 +346,63 @@ fn matches_compound(
     }
     true
 }
+
+/// Evaluates `selector_str` against all descendants of `scope_root` in document order.
+pub(crate) fn query_selector_dom(
+    dom: &DomTree,
+    scope_root: NodeId,
+    selector_str: &str,
+    first_only: bool,
+    checked: &HashSet<NodeId>,
+    focused: Option<NodeId>,
+) -> Vec<NodeId> {
+    let selectors = crate::engine::css::parse_selector_list(selector_str);
+    if selectors.is_empty() {
+        return Vec::new();
+    }
+    let empty_sheet = Stylesheet::default();
+    let ctx = StyleContext {
+        dom,
+        stylesheet: &empty_sheet,
+        vw: 1280.0,
+        vh: 800.0,
+        hovered_chain: Vec::new(),
+        focused,
+        checked,
+        force_hover: false,
+    };
+    let mut out = Vec::new();
+    let mut stack: Vec<(NodeId, usize)> = Vec::new();
+    push_children_indexed(dom, scope_root, &mut stack);
+    while let Some((nid, elem_idx)) = stack.pop() {
+        if elem_idx > 0
+            && selectors
+                .iter()
+                .any(|sel| selector_matches(&ctx, &[], nid, elem_idx, sel))
+        {
+            out.push(nid);
+            if first_only {
+                return out;
+            }
+        }
+        push_children_indexed(dom, nid, &mut stack);
+    }
+    out
+}
+
+#[inline]
+fn push_children_indexed(dom: &DomTree, parent: NodeId, stack: &mut Vec<(NodeId, usize)>) {
+    let start = stack.len();
+    let mut elem_idx = 0usize;
+    let mut ch = dom.node(parent).first_child;
+    while let Some(cid) = ch {
+        if dom.node(cid).as_element().is_some() {
+            elem_idx += 1;
+            stack.push((cid, elem_idx));
+        } else {
+            stack.push((cid, 0));
+        }
+        ch = dom.node(cid).next_sibling;
+    }
+    stack[start..].reverse();
+}

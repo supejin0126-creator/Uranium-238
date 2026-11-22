@@ -98,6 +98,7 @@ pub(super) fn builtin_page(page: &str) -> Option<String> {
         "bench-100k" => Some(super::bench100k::build_bench_100k_html()),
         "arch" => Some(BUILTIN_ARCH_HTML.to_string()),
         "lab" => Some(super::lab::BUILTIN_LAB_HTML.to_string()),
+        "js-lab" => Some(super::js_lab::BUILTIN_JS_LAB_HTML.to_string()),
         "search" => Some(build_search_html(query_raw)),
         _ => None,
     }
@@ -145,6 +146,11 @@ fn build_search_html(query: &str) -> String {
             "twfwb://lab",
             "tWFWB Modern CSS Lab",
             "CSS Grid, calc(), linear-gradient, box-shadow, inline SVG, inner scroll, checkbox/radio/select",
+        ),
+        (
+            "twfwb://js-lab",
+            "tWFWB JavaScript Engine Lab",
+            "Custom Rust JS VM, DOM/Event bindings, reactive counter, Todo app, localStorage & Console REPL",
         ),
         (
             "twfwb://bench",
@@ -456,6 +462,7 @@ const BUILTIN_WELCOME_HTML: &str = r#"<!DOCTYPE html>
       <a class="btn" href="twfwb://bench">성능 벤치마크 페이지 (Benchmark)</a>
       <a class="btn-secondary" href="twfwb://bench-100k">100k DOM 스트레스 (100k Nodes)</a>
       <a class="btn-secondary" href="twfwb://lab">Modern CSS 랩 (Grid/SVG/Forms)</a>
+      <a class="btn-secondary" href="twfwb://js-lab">JS 엔진 랩 (JS Lab)</a>
       <a class="btn-secondary" href="twfwb://arch">엔진 아키텍처 (Architecture)</a>
       <a class="btn-secondary" href="twfwb://bookmarks">★ 북마크 (Bookmarks)</a>
       <a class="btn-secondary" href="twfwb://history">방문 기록 (History)</a>

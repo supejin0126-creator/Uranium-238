@@ -75,12 +75,45 @@ pub fn sanitize_download_filename(
         sanitized.push(if forbidden { '_' } else { ch });
     }
     let trimmed = sanitized.trim_matches(|c: char| c.is_whitespace() || c == '.');
-    let safe = if trimmed.is_empty() || trimmed == ".." || trimmed == "." {
+    let safe: String = if trimmed.is_empty() || trimmed == ".." || trimmed == "." {
         "download.bin".to_string()
     } else {
         trimmed.chars().take(120).collect()
     };
-    safe
+    if is_windows_reserved_device_name(&safe) {
+        format!("_{safe}")
+    } else {
+        safe
+    }
+}
+
+fn is_windows_reserved_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim();
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
 }
 
 /// Chooses a non-colliding file path inside `dir` (appending ` (1)`, ` (2)`, etc. when needed).

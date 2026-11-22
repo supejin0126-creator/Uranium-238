@@ -2,6 +2,7 @@ mod bookmarks_bar;
 mod chrome;
 mod context_menu;
 mod devtools;
+mod devtools_console;
 mod devtools_storage;
 mod downloads;
 mod focus;

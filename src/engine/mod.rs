@@ -5,6 +5,7 @@ pub mod dom;
 mod forms;
 pub mod html;
 mod inspect;
+pub mod js;
 pub mod layout;
 pub mod style;
 mod types;
@@ -13,8 +14,8 @@ mod types;
 mod tests;
 
 pub use types::{
-    Color, DisplayCommand, DomInspectNode, FormSubmission, HitTestResult, InputKey, NodeInspection,
-    PipelineMetrics, Rect, TextMatch,
+    Color, ConsoleEntry, ConsoleLevel, DisplayCommand, DomInspectNode, FormSubmission,
+    HitTestResult, InputKey, JsEventResult, NodeInspection, PipelineMetrics, Rect, TextMatch,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -56,6 +57,12 @@ pub struct PageDocument {
     scroll_offsets: HashMap<NodeId, f32>,
     hovered_node: Option<NodeId>,
     focused_node: Option<NodeId>,
+    extra_css: String,
+    js_runtime: Option<js::JsRuntime>,
+    local_storage: HashMap<String, String>,
+    session_storage: HashMap<String, String>,
+    storage_dirty: bool,
+    console_logs: Vec<ConsoleEntry>,
 }
 
 impl PageDocument {
@@ -65,14 +72,57 @@ impl PageDocument {
         viewport_width: f32,
         viewport_height: f32,
     ) -> Self {
+        Self::render_page_with_storage(
+            html,
+            extra_css,
+            viewport_width,
+            viewport_height,
+            HashMap::new(),
+            HashMap::new(),
+        )
+    }
+
+    /// Render page providing initial origin-scoped `localStorage` and tab `sessionStorage` maps
+    /// for inline `<script>` execution.
+    pub fn render_page_with_storage(
+        html: &str,
+        extra_css: &str,
+        viewport_width: f32,
+        viewport_height: f32,
+        mut local_storage: HashMap<String, String>,
+        mut session_storage: HashMap<String, String>,
+    ) -> Self {
         let total_start = Instant::now();
 
         let t_html = Instant::now();
-        let dom = parse_html(html);
+        let mut dom = parse_html(html);
         let html_parse_us = t_html.elapsed().as_micros() as u64;
 
+        let (mut form_values, mut checked_nodes, mut select_values) = init_forms_and_controls(&dom);
+        let mut focused_node = None;
+        let mut storage_dirty = false;
+        let mut console_logs = Vec::new();
+        let mut js_runtime = None;
+
+        if contains_ci(html, "<script") {
+            let mut rt = js::JsRuntime::new();
+            let mut host = js::vm::HostContext {
+                dom: &mut dom,
+                form_values: &mut form_values,
+                checked_nodes: &mut checked_nodes,
+                select_values: &mut select_values,
+                focused_node: &mut focused_node,
+                local_storage: &mut local_storage,
+                session_storage: &mut session_storage,
+                storage_dirty: &mut storage_dirty,
+                console_logs: &mut console_logs,
+                dom_mutated: false,
+            };
+            rt.run_inline_scripts(&mut host);
+            js_runtime = Some(rt);
+        }
+
         let title = dom.extract_title();
-        let (form_values, checked_nodes, select_values) = init_forms_and_controls(&dom);
 
         let t_css = Instant::now();
         let mut combined_css = dom.extract_styles();
@@ -92,7 +142,7 @@ impl PageDocument {
             viewport_width,
             viewport_height,
             None,
-            None,
+            focused_node,
             &checked_nodes,
         );
         let style_us = t_style.elapsed().as_micros() as u64;
@@ -107,7 +157,7 @@ impl PageDocument {
             viewport_height,
             &image_sizes,
             &form_values,
-            None,
+            focused_node,
             &checked_nodes,
             &select_values,
         );
@@ -147,7 +197,13 @@ impl PageDocument {
             select_values,
             scroll_offsets,
             hovered_node: None,
-            focused_node: None,
+            focused_node,
+            extra_css: extra_css.to_owned(),
+            js_runtime,
+            local_storage,
+            session_storage,
+            storage_dirty,
+            console_logs,
         }
     }
 

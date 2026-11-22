@@ -378,13 +378,9 @@ impl BrowserShell {
         content_h: f32,
     ) {
         let mut doc =
-            PageDocument::render_page(&html, &extra_css, content_w.max(100.0), content_h.max(100.0));
+            self.render_doc_with_tab_storage(tab_idx, &final_url, &html, &extra_css, content_w, content_h);
         let doc_title = doc.title().trim().to_string();
-        let title = if doc_title.is_empty() {
-            final_url.clone()
-        } else {
-            doc_title
-        };
+        let title = if doc_title.is_empty() { final_url.clone() } else { doc_title };
 
         let mut cached_sizes = HashMap::new();
         for src in doc.extract_image_sources() {
@@ -419,6 +415,7 @@ impl BrowserShell {
         } else if let Some(slot) = tab.history.get_mut(tab.history_idx) {
             *slot = final_url.clone();
         }
+        self.sync_tab_js_storage_if_dirty(tab_idx);
 
         if status_code < 400
             && !final_url.eq_ignore_ascii_case("twfwb://history")

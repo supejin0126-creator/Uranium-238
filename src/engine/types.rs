@@ -187,3 +187,24 @@ pub struct NodeInspection {
     pub border: [f32; 4],
     pub computed_styles: Vec<(String, String)>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsoleLevel {
+    Log,
+    Info,
+    Warn,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsoleEntry {
+    pub level: ConsoleLevel,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct JsEventResult {
+    pub handled: bool,
+    pub prevent_default: bool,
+    pub mutated: bool,
+}

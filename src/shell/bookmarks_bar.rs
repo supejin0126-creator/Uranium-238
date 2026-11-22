@@ -44,6 +44,7 @@ impl BrowserShell {
             sources = vec![
                 ("twfwb://welcome".to_string(), "Welcome".to_string()),
                 ("twfwb://lab".to_string(), "CSS Lab".to_string()),
+                ("twfwb://js-lab".to_string(), "JS Lab".to_string()),
                 ("twfwb://bench-100k".to_string(), "100k Bench".to_string()),
                 ("twfwb://downloads".to_string(), "Downloads".to_string()),
             ];

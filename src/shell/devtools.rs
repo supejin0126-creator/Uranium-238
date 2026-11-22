@@ -10,6 +10,7 @@ pub enum DevToolsTab {
     Elements,
     Network,
     Storage,
+    Console,
 }
 
 #[derive(Debug, Clone)]
@@ -19,6 +20,10 @@ pub struct DevToolsState {
     pub selected_node: Option<usize>,
     pub dom_scroll_rows: usize,
     pub network_scroll_rows: usize,
+    pub console_scroll_rows: usize,
+    pub console_input: String,
+    pub console_focused: bool,
+    pub console_results: Vec<(String, Result<String, String>)>,
 }
 
 impl Default for DevToolsState {
@@ -29,6 +34,10 @@ impl Default for DevToolsState {
             selected_node: None,
             dom_scroll_rows: 0,
             network_scroll_rows: 0,
+            console_scroll_rows: 0,
+            console_input: String::new(),
+            console_focused: false,
+            console_results: Vec::new(),
         }
     }
 }
@@ -38,6 +47,7 @@ struct DevToolsLayout {
     tab_elements: Rect,
     tab_network: Rect,
     tab_storage: Rect,
+    tab_console: Rect,
     close_btn: Rect,
     clear_cookies_btn: Option<Rect>,
     clear_history_btn: Option<Rect>,
@@ -88,22 +98,38 @@ impl BrowserShell {
         };
         if layout.close_btn.contains(x, y) {
             self.devtools.open = false;
+            self.devtools.console_focused = false;
             self.relayout_active_for_viewport_change();
             return ShellAction::Redraw;
         }
         if layout.tab_elements.contains(x, y) {
             self.devtools.active_tab = DevToolsTab::Elements;
+            self.devtools.console_focused = false;
             return ShellAction::Redraw;
         }
         if layout.tab_network.contains(x, y) {
             self.devtools.active_tab = DevToolsTab::Network;
+            self.devtools.console_focused = false;
             return ShellAction::Redraw;
         }
         if layout.tab_storage.contains(x, y) {
             self.devtools.active_tab = DevToolsTab::Storage;
+            self.devtools.console_focused = false;
+            return ShellAction::Redraw;
+        }
+        if layout.tab_console.contains(x, y) {
+            self.devtools.active_tab = DevToolsTab::Console;
+            self.devtools.console_focused = true;
+            self.tabs[self.active_tab].doc.focus_node(None);
             return ShellAction::Redraw;
         }
 
+        let body_rect = Rect::new(
+            layout.panel.x + 1.0,
+            layout.panel.y + DEVTOOLS_HEADER_H,
+            (layout.panel.width - 2.0).max(10.0),
+            (layout.panel.height - DEVTOOLS_HEADER_H).max(10.0),
+        );
         match self.devtools.active_tab {
             DevToolsTab::Elements => {
                 let (tree_rect, _) = elements_split_rects(layout.panel);
@@ -132,6 +158,9 @@ impl BrowserShell {
                     return res;
                 }
             }
+            DevToolsTab::Console => {
+                return self.handle_devtools_console_click(body_rect, x, y);
+            }
             DevToolsTab::Network => {}
         }
         ShellAction::Redraw
@@ -159,6 +188,9 @@ impl BrowserShell {
                     self.devtools.network_scroll_rows = next;
                     return ShellAction::Redraw;
                 }
+            }
+            DevToolsTab::Console => {
+                return self.handle_devtools_console_scroll(step);
             }
             DevToolsTab::Storage => {}
         }
@@ -272,6 +304,12 @@ impl BrowserShell {
             "Storage",
             self.devtools.active_tab == DevToolsTab::Storage,
         );
+        draw_tab_btn(
+            cmds,
+            layout.tab_console,
+            "Console",
+            self.devtools.active_tab == DevToolsTab::Console,
+        );
         draw_tab_btn(cmds, layout.close_btn, "x", false);
 
         let body_rect = Rect::new(
@@ -285,6 +323,7 @@ impl BrowserShell {
             DevToolsTab::Elements => self.append_devtools_elements(cmds, panel),
             DevToolsTab::Network => self.append_devtools_network(cmds, body_rect),
             DevToolsTab::Storage => self.append_devtools_storage(cmds, &layout),
+            DevToolsTab::Console => self.append_devtools_console_panel(cmds, body_rect),
         }
         cmds.push(DisplayCommand::PopClip);
     }
@@ -506,13 +545,15 @@ impl BrowserShell {
 
     fn compute_devtools_layout(&self) -> Option<DevToolsLayout> {
         let panel = self.devtools_panel_rect()?;
-        let tab_w = 72.0;
+        let tab_w = ((panel.width - 44.0) / 4.0).clamp(58.0, 66.0);
+        let gap = 3.0;
         let ty = panel.y + 4.0;
         let th = DEVTOOLS_HEADER_H - 8.0;
         let tab_elements = Rect::new(panel.x + 6.0, ty, tab_w, th);
-        let tab_network = Rect::new(tab_elements.x + tab_w + 4.0, ty, tab_w, th);
-        let tab_storage = Rect::new(tab_network.x + tab_w + 4.0, ty, tab_w, th);
-        let close_btn = Rect::new(panel.x + panel.width - 28.0, ty, 22.0, th);
+        let tab_network = Rect::new(tab_elements.x + tab_w + gap, ty, tab_w, th);
+        let tab_storage = Rect::new(tab_network.x + tab_w + gap, ty, tab_w, th);
+        let tab_console = Rect::new(tab_storage.x + tab_w + gap, ty, tab_w, th);
+        let close_btn = Rect::new(panel.x + panel.width - 26.0, ty, 20.0, th);
 
         let (clear_cookies_btn, clear_history_btn, clear_storage_btn) =
             if self.devtools.active_tab == DevToolsTab::Storage {
@@ -526,6 +567,7 @@ impl BrowserShell {
             tab_elements,
             tab_network,
             tab_storage,
+            tab_console,
             close_btn,
             clear_cookies_btn,
             clear_history_btn,

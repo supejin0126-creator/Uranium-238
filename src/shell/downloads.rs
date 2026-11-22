@@ -1,7 +1,6 @@
 use std::env;
 use std::path::PathBuf;
 
-use crate::engine::html::parse_html;
 use crate::net;
 use crate::storage::DownloadEntry;
 
@@ -119,40 +118,10 @@ impl BrowserShell {
         true
     }
 
-    /// Checks whether clicking `href` targets an `<a href="..." download>` element in `raw_html`.
-    pub(super) fn link_download_override(
-        raw_html: &str,
-        href: &str,
-    ) -> Option<Option<String>> {
-        if !contains_ascii_ci(raw_html, "download") {
-            return None;
-        }
-        let dom = parse_html(raw_html);
-        let mut stack = vec![dom.root];
-        while let Some(id) = stack.pop() {
-            if let Some(el) = dom.node(id).as_element() {
-                if el.tag == "a" && el.attr("href").is_some_and(|h| h.trim() == href.trim()) {
-                    if let Some(dl_val) = el.attr("download") {
-                        let name = dl_val.trim();
-                        return Some((!name.is_empty()).then(|| name.to_string()));
-                    }
-                }
-            }
-            let mut c = dom.node(id).last_child;
-            while let Some(cid) = c {
-                stack.push(cid);
-                c = dom.node(cid).prev_sibling;
-            }
-        }
-        None
+    /// O(1) lookup of `<a download>` attribute on `node_id` or its enclosing anchor.
+    pub(super) fn link_download_override(&self, node_id: usize) -> Option<Option<String>> {
+        let dl_val = self.active().doc.node_download_attr(node_id)?;
+        let name = dl_val.trim();
+        Some((!name.is_empty()).then(|| name.to_string()))
     }
-}
-
-fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
-    let h = haystack.as_bytes();
-    let n = needle.as_bytes();
-    if n.is_empty() || h.len() < n.len() {
-        return false;
-    }
-    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
 }

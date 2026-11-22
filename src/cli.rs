@@ -172,6 +172,16 @@ pub fn run_dump_layout(raw_url: &str) -> i32 {
         let html = store.render_history_html();
         let len = html.len();
         (normalized, html, 0, len)
+    } else if normalized.eq_ignore_ascii_case("twfwb://downloads") {
+        let store = BrowserStorage::open_default();
+        let html = store.render_downloads_html();
+        let len = html.len();
+        (normalized, html, 0, len)
+    } else if normalized.eq_ignore_ascii_case("twfwb://storage") {
+        let store = BrowserStorage::open_default();
+        let html = store.render_storage_html();
+        let len = html.len();
+        (normalized, html, 0, len)
     } else {
         match net::fetch_url(&normalized) {
             Ok(res) => (res.url, res.html, res.fetch_us, res.bytes),
