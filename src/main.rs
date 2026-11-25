@@ -29,6 +29,11 @@ fn main() {
         process::exit(exit_code);
     }
 
+    if args.iter().any(|a| a == "--bench-1m") {
+        let exit_code = cli::run_bench_1m(&args);
+        process::exit(exit_code);
+    }
+
     if let Some(pos) = args.iter().position(|a| a == "--dump-layout") {
         let url = args
             .get(pos + 1)
@@ -68,6 +73,7 @@ fn run_gui(initial_url: &str) -> Result<(), String> {
     let mut font_atlas = FontAtlas::new();
     let (lw, lh) = renderer.logical_size();
     let mut shell = BrowserShell::with_storage(initial_url, lw, lh, BrowserStorage::open_default());
+    shell.set_text_measurer(Some(font_atlas.text_measurer()));
     shell.enable_async_network(Some(Arc::new(move || {
         let _ = proxy.send_event(());
     })));

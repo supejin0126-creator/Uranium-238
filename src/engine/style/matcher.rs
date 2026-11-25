@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use super::StyleContext;
 use crate::engine::arena::NodeId;
 use crate::engine::css::{
-    AttrOp, Combinator, CompoundSelector, Declaration, PseudoClass, Selector, Stylesheet,
+    AttrOp, Combinator, CompoundSelector, Declaration, Property, PseudoClass, Selector, Stylesheet,
 };
 use crate::engine::dom::{DomTree, ElementData, NodeKind};
 
@@ -12,7 +12,9 @@ pub(super) struct IndexedSelector<'a> {
     pub(super) selector: &'a Selector,
     pub(super) declarations: &'a [Declaration],
     pub(super) source_order: usize,
-    pub(super) media_chain: &'a [usize],
+    pub(super) has_custom_vars: bool,
+    pub(super) has_font_size: bool,
+    pub(super) has_important: bool,
 }
 
 pub(super) struct RuleIndex<'a> {
@@ -20,23 +22,60 @@ pub(super) struct RuleIndex<'a> {
     by_class: HashMap<&'a str, Vec<IndexedSelector<'a>>>,
     by_tag: HashMap<&'a str, Vec<IndexedSelector<'a>>>,
     universal: Vec<IndexedSelector<'a>>,
+    pub(super) has_ancestor_nth_child: bool,
 }
 
 impl<'a> RuleIndex<'a> {
-    pub(super) fn build(stylesheet: &'a Stylesheet) -> Self {
+    pub(super) fn build_for_viewport(stylesheet: &'a Stylesheet, vw: f32, vh: f32) -> Self {
         let mut idx = Self {
             by_id: HashMap::new(),
             by_class: HashMap::new(),
             by_tag: HashMap::new(),
             universal: Vec::new(),
+            has_ancestor_nth_child: false,
         };
         for rule in &stylesheet.rules {
+            if !stylesheet.media_matches(&rule.media_chain, vw, vh) {
+                continue;
+            }
+            let mut has_custom_vars = false;
+            let mut has_font_size = false;
+            let mut has_important = false;
+            for d in &rule.declarations {
+                if d.important {
+                    has_important = true;
+                }
+                match d.property {
+                    Property::CustomVar { .. } => has_custom_vars = true,
+                    Property::FontSize(_) => has_font_size = true,
+                    Property::DeferredVar { ref prop, .. } if prop == "font-size" => {
+                        has_font_size = true;
+                    }
+                    _ => {}
+                }
+            }
             for sel in &rule.selectors {
+                if sel.segments.len() > 1 {
+                    for (_, comp) in &sel.segments[..sel.segments.len() - 1] {
+                        if comp.pseudos.iter().any(|p| {
+                            matches!(
+                                p,
+                                PseudoClass::NthChild(_, _)
+                                    | PseudoClass::FirstChild
+                                    | PseudoClass::LastChild
+                            )
+                        }) {
+                            idx.has_ancestor_nth_child = true;
+                        }
+                    }
+                }
                 let entry = IndexedSelector {
                     selector: sel,
                     declarations: &rule.declarations,
                     source_order: rule.source_order,
-                    media_chain: &rule.media_chain,
+                    has_custom_vars,
+                    has_font_size,
+                    has_important,
                 };
                 if let Some(subj) = sel.subject() {
                     if let Some(ref id) = subj.id {
@@ -99,12 +138,29 @@ pub fn hover_chain_could_match_with_state(
     focused: Option<NodeId>,
     checked: &HashSet<NodeId>,
 ) -> bool {
+    let mut hits = Vec::new();
+    collect_matching_hover_roots(dom, stylesheet, node, vw, vh, focused, checked, &mut hits);
+    !hits.is_empty()
+}
+
+/// Walks `node` and its element ancestors (including `body`/`html`), pushing into `out` ONLY
+/// those nodes that actually match a `:hover` selector segment under the active `@media` state.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn collect_matching_hover_roots(
+    dom: &DomTree,
+    stylesheet: &Stylesheet,
+    node: NodeId,
+    vw: f32,
+    vh: f32,
+    focused: Option<NodeId>,
+    checked: &HashSet<NodeId>,
+    out: &mut Vec<NodeId>,
+) {
     if stylesheet.hover_segments.is_empty() {
-        return false;
+        return;
     }
     let ctx = StyleContext {
         dom,
-        stylesheet,
         vw,
         vh,
         hovered_chain: Vec::new(),
@@ -128,14 +184,16 @@ pub fn hover_chain_could_match_with_state(
                             seg_idx,
                         )
                     {
-                        return true;
+                        if !out.contains(&nid) {
+                            out.push(nid);
+                        }
+                        break;
                     }
                 }
             }
         }
         cur = dom.node(nid).parent;
     }
-    false
 }
 
 pub(super) fn selector_matches(
@@ -360,10 +418,8 @@ pub(crate) fn query_selector_dom(
     if selectors.is_empty() {
         return Vec::new();
     }
-    let empty_sheet = Stylesheet::default();
     let ctx = StyleContext {
         dom,
-        stylesheet: &empty_sheet,
         vw: 1280.0,
         vh: 800.0,
         hovered_chain: Vec::new(),

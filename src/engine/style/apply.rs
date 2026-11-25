@@ -1,7 +1,15 @@
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
 
 use super::{ComputedStyle, StyleContext};
+
+static EMPTY_VARS: OnceLock<HashMap<String, String>> = OnceLock::new();
+
+#[inline]
+fn vars_map(opt: &Option<Arc<HashMap<String, String>>>) -> &HashMap<String, String> {
+    opt.as_deref()
+        .unwrap_or_else(|| EMPTY_VARS.get_or_init(HashMap::new))
+}
 use crate::engine::css::{
     expand_property_resolved, resolve_css_vars_fast, AlignItems, AlignSelf, BoxSizing, Declaration,
     Display, FlexDirection, FlexWrap, GridAutoRepeat, GridTemplate, GridTrack, GridTrackBound,
@@ -79,8 +87,33 @@ impl ComputedStyle {
             grid_template_rows: None,
             grid_column: Default::default(),
             grid_row: Default::default(),
-            custom_vars: Rc::clone(&parent.custom_vars),
+            custom_vars: parent.custom_vars.as_ref().map(Arc::clone),
         }
+    }
+
+    /// Lightweight inheritance for text/comment leaf nodes that never resolve CSS `var(...)`,
+    /// avoiding `Arc::clone` atomic traffic on text nodes.
+    #[inline]
+    pub(super) fn inherit_for_leaf(parent: &ComputedStyle, inline_opacity: f32) -> Self {
+        let mut st = Self {
+            cursor: parent.cursor,
+            color: parent.color,
+            effective_opacity: parent.effective_opacity,
+            inline_opacity,
+            font_size: parent.font_size,
+            bold: parent.bold,
+            italic: parent.italic,
+            line_height_px: parent.line_height_px,
+            line_height_spec: parent.line_height_spec,
+            text_align: parent.text_align,
+            text_decoration: parent.text_decoration,
+            white_space: parent.white_space,
+            visibility: parent.visibility,
+            list_style_type: parent.list_style_type,
+            ..Self::default()
+        };
+        st.custom_vars = None;
+        st
     }
 }
 
@@ -118,12 +151,13 @@ pub(super) fn propagate_body_background(dom: &DomTree, styles: &mut [ComputedSty
 pub(super) fn apply_custom_vars_from_decls(
     decls: &[Declaration],
     important: bool,
-    vars_rc: &mut Rc<HashMap<String, String>>,
+    vars_opt: &mut Option<Arc<HashMap<String, String>>>,
 ) {
     for d in decls {
         if d.important == important {
             if let Property::CustomVar { ref name, ref value } = d.property {
-                Rc::make_mut(vars_rc).insert(name.clone(), value.clone());
+                let map = Arc::make_mut(vars_opt.get_or_insert_with(|| Arc::new(HashMap::new())));
+                map.insert(name.clone(), value.clone());
             }
         }
     }
@@ -154,7 +188,7 @@ pub(super) fn apply_font_size_from_decls(
                 ref raw_val,
             } if prop == "font-size" => {
                 if let Some(resolved) =
-                    resolve_css_vars_fast(raw_val, &style.custom_vars, var_scratch)
+                    resolve_css_vars_fast(raw_val, vars_map(&style.custom_vars), var_scratch)
                 {
                     scratch.clear();
                     expand_property_resolved(prop, resolved, important, scratch);
@@ -196,7 +230,7 @@ pub(super) fn apply_decls_pass(
             } => {
                 if prop != "font-size" {
                     if let Some(resolved) =
-                        resolve_css_vars_fast(raw_val, &style.custom_vars, var_scratch)
+                        resolve_css_vars_fast(raw_val, vars_map(&style.custom_vars), var_scratch)
                     {
                         scratch.clear();
                         expand_property_resolved(prop, resolved, important, scratch);
@@ -449,4 +483,68 @@ fn apply_declaration(
         Property::GridColumn(gp) => style.grid_column = gp,
         Property::GridRow(gp) => style.grid_row = gp,
     }
+}
+
+/// Returns `true` when two `ComputedStyle`s produce identical layout geometry and
+/// cull bounds (differing at most in paint-only properties such as color, block
+/// background/border-color, opacity, decoration, visibility, or cursor).
+/// Changes to `box_shadow`, `is_focused`, or inline `BoxBg` visibility/radius
+/// return `false` so layout refreshes `CullBounds` and inline `BoxBg` fragments.
+#[inline]
+pub(crate) fn layout_affecting_props_equal(a: &ComputedStyle, b: &ComputedStyle) -> bool {
+    a.display == b.display
+        && a.box_sizing == b.box_sizing
+        && a.position == b.position
+        && a.z_index == b.z_index
+        && a.top == b.top
+        && a.right == b.right
+        && a.bottom == b.bottom
+        && a.left == b.left
+        && a.width == b.width
+        && a.height == b.height
+        && a.min_width == b.min_width
+        && a.max_width == b.max_width
+        && a.min_height == b.min_height
+        && a.max_height == b.max_height
+        && a.margin_top == b.margin_top
+        && a.margin_right == b.margin_right
+        && a.margin_bottom == b.margin_bottom
+        && a.margin_left == b.margin_left
+        && a.padding_top == b.padding_top
+        && a.padding_right == b.padding_right
+        && a.padding_bottom == b.padding_bottom
+        && a.padding_left == b.padding_left
+        && a.border_top_width == b.border_top_width
+        && a.border_right_width == b.border_right_width
+        && a.border_bottom_width == b.border_bottom_width
+        && a.border_left_width == b.border_left_width
+        && a.font_size == b.font_size
+        && a.bold == b.bold
+        && a.italic == b.italic
+        && a.line_height_px == b.line_height_px
+        && a.text_align == b.text_align
+        && a.text_overflow == b.text_overflow
+        && a.white_space == b.white_space
+        && a.overflow == b.overflow
+        && a.list_style_type == b.list_style_type
+        && a.flex_direction == b.flex_direction
+        && a.flex_wrap == b.flex_wrap
+        && a.justify_content == b.justify_content
+        && a.align_items == b.align_items
+        && a.align_self == b.align_self
+        && a.flex_grow == b.flex_grow
+        && a.flex_shrink == b.flex_shrink
+        && a.flex_basis == b.flex_basis
+        && a.row_gap == b.row_gap
+        && a.column_gap == b.column_gap
+        && a.grid_template_columns == b.grid_template_columns
+        && a.grid_template_rows == b.grid_template_rows
+        && a.grid_column == b.grid_column
+        && a.grid_row == b.grid_row
+        && a.box_shadow == b.box_shadow
+        && a.is_focused == b.is_focused
+        && (a.display != Display::Inline
+            || ((a.background_color.a > 0) == (b.background_color.a > 0)
+                && (a.border_color.a > 0) == (b.border_color.a > 0)
+                && a.border_radius == b.border_radius))
 }

@@ -1,5 +1,5 @@
 use super::geometry::resolve_len;
-use super::text::{char_advance, collect_inline_pieces_range, measure_text, InlinePiece};
+use super::text::{collect_inline_pieces_range, InlinePiece};
 use super::{layout_node, InlineFragment, LayoutBox, LayoutContext};
 use crate::engine::arena::NodeId;
 use crate::engine::css::{Length, TextAlign, WhiteSpace};
@@ -317,7 +317,7 @@ pub(super) fn layout_inline_range(
                     let mut chunk = String::new();
                     let mut chunk_w = 0.0_f32;
                     for ch in text.chars() {
-                        let cw = char_advance(ch, font_size, bold);
+                        let cw = ctx.char_advance(ch, font_size, bold);
                         if !chunk.is_empty() && cur_x + chunk_w + cw > effective_max + 0.5 {
                             push_or_merge_text(
                                 &mut cur_items,
@@ -407,7 +407,7 @@ pub(super) fn layout_inline_range(
 
     for (mut items, mut line_w, line_h) in lines {
         if ellipsis && line_w > effective_max + 0.01 {
-            truncate_line_with_ellipsis(&mut items, &mut line_w, effective_max);
+            truncate_line_with_ellipsis(ctx, &mut items, &mut line_w, effective_max);
         }
         max_used_w = max_used_w.max(line_w);
         let align_dx = match text_align {
@@ -547,7 +547,12 @@ fn push_inline_bg(
     });
 }
 
-fn truncate_line_with_ellipsis(items: &mut Vec<LineItem>, line_w: &mut f32, max_w: f32) {
+fn truncate_line_with_ellipsis(
+    ctx: &LayoutContext,
+    items: &mut Vec<LineItem>,
+    line_w: &mut f32,
+    max_w: f32,
+) {
     let default_meta = items.iter().find_map(|it| match *it {
         LineItem::Text {
             node_id, inline_elem, font_size, bold, line_height, color, underline, line_through, ..
@@ -561,14 +566,14 @@ fn truncate_line_with_ellipsis(items: &mut Vec<LineItem>, line_w: &mut f32, max_
         });
         match &mut items[idx] {
             LineItem::Text { x_rel, width, font_size, bold, text, .. } => {
-                let ell_w = measure_text("...", *font_size, *bold);
+                let ell_w = ctx.measure_text("...", *font_size, *bold);
                 if next_x.is_some_and(|nx| *x_rel + *width <= max_w + 0.01 && nx + ell_w <= max_w + 0.01) {
                     continue;
                 }
                 let base_x = *x_rel;
                 let (mut fit_end, mut fit_w) = (0usize, 0.0_f32);
                 for (byte_i, ch) in text.char_indices() {
-                    let cw = char_advance(ch, *font_size, *bold);
+                    let cw = ctx.char_advance(ch, *font_size, *bold);
                     if base_x + fit_w + cw + ell_w > max_w + 0.01 {
                         break;
                     }
@@ -585,7 +590,7 @@ fn truncate_line_with_ellipsis(items: &mut Vec<LineItem>, line_w: &mut f32, max_
             LineItem::Box { x_rel, layout_box, .. } => {
                 let box_end = *x_rel + layout_box.rect.width;
                 let (fs, b) = default_meta.map(|m| (m.2, m.3)).unwrap_or((16.0, false));
-                let ell_w = measure_text("...", fs, b);
+                let ell_w = ctx.measure_text("...", fs, b);
                 if next_x.is_some() && box_end + ell_w <= max_w + 0.01 {
                     continue;
                 }

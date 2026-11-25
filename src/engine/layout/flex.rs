@@ -4,8 +4,9 @@ use super::geometry::{
     is_out_of_flow, resolve_definite_content_height, resolve_edges, resolve_explicit_height,
     resolve_len, z_info,
 };
-use super::text::measure_text;
-use super::{layout_node, BoxType, EdgeOffsets, InlineFragment, LayoutBox, LayoutContext};
+use super::{
+    layout_node, BoxType, CullBounds, EdgeOffsets, InlineFragment, LayoutBox, LayoutContext,
+};
 use crate::engine::arena::NodeId;
 use crate::engine::css::{
     AlignItems, AlignSelf, BoxSizing, Display, FlexDirection, FlexWrap, JustifyContent, Length,
@@ -139,7 +140,7 @@ pub(super) fn layout_flex_node(
         if let Some(text) = ctx.dom.node(item_id).as_text() {
             let trimmed = text.trim();
             let tstyle = &ctx.styles[item_id.0];
-            let w = measure_text(trimmed, tstyle.font_size, tstyle.bold).min(available_cw);
+            let w = ctx.measure_text(trimmed, tstyle.font_size, tstyle.bold).min(available_cw);
             let h = tstyle.line_height_px;
             metas.push(FlexItemMeta {
                 node_id: item_id,
@@ -170,6 +171,7 @@ pub(super) fn layout_flex_node(
                     max_scroll_y: 0.0,
                     image_src: None,
                     children: Vec::new(),
+                    cull: CullBounds::default(),
                     inline_items: vec![InlineFragment::Text {
                         node_id: item_id,
                         rect: Rect::new(0.0, 0.0, w, h),
@@ -598,6 +600,7 @@ pub(super) fn layout_flex_node(
         image_src: None,
         children: children_boxes,
         inline_items: Vec::new(),
+        cull: CullBounds::default(),
     };
 
     finalize_scroll_extent(&mut lb, style);

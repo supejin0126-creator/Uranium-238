@@ -21,20 +21,52 @@ pub fn build_display_list_ex(
     scroll_offsets: &HashMap<NodeId, f32>,
 ) -> Vec<DisplayCommand> {
     let mut cmds = Vec::with_capacity(128);
-    paint_box(root, styles, 0.0, scroll_offsets, false, &mut cmds);
+    let allow_par = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        > 1;
+    paint_box(root, styles, 0.0, scroll_offsets, false, None, allow_par, &mut cmds);
+    append_fixed_boxes(root, styles, scroll_offsets, None, &mut cmds);
+    cmds
+}
 
+/// Generates a viewport-culled [`DisplayCommand`] list in document space for flow boxes
+/// intersecting `[scroll_y - margin, scroll_y + viewport_h + margin]`, while preserving
+/// viewport-anchored `PushFixed`..`PopFixed` layers and balanced clip/opacity stacks.
+pub fn build_display_list_viewport(
+    root: &LayoutBox,
+    styles: &[ComputedStyle],
+    scroll_offsets: &HashMap<NodeId, f32>,
+    scroll_y: f32,
+    _viewport_w: f32,
+    viewport_h: f32,
+) -> Vec<DisplayCommand> {
+    let margin = 32.0_f32;
+    let flow_cull = Some((scroll_y - margin, scroll_y + viewport_h.max(1.0) + margin));
+    let fixed_cull = Some((-margin, viewport_h.max(1.0) + margin));
+    let mut cmds = Vec::with_capacity(256);
+    paint_box(root, styles, 0.0, scroll_offsets, false, flow_cull, false, &mut cmds);
+    append_fixed_boxes(root, styles, scroll_offsets, fixed_cull, &mut cmds);
+    cmds
+}
+
+fn append_fixed_boxes(
+    root: &LayoutBox,
+    styles: &[ComputedStyle],
+    scroll_offsets: &HashMap<NodeId, f32>,
+    cull_y: Option<(f32, f32)>,
+    cmds: &mut Vec<DisplayCommand>,
+) {
     let mut fixed = Vec::new();
     collect_fixed_boxes(root, &mut fixed);
     if !fixed.is_empty() {
         fixed.sort_by_key(|&(z, ord, _)| (z, ord));
         cmds.push(DisplayCommand::PushFixed);
         for (_, _, fbox) in fixed {
-            paint_box(fbox, styles, 0.0, scroll_offsets, true, &mut cmds);
+            paint_box(fbox, styles, 0.0, scroll_offsets, true, cull_y, false, cmds);
         }
         cmds.push(DisplayCommand::PopFixed);
     }
-
-    cmds
 }
 
 #[inline]
@@ -139,16 +171,26 @@ fn push_vector_cmd_shifted(cmd: &DisplayCommand, dy: f32, opacity: f32, cmds: &m
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_box(
     lb: &LayoutBox,
     styles: &[ComputedStyle],
     scroll_y: f32,
     scroll_offsets: &HashMap<NodeId, f32>,
     allow_fixed: bool,
+    cull_y: Option<(f32, f32)>,
+    allow_parallel: bool,
     cmds: &mut Vec<DisplayCommand>,
 ) {
     if lb.is_fixed && !allow_fixed {
         return;
+    }
+    if let Some((min_y, max_y)) = cull_y {
+        let box_min = lb.cull.min_y.min(lb.rect.y) - scroll_y;
+        let box_max = lb.cull.max_y.max(lb.rect.y + lb.rect.height) - scroll_y;
+        if box_max < min_y || box_min > max_y {
+            return;
+        }
     }
 
     let style = lb.node_id.map(|id| &styles[id.0]);
@@ -274,31 +316,54 @@ fn paint_box(
         0.0
     };
     let child_scroll = scroll_y + inner_scroll;
+    let child_cull = if overflow_clip {
+        cull_y.map(|(lo, hi)| (lo.max(pad_rect.y), hi.min(pad_rect.y + pad_rect.height)))
+    } else {
+        cull_y
+    };
 
+    let is_form_ctl = lb.box_type == BoxType::FormControl;
     for frag in &lb.inline_items {
         match frag {
             InlineFragment::BoxBg {
+                node_id,
                 rect,
                 bg_color,
                 border_color,
                 border_width,
                 border_radius,
-                ..
             } => {
                 if visible {
                     let r = shift_rect_y(*rect, -child_scroll);
-                    if bg_color.a > 0 && r.width > 0.0 && r.height > 0.0 {
+                    let st = &styles[node_id.0];
+                    let live_bg = if is_form_ctl {
+                        *bg_color
+                    } else {
+                        scale_alpha(st.background_color, st.inline_opacity)
+                    };
+                    let synth_focus = st.is_focused
+                        && ((matches!(st.border_top_width, Length::Px(w) if w < 1.5)
+                            && matches!(st.border_left_width, Length::Px(w) if w < 1.5))
+                            || (*border_width >= 1.5 && st.border_color.a == 0));
+                    let live_bc = if is_form_ctl {
+                        *border_color
+                    } else if synth_focus {
+                        scale_alpha(Color::rgb(59, 130, 246), st.inline_opacity)
+                    } else {
+                        scale_alpha(st.border_color, st.inline_opacity)
+                    };
+                    if live_bg.a > 0 && r.width > 0.0 && r.height > 0.0 {
                         cmds.push(DisplayCommand::SolidRect {
                             rect: r,
-                            color: *bg_color,
+                            color: live_bg,
                             border_radius: *border_radius,
                         });
                     }
-                    if *border_width > 0.0 && border_color.a > 0 {
+                    if *border_width > 0.0 && live_bc.a > 0 {
                         cmds.push(DisplayCommand::Border {
                             rect: r,
                             width: *border_width,
-                            color: *border_color,
+                            color: live_bc,
                         });
                     }
                 }
@@ -313,12 +378,23 @@ fn paint_box(
                 underline,
                 line_through,
             } => {
-                let text_vis = styles[node_id.0].visibility == Visibility::Visible;
+                let tstyle = &styles[node_id.0];
+                let text_vis = tstyle.visibility == Visibility::Visible;
                 if text_vis && !text.is_empty() {
-                    let text_op = styles[node_id.0].inline_opacity;
-                    let col = scale_alpha(*color, text_op);
+                    let base_col = if is_form_ctl { *color } else { tstyle.color };
+                    let col = scale_alpha(base_col, tstyle.inline_opacity);
                     if col.a > 0 {
                         let r = shift_rect_y(*rect, -child_scroll);
+                        let ul = if is_form_ctl {
+                            *underline
+                        } else {
+                            tstyle.text_decoration == crate::engine::css::TextDecoration::Underline
+                        };
+                        let lt = if is_form_ctl {
+                            *line_through
+                        } else {
+                            tstyle.text_decoration == crate::engine::css::TextDecoration::LineThrough
+                        };
                         cmds.push(DisplayCommand::Text {
                             rect: r,
                             text: text.clone(),
@@ -326,14 +402,14 @@ fn paint_box(
                             font_size: *font_size,
                             bold: *bold,
                         });
-                        if *underline {
+                        if ul {
                             cmds.push(DisplayCommand::SolidRect {
                                 rect: Rect::new(r.x, r.y + font_size + 1.0, r.width, 1.0),
                                 color: col,
                                 border_radius: 0.0,
                             });
                         }
-                        if *line_through {
+                        if lt {
                             cmds.push(DisplayCommand::SolidRect {
                                 rect: Rect::new(r.x, r.y + font_size * 0.55, r.width, 1.0),
                                 color: col,
@@ -344,7 +420,7 @@ fn paint_box(
                 }
             }
             InlineFragment::InlineBox(ib) => {
-                paint_box(ib, styles, child_scroll, scroll_offsets, allow_fixed, cmds);
+                paint_box(ib, styles, child_scroll, scroll_offsets, allow_fixed, child_cull, false, cmds);
             }
             InlineFragment::Vector(vcmd) => {
                 if visible {
@@ -354,15 +430,58 @@ fn paint_box(
         }
     }
 
-    for idx in ordered_child_indices(&lb.children, styles) {
-        paint_box(
-            &lb.children[idx],
-            styles,
-            child_scroll,
-            scroll_offsets,
-            allow_fixed,
-            cmds,
-        );
+    let ordered = ordered_child_indices(&lb.children, styles);
+    if allow_parallel && child_cull.is_none() && lb.children.len() >= 64 {
+        let indices: Vec<usize> = ordered.collect();
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .min(indices.len() / 16)
+            .max(1);
+        let chunk_sz = indices.len().div_ceil(workers);
+        let parts: Vec<Vec<DisplayCommand>> = std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(workers);
+            for chunk in indices.chunks(chunk_sz) {
+                handles.push(s.spawn(move || {
+                    let mut local = Vec::with_capacity(chunk.len() * 16);
+                    for &idx in chunk {
+                        paint_box(
+                            &lb.children[idx],
+                            styles,
+                            child_scroll,
+                            scroll_offsets,
+                            allow_fixed,
+                            None,
+                            false,
+                            &mut local,
+                        );
+                    }
+                    local
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("display list worker panicked"))
+                .collect()
+        });
+        let total: usize = parts.iter().map(Vec::len).sum();
+        cmds.reserve(total);
+        for part in parts {
+            cmds.extend(part);
+        }
+    } else {
+        for idx in ordered {
+            paint_box(
+                &lb.children[idx],
+                styles,
+                child_scroll,
+                scroll_offsets,
+                allow_fixed,
+                child_cull,
+                allow_parallel,
+                cmds,
+            );
+        }
     }
 
     if visible && is_scrollable_box && pad_rect.width > 10.0 && pad_rect.height > 10.0 {
@@ -449,164 +568,5 @@ fn paint_borders(rect: Rect, b: EdgeOffsets, color: Color, cmds: &mut Vec<Displa
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::engine::css::parse_stylesheet;
-    use crate::engine::html::parse_html;
-    use crate::engine::layout::layout_document;
-    use crate::engine::style::resolve_styles;
-
-    #[test]
-    fn emits_clip_border_solid_and_text_commands() {
-        let html = r#"
-        <html>
-          <style>
-            .card { background: #ffffff; border: 2px solid #cbd5e1; border-radius: 8px; overflow: hidden; padding: 12px; }
-            .accent { border-left: 4px solid #3b82f6; padding-left: 8px; }
-          </style>
-          <body>
-            <div class="card">
-              <div class="accent"><a href="twfwb://bench">Benchmark</a></div>
-            </div>
-          </body>
-        </html>"#;
-        let dom = parse_html(html);
-        let sheet = parse_stylesheet(&dom.extract_styles());
-        let styles = resolve_styles(&dom, &sheet);
-        let layout = layout_document(&dom, &styles, 800.0, 600.0);
-        let cmds = build_display_list(&layout.root, &styles);
-
-        assert!(cmds.iter().any(|c| matches!(c, DisplayCommand::Border { .. })));
-        assert!(cmds.iter().any(|c| matches!(
-            c,
-            DisplayCommand::PushRoundedClip { border_radius, .. } if *border_radius > 5.5
-        )));
-        assert!(cmds.iter().any(|c| matches!(c, DisplayCommand::PopClip)));
-        assert!(cmds.iter().any(|c| matches!(c, DisplayCommand::Text { text, .. } if text == "Benchmark")));
-        assert!(cmds.iter().any(|c| matches!(
-            c,
-            DisplayCommand::SolidRect { rect, color, .. }
-                if (rect.width - 4.0).abs() < 0.01 && *color == Color::rgb(0x3b, 0x82, 0xf6)
-        )));
-        assert!(cmds.iter().any(|c| matches!(
-            c,
-            DisplayCommand::SolidRect { rect, .. } if (rect.height - 1.0).abs() < 0.01
-        )));
-    }
-
-    #[test]
-    fn emits_image_fixed_layer_and_z_index_paint_order() {
-        let html = r#"
-        <html>
-          <style>
-            body { margin: 0; }
-            .fixed-hdr { position: fixed; top: 0; left: 0; width: 200px; height: 30px; background: #111111; }
-            .front { position: relative; z-index: 5; background: #ff0000; width: 50px; height: 50px; }
-            .back { position: relative; z-index: 1; background: #00ff00; width: 50px; height: 50px; }
-          </style>
-          <body>
-            <div class="fixed-hdr">Bar</div>
-            <div class="front">Front</div>
-            <div class="back">Back</div>
-            <img src="twfwb://logo.png" width="48" height="48" style="border-radius: 6px;" />
-          </body>
-        </html>"#;
-        let dom = parse_html(html);
-        let sheet = parse_stylesheet(&dom.extract_styles());
-        let styles = resolve_styles(&dom, &sheet);
-        let layout = layout_document(&dom, &styles, 800.0, 600.0);
-        let cmds = build_display_list(&layout.root, &styles);
-
-        assert!(cmds.iter().any(|c| matches!(
-            c,
-            DisplayCommand::Image { src, border_radius, .. }
-                if src == "twfwb://logo.png" && (*border_radius - 6.0).abs() < 0.01
-        )));
-        assert!(cmds.iter().any(|c| matches!(c, DisplayCommand::PushFixed)));
-        assert!(cmds.iter().any(|c| matches!(c, DisplayCommand::PopFixed)));
-
-        // .back (z-index: 1) must paint before .front (z-index: 5)
-        let back_pos = cmds
-            .iter()
-            .position(|c| matches!(c, DisplayCommand::SolidRect { color, .. } if *color == Color::rgb(0, 255, 0)))
-            .unwrap();
-        let front_pos = cmds
-            .iter()
-            .position(|c| matches!(c, DisplayCommand::SolidRect { color, .. } if *color == Color::rgb(255, 0, 0)))
-            .unwrap();
-        assert!(back_pos < front_pos);
-    }
-
-    #[test]
-    fn emits_box_shadow_linear_gradient_current_color_and_scrollbar() {
-        let html = r#"
-        <html>
-          <style>
-            body { margin: 0; }
-            .card {
-              color: #0ea5e9;
-              box-shadow: 0 8px 16px 2px;
-              background: linear-gradient(135deg, #1d4ed8, #0891b2);
-              border-radius: 12px;
-              width: 220px;
-              height: 60px;
-              overflow: auto;
-            }
-            .tall { height: 240px; }
-          </style>
-          <body>
-            <div class="card"><div class="tall">ScrollMe</div></div>
-          </body>
-        </html>"#;
-        let dom = parse_html(html);
-        let sheet = parse_stylesheet(&dom.extract_styles());
-        let styles = resolve_styles(&dom, &sheet);
-        let layout = layout_document(&dom, &styles, 800.0, 600.0);
-        let card_id = dom.find_first_tag(dom.root, "div").unwrap();
-
-        let mut offsets = HashMap::new();
-        offsets.insert(card_id, 40.0);
-        let cmds = build_display_list_ex(&layout.root, &styles, &offsets);
-
-        let shadow_idx = cmds
-            .iter()
-            .position(|c| {
-                matches!(
-                    c,
-                    DisplayCommand::BoxShadow { color, blur_radius, .. }
-                        if *color == Color::rgb(0x0e, 0xa5, 0xe9) && (*blur_radius - 16.0).abs() < 0.01
-                )
-            })
-            .expect("BoxShadow must emit with currentColor fallback");
-        let grad_idx = cmds
-            .iter()
-            .position(|c| matches!(c, DisplayCommand::LinearGradient { angle_deg, .. } if (*angle_deg - 135.0).abs() < 0.01))
-            .expect("LinearGradient must emit");
-        assert!(shadow_idx < grad_idx, "box-shadow must paint before background gradient");
-
-        // Inner text shifted up by scroll offset 40px
-        let cmds_zero = build_display_list(&layout.root, &styles);
-        let y0 = cmds_zero
-            .iter()
-            .find_map(|c| match c {
-                DisplayCommand::Text { rect, text, .. } if text == "ScrollMe" => Some(rect.y),
-                _ => None,
-            })
-            .unwrap();
-        let y40 = cmds
-            .iter()
-            .find_map(|c| match c {
-                DisplayCommand::Text { rect, text, .. } if text == "ScrollMe" => Some(rect.y),
-                _ => None,
-            })
-            .unwrap();
-        assert!((y0 - y40 - 40.0).abs() < 0.1);
-
-        // Slim scrollbar track/thumb rendered inside clip (width=4px)
-        assert!(cmds.iter().any(|c| matches!(
-            c,
-            DisplayCommand::SolidRect { rect, border_radius, .. }
-                if (rect.width - 4.0).abs() < 0.01 && (*border_radius - 2.0).abs() < 0.01
-        )));
-    }
-}
+#[path = "display_list_tests.rs"]
+mod tests;

@@ -224,6 +224,11 @@ fn builtin_bench_100k_generates_diverse_bounded_html() {
     assert!(res.html.contains("grid-template-columns: repeat(4, 1fr)"));
     assert!(res.html.contains("<svg"));
     assert!(res.html.contains("<table>"));
+
+    let res1m = fetch_url("twfwb://bench-1m").expect("bench-1m must build");
+    assert_eq!(res1m.status, 200);
+    assert!(res1m.bytes > 10_000_000);
+    assert!(res1m.html.contains("Section 5210"));
 }
 
 #[test]

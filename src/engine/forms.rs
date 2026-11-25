@@ -21,13 +21,23 @@ impl PageDocument {
         if new_focus == self.focused_node {
             return false;
         }
+        let prev_focus = self.focused_node;
         self.focused_node = new_focus;
+        let mut caret_changed = prev_focus.is_some_and(|id| self.form_values.contains_key(&id));
         if let Some(nid) = new_focus {
             if let Some(st) = self.form_values.get_mut(&nid) {
                 st.cursor = st.value.chars().count();
+                caret_changed = true;
             }
         }
-        self.recompute_styles_and_layout();
+        let mut roots = Vec::with_capacity(2);
+        if let Some(p) = prev_focus {
+            roots.push(p);
+        }
+        if let Some(n) = new_focus {
+            roots.push(n);
+        }
+        self.restyle_dirty_roots_and_sync(&roots, caret_changed);
         true
     }
 
@@ -250,12 +260,17 @@ impl PageDocument {
             if !self.checked_nodes.remove(&nid) {
                 self.checked_nodes.insert(nid);
             }
-            self.focused_node = Some(nid);
-            self.recompute_styles_and_layout();
+            let prev_focus = self.focused_node.replace(nid);
+            let mut roots = vec![nid];
+            if let Some(p) = prev_focus {
+                roots.push(p);
+            }
+            self.restyle_dirty_roots_and_sync(&roots, true);
             return true;
         }
         if tag == "input" && ty.eq_ignore_ascii_case("radio") {
             let group_form = enclosing_form(&self.dom, nid);
+            let mut dirty_roots = vec![nid];
             if let Some(ref gname) = name.filter(|n| !n.is_empty()) {
                 let mut to_remove = Vec::new();
                 for &existing in &self.checked_nodes {
@@ -275,11 +290,14 @@ impl PageDocument {
                 }
                 for r in to_remove {
                     self.checked_nodes.remove(&r);
+                    dirty_roots.push(r);
                 }
             }
             self.checked_nodes.insert(nid);
-            self.focused_node = Some(nid);
-            self.recompute_styles_and_layout();
+            if let Some(p) = self.focused_node.replace(nid) {
+                dirty_roots.push(p);
+            }
+            self.restyle_dirty_roots_and_sync(&dirty_roots, true);
             return true;
         }
         if tag == "select" {
@@ -290,8 +308,11 @@ impl PageDocument {
             let cur = self.select_values.get(&nid).copied().unwrap_or(init_idx);
             let next = (cur + 1) % opts.len();
             self.select_values.insert(nid, next);
-            self.focused_node = Some(nid);
-            self.recompute_styles_and_layout();
+            let mut roots = vec![nid];
+            if let Some(p) = self.focused_node.replace(nid) {
+                roots.push(p);
+            }
+            self.restyle_dirty_roots_and_sync(&roots, true);
             return true;
         }
         false

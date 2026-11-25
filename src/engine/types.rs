@@ -208,3 +208,9 @@ pub struct JsEventResult {
     pub prevent_default: bool,
     pub mutated: bool,
 }
+
+/// Thread-safe text width measurement hook backed by `FontAtlas` or a custom font backend.
+pub trait TextMeasurer: Send + Sync {
+    fn char_advance(&self, ch: char, font_size: f32, bold: bool) -> f32;
+    fn measure_text(&self, text: &str, font_size: f32, bold: bool) -> f32;
+}

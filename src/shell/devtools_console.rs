@@ -34,14 +34,28 @@ impl BrowserShell {
             .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
             .unwrap_or_default();
 
-        PageDocument::render_page_with_storage(
-            html,
-            extra_css,
-            content_w.max(100.0),
-            content_h.max(100.0),
-            local_map,
-            session_map,
-        )
+        let cw = content_w.max(100.0);
+        let ch = content_h.max(100.0);
+        if self.text_measurer.is_some()
+            && extra_css.is_empty()
+            && local_map.is_empty()
+            && session_map.is_empty()
+        {
+            return PageDocument::render_page_with_measurer(
+                html,
+                cw,
+                ch,
+                self.text_measurer.clone(),
+            );
+        }
+
+        let mut doc =
+            PageDocument::render_page_with_storage(html, extra_css, cw, ch, local_map, session_map);
+        if let Some(m) = &self.text_measurer {
+            doc.set_text_measurer(Some(std::sync::Arc::clone(m)));
+            doc.relayout(cw, ch);
+        }
+        doc
     }
 
     pub(super) fn sync_tab_js_storage_if_dirty(&mut self, tab_idx: usize) {

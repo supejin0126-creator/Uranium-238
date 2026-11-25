@@ -4,8 +4,12 @@ use super::geometry::{
     resolve_len_auto, z_info,
 };
 use super::inline::layout_inline_range;
-use super::text::measure_text;
-use super::{layout_node, BoxType, EdgeOffsets, InlineFragment, LayoutBox, LayoutContext};
+use super::parallel::{
+    layout_block_run_parallel, PARALLEL_LAYOUT_THRESHOLD, PARALLEL_MIN_BLOCK_RUN,
+};
+use super::{
+    layout_node, BoxType, CullBounds, EdgeOffsets, InlineFragment, LayoutBox, LayoutContext,
+};
 use crate::engine::arena::NodeId;
 use crate::engine::css::{
     Display, LengthOrAuto, ListStyleType, Overflow, Position, TextOverflow, WhiteSpace,
@@ -140,7 +144,7 @@ pub(super) fn layout_block_node(
                 ListStyleType::None => String::new(),
             };
             if !marker_text.is_empty() {
-                let mw = measure_text(&marker_text, style.font_size, style.bold);
+                let mw = ctx.measure_text(&marker_text, style.font_size, style.bold);
                 inline_items.push(InlineFragment::Text {
                     node_id,
                     rect: Rect::new(
@@ -240,6 +244,58 @@ pub(super) fn layout_block_node(
             }
 
             if is_in_flow_block_level(ctx, cid) {
+                let can_parallel = ctx.allow_parallel
+                    && ctx.dom.node_count() >= PARALLEL_LAYOUT_THRESHOLD
+                    && std::thread::available_parallelism()
+                        .map(|n| n.get())
+                        .unwrap_or(1)
+                        > 1;
+                if can_parallel {
+                    let mut run: Vec<(NodeId, usize)> = Vec::new();
+                    let mut scan = Some(cid);
+                    let mut next_elem_idx = child_elem_idx;
+                    while let Some(sid) = scan {
+                        let sstyle = &ctx.styles[sid.0];
+                        if matches!(ctx.dom.node(sid).kind, NodeKind::Comment(_))
+                            || (matches!(ctx.dom.node(sid).kind, NodeKind::Element(_))
+                                && sstyle.display == Display::None)
+                        {
+                            scan = ctx.dom.node(sid).next_sibling;
+                            continue;
+                        }
+                        if is_in_flow_block_level(ctx, sid) {
+                            next_elem_idx += 1;
+                            run.push((sid, next_elem_idx));
+                            scan = ctx.dom.node(sid).next_sibling;
+                        } else if matches!(ctx.dom.node(sid).kind, NodeKind::Text(ref t) if t.trim().is_empty())
+                        {
+                            scan = ctx.dom.node(sid).next_sibling;
+                        } else {
+                            break;
+                        }
+                    }
+                    if run.len() >= PARALLEL_MIN_BLOCK_RUN {
+                        child_elem_idx = next_elem_idx;
+                        let parent_shrink_auto_w = shrink_to_fit
+                            && geom.explicit_cw.is_none()
+                            && forced_border_width.is_none();
+                        layout_block_run_parallel(
+                            ctx,
+                            &run,
+                            geom.content_x,
+                            &mut cursor_y,
+                            &mut prev_margin_bottom,
+                            available_cw,
+                            definite_ch,
+                            child_pos_cb,
+                            parent_shrink_auto_w,
+                            &mut max_child_right,
+                            &mut children_boxes,
+                        );
+                        cur = scan;
+                        continue;
+                    }
+                }
                 child_elem_idx += 1;
                 let child_mt =
                     resolve_len_auto(cstyle.margin_top, available_cw, ctx).unwrap_or(0.0);
@@ -332,6 +388,7 @@ pub(super) fn layout_block_node(
                             image_src: None,
                             children: Vec::new(),
                             inline_items: frags,
+                            cull: CullBounds::default(),
                         };
                         cursor_y += used_h;
                         max_inline_used_width = max_inline_used_width.max(used_w);
@@ -412,6 +469,7 @@ pub(super) fn layout_block_node(
         image_src: None,
         children: children_boxes,
         inline_items,
+        cull: CullBounds::default(),
     };
 
     finalize_scroll_extent(&mut lb, style);
@@ -436,7 +494,7 @@ fn is_in_flow_block_level(ctx: &LayoutContext, id: NodeId) -> bool {
 }
 
 #[inline]
-fn collapse_margins(m1: f32, m2: f32) -> f32 {
+pub(super) fn collapse_margins(m1: f32, m2: f32) -> f32 {
     if m1 >= 0.0 && m2 >= 0.0 {
         m1.max(m2)
     } else if m1 < 0.0 && m2 < 0.0 {

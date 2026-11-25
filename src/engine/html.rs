@@ -6,7 +6,7 @@ pub const MAX_DOM_DEPTH: usize = 256;
 
 /// Single-pass HTML5-inspired tokenizer and tree builder.
 pub fn parse_html(input: &str) -> DomTree {
-    let mut tree = DomTree::with_capacity((input.len() / 32).clamp(32, 262_144));
+    let mut tree = DomTree::with_capacity((input.len() / 24).clamp(32, 2_097_152));
     let mut parser = HtmlParser {
         input,
         bytes: input.as_bytes(),
@@ -44,12 +44,18 @@ impl<'a> HtmlParser<'a> {
 
     fn parse_text(&mut self) {
         let start = self.pos;
-        while self.pos < self.bytes.len() && self.bytes[self.pos] != b'<' {
-            self.pos += 1;
+        if let Some(rel) = self.bytes[start..].iter().position(|&b| b == b'<') {
+            self.pos = start + rel;
+        } else {
+            self.pos = self.bytes.len();
         }
         let raw = &self.input[start..self.pos];
         if !raw.is_empty() {
-            let decoded = decode_entities(raw);
+            let decoded = if raw.as_bytes().contains(&b'&') {
+                decode_entities(raw)
+            } else {
+                raw.to_owned()
+            };
             let parent = self.current_parent();
             let text_id = self.tree.create_text(decoded);
             self.tree.append_child(parent, text_id);
@@ -160,14 +166,17 @@ impl<'a> HtmlParser<'a> {
 
         let is_void = self_closing || is_void_element(&tag);
         let parent = self.current_parent();
-        let elem_id = self.tree.create_element(tag.clone(), attrs);
-        self.tree.append_child(parent, elem_id);
-
         if is_void {
+            let elem_id = self.tree.create_element(tag, attrs);
+            self.tree.append_child(parent, elem_id);
             return;
         }
 
-        if tag == "script" || tag == "style" {
+        let is_raw = tag == "script" || tag == "style";
+        let elem_id = self.tree.create_element(tag.clone(), attrs);
+        self.tree.append_child(parent, elem_id);
+
+        if is_raw {
             let raw_text = self.consume_raw_text(&tag);
             if !raw_text.is_empty() {
                 let tid = self.tree.create_text(raw_text);
@@ -193,34 +202,45 @@ impl<'a> HtmlParser<'a> {
         if self.pos == name_start {
             return None;
         }
-        let name = self.input[name_start..self.pos].to_ascii_lowercase();
+        let name_slice = &self.input[name_start..self.pos];
+        let name = if name_slice.bytes().any(|b| b.is_ascii_uppercase()) {
+            name_slice.to_ascii_lowercase()
+        } else {
+            name_slice.to_owned()
+        };
         self.skip_ws();
         if self.pos < self.bytes.len() && self.bytes[self.pos] == b'=' {
             self.pos += 1;
             self.skip_ws();
-            let val = self.parse_attr_value();
-            Some((name, decode_entities(&val)))
+            let raw_val = self.parse_attr_value_slice();
+            let val = if raw_val.as_bytes().contains(&b'&') {
+                decode_entities(raw_val)
+            } else {
+                raw_val.to_owned()
+            };
+            Some((name, val))
         } else {
             Some((name, String::new()))
         }
     }
 
-    fn parse_attr_value(&mut self) -> String {
+    fn parse_attr_value_slice(&mut self) -> &'a str {
         if self.pos >= self.bytes.len() {
-            return String::new();
+            return "";
         }
         let quote = self.bytes[self.pos];
         if quote == b'"' || quote == b'\'' {
             self.pos += 1;
             let start = self.pos;
-            while self.pos < self.bytes.len() && self.bytes[self.pos] != quote {
+            if let Some(rel) = self.bytes[start..].iter().position(|&b| b == quote) {
+                self.pos = start + rel;
+                let val = &self.input[start..self.pos];
                 self.pos += 1;
+                val
+            } else {
+                self.pos = self.bytes.len();
+                &self.input[start..]
             }
-            let val = self.input[start..self.pos].to_owned();
-            if self.pos < self.bytes.len() {
-                self.pos += 1;
-            }
-            val
         } else {
             let start = self.pos;
             while self.pos < self.bytes.len() {
@@ -230,7 +250,7 @@ impl<'a> HtmlParser<'a> {
                 }
                 self.pos += 1;
             }
-            self.input[start..self.pos].to_owned()
+            &self.input[start..self.pos]
         }
     }
 
@@ -240,21 +260,23 @@ impl<'a> HtmlParser<'a> {
         while self.pos < self.bytes.len() && is_tag_name_char(self.bytes[self.pos]) {
             self.pos += 1;
         }
-        let tag = self.input[start..self.pos].to_ascii_lowercase();
-        // Skip until '>'
-        while self.pos < self.bytes.len() && self.bytes[self.pos] != b'>' {
-            self.pos += 1;
-        }
-        if self.pos < self.bytes.len() {
-            self.pos += 1;
+        let raw_tag = &self.input[start..self.pos];
+        if let Some(rel) = self.bytes[self.pos..].iter().position(|&b| b == b'>') {
+            self.pos += rel + 1;
+        } else {
+            self.pos = self.bytes.len();
         }
 
-        if tag.is_empty() {
+        if raw_tag.is_empty() {
             return;
         }
 
-        // Unwind stack to matching open tag if present.
-        if let Some(idx) = self.stack.iter().rposition(|(t, _)| t == &tag) {
+        // Unwind stack to matching open tag if present without allocating a String.
+        if let Some(idx) = self
+            .stack
+            .iter()
+            .rposition(|(t, _)| t.eq_ignore_ascii_case(raw_tag))
+        {
             self.stack.truncate(idx);
         }
     }

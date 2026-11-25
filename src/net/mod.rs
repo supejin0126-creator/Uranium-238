@@ -1,4 +1,5 @@
 mod bench100k;
+mod bench1m;
 mod builtin;
 mod download;
 pub mod encoding;

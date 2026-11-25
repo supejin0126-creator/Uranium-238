@@ -2,8 +2,7 @@ use super::geometry::{
     compute_box_geometry, compute_relative_offset, resolve_definite_content_height,
     resolve_explicit_height, z_info,
 };
-use super::text::{char_advance, measure_text};
-use super::{BoxType, InlineFragment, LayoutBox, LayoutContext};
+use super::{BoxType, CullBounds, InlineFragment, LayoutBox, LayoutContext};
 use crate::engine::arena::NodeId;
 use crate::engine::css::Position;
 use crate::engine::dom::{DomTree, ElementData};
@@ -116,6 +115,7 @@ pub(super) fn layout_image_node(
         image_src: Some(src),
         children: Vec::new(),
         inline_items: Vec::new(),
+        cull: CullBounds::default(),
     };
     let (dx, dy) = compute_relative_offset(style, containing_width, border_h, ctx);
     lb.translate(dx, dy);
@@ -305,10 +305,10 @@ pub(super) fn layout_form_control_node(
         } else {
             format!("{sel_label}{arrow}")
         };
-        let arrow_w = measure_text(arrow, style.font_size, style.bold);
+        let arrow_w = ctx.measure_text(arrow, style.font_size, style.bold);
         let max_opt_w = opts
             .iter()
-            .map(|(_, lbl)| measure_text(lbl, style.font_size, style.bold))
+            .map(|(_, lbl)| ctx.measure_text(lbl, style.font_size, style.bold))
             .fold(0.0_f32, f32::max);
         let intrinsic_cw = (max_opt_w + arrow_w + 8.0).max(80.0);
         final_cw = geom
@@ -323,7 +323,7 @@ pub(super) fn layout_form_control_node(
             style.line_height_px,
             ctx,
         );
-        let tw = measure_text(&display_text, style.font_size, style.bold);
+        let tw = ctx.measure_text(&display_text, style.font_size, style.bold);
         let ty_pos = geom.content_y + ((final_ch - style.line_height_px) * 0.5).max(0.0);
         inline_items.push(InlineFragment::Text {
             node_id,
@@ -344,7 +344,7 @@ pub(super) fn layout_form_control_node(
             } else {
                 "Submit"
             });
-        let tw = measure_text(label, style.font_size, style.bold);
+        let tw = ctx.measure_text(label, style.font_size, style.bold);
         final_cw = geom
             .explicit_cw
             .unwrap_or_else(|| tw.min(geom.available_cw));
@@ -432,7 +432,7 @@ pub(super) fn layout_form_control_node(
             let prefix_w: f32 = display_text
                 .chars()
                 .take(prefix_chars)
-                .map(|c| char_advance(c, style.font_size, style.bold))
+                .map(|c| ctx.char_advance(c, style.font_size, style.bold))
                 .sum();
             let scroll_x = if is_focused && prefix_w > final_cw - 4.0 {
                 (prefix_w - (final_cw - 4.0)).max(0.0)
@@ -441,7 +441,7 @@ pub(super) fn layout_form_control_node(
             };
             let text_y = geom.content_y + ((final_ch - style.line_height_px) * 0.5).max(0.0);
             if !display_text.is_empty() {
-                let tw = measure_text(&display_text, style.font_size, style.bold);
+                let tw = ctx.measure_text(&display_text, style.font_size, style.bold);
                 inline_items.push(InlineFragment::Text {
                     node_id,
                     rect: Rect::new(geom.content_x - scroll_x, text_y, tw, style.line_height_px),
@@ -474,12 +474,12 @@ pub(super) fn layout_form_control_node(
                     let pw: f32 = line
                         .chars()
                         .take(local)
-                        .map(|c| char_advance(c, style.font_size, style.bold))
+                        .map(|c| ctx.char_advance(c, style.font_size, style.bold))
                         .sum();
                     caret_pos = Some((geom.content_x + pw, line_y));
                 }
                 if !line.is_empty() {
-                    let tw = measure_text(line, style.font_size, style.bold);
+                    let tw = ctx.measure_text(line, style.font_size, style.bold);
                     inline_items.push(InlineFragment::Text {
                         node_id,
                         rect: Rect::new(geom.content_x, line_y, tw, style.line_height_px),
@@ -526,6 +526,7 @@ pub(super) fn layout_form_control_node(
         image_src: None,
         children: Vec::new(),
         inline_items,
+        cull: CullBounds::default(),
     };
     let (dx, dy) = compute_relative_offset(style, containing_width, border_h, ctx);
     lb.translate(dx, dy);

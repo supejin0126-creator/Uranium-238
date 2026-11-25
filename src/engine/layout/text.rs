@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::cell::RefCell;
 
 use super::geometry::is_out_of_flow;
 use super::LayoutContext;
@@ -6,7 +7,64 @@ use crate::engine::arena::NodeId;
 use crate::engine::css::{Display, TextDecoration, WhiteSpace};
 use crate::engine::dom::NodeKind;
 use crate::engine::style::ComputedStyle;
-use crate::engine::Color;
+use crate::engine::{Color, TextMeasurer};
+
+/// Precomputed relative character width factors for ASCII (0..128) matching built-in metrics.
+const ASCII_ADVANCE_FACTORS: [f32; 128] = {
+    let mut table = [0.54_f32; 128];
+    let mut i = 0usize;
+    while i < 128 {
+        table[i] = match i as u8 {
+            b' ' => 0.28,
+            b'\t' => 1.12,
+            b'i' | b'l' | b'I' | b'j' | b't' | b'f' | b'r' | b'1' | b'.' | b',' | b':' | b';'
+            | b'!' | b'|' | b'\'' => 0.34,
+            b'W' | b'M' | b'w' | b'm' | b'@' | b'%' | b'#' => 0.76,
+            b'A'..=b'Z' => 0.65,
+            _ => 0.54,
+        };
+        i += 1;
+    }
+    table
+};
+
+const TEXT_CACHE_SLOTS: usize = 512;
+
+struct TextWidthSlot {
+    measurer_id: u64,
+    size_bits: u32,
+    bold: bool,
+    hash: u64,
+    text: String,
+    width: f32,
+}
+
+impl Default for TextWidthSlot {
+    fn default() -> Self {
+        Self {
+            measurer_id: 0,
+            size_bits: 0,
+            bold: false,
+            hash: 0,
+            text: String::new(),
+            width: 0.0,
+        }
+    }
+}
+
+thread_local! {
+    static TEXT_WIDTH_CACHE: RefCell<Vec<TextWidthSlot>> = const { RefCell::new(Vec::new()) };
+}
+
+#[inline]
+fn fnv1a_str(s: &str) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    for &b in s.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
 
 #[derive(Clone)]
 pub(super) enum InlinePiece {
@@ -65,7 +123,7 @@ pub(super) fn collect_inline_pieces_range(
                 } else {
                     inherited_ws
                 };
-                tokenize_text_into_pieces(id, active_inline, text, style, ws, out);
+                tokenize_text_into_pieces(ctx, id, active_inline, text, style, ws, out);
             }
             NodeKind::Element(el) => {
                 let style = &ctx.styles[id.0];
@@ -107,6 +165,7 @@ pub(super) fn collect_inline_pieces_range(
 }
 
 fn tokenize_text_into_pieces(
+    ctx: &LayoutContext,
     node_id: NodeId,
     inline_elem: Option<NodeId>,
     text: &str,
@@ -118,7 +177,7 @@ fn tokenize_text_into_pieces(
         return;
     }
     let preserve_ws = matches!(ws, WhiteSpace::Pre | WhiteSpace::PreWrap);
-    let space_w = char_advance(' ', style.font_size, style.bold);
+    let space_w = ctx.char_advance(' ', style.font_size, style.bold);
 
     if preserve_ws {
         for (line_idx, line) in text.split('\n').enumerate() {
@@ -144,7 +203,7 @@ fn tokenize_text_into_pieces(
                 for ch in expanded.chars() {
                     let is_ws = ch == ' ';
                     if cur_ws.is_some_and(|p| p != is_ws) {
-                        let w = measure_text(&cur, style.font_size, style.bold);
+                        let w = ctx.measure_text(&cur, style.font_size, style.bold);
                         out.push(InlinePiece::Word {
                             node_id,
                             inline_elem,
@@ -162,7 +221,7 @@ fn tokenize_text_into_pieces(
                     cur.push(ch);
                 }
                 if !cur.is_empty() {
-                    let w = measure_text(&cur, style.font_size, style.bold);
+                    let w = ctx.measure_text(&cur, style.font_size, style.bold);
                     out.push(InlinePiece::Word {
                         node_id,
                         inline_elem,
@@ -177,7 +236,7 @@ fn tokenize_text_into_pieces(
                     });
                 }
             } else {
-                let w = measure_text(&expanded, style.font_size, style.bold);
+                let w = ctx.measure_text(&expanded, style.font_size, style.bold);
                 out.push(InlinePiece::Word {
                     node_id,
                     inline_elem,
@@ -201,7 +260,7 @@ fn tokenize_text_into_pieces(
     for ch in text.chars() {
         if ch.is_whitespace() {
             if !cur.is_empty() {
-                let w = measure_text(&cur, style.font_size, style.bold);
+                let w = ctx.measure_text(&cur, style.font_size, style.bold);
                 out.push(InlinePiece::Word {
                     node_id,
                     inline_elem,
@@ -235,7 +294,7 @@ fn tokenize_text_into_pieces(
         }
     }
     if !cur.is_empty() {
-        let w = measure_text(&cur, style.font_size, style.bold);
+        let w = ctx.measure_text(&cur, style.font_size, style.bold);
         out.push(InlinePiece::Word {
             node_id,
             inline_elem,
@@ -253,13 +312,14 @@ fn tokenize_text_into_pieces(
 
 #[inline]
 pub fn char_advance(ch: char, font_size: f32, bold: bool) -> f32 {
-    if ch == ' ' {
-        return font_size * 0.28;
-    }
-    if ch == '\t' {
-        return font_size * 1.12;
-    }
     let code = ch as u32;
+    if code < 128 {
+        let base = ASCII_ADVANCE_FACTORS[code as usize];
+        if code == b' ' as u32 || code == b'\t' as u32 {
+            return font_size * base;
+        }
+        return font_size * base * if bold { 1.06 } else { 1.0 };
+    }
     let is_wide = (0xAC00..=0xD7A3).contains(&code)
         || (0x1100..=0x11FF).contains(&code)
         || (0x3130..=0x318F).contains(&code)
@@ -271,21 +331,88 @@ pub fn char_advance(ch: char, font_size: f32, bold: bool) -> f32 {
         let mult = if bold { 1.02 } else { 0.98 };
         return font_size * mult;
     }
-    let base = match ch {
-        'i' | 'l' | 'I' | 'j' | 't' | 'f' | 'r' | '1' | '.' | ',' | ':' | ';' | '!' | '|'
-        | '\'' => 0.34,
-        'W' | 'M' | 'w' | 'm' | '@' | '%' | '#' => 0.76,
-        'A'..='Z' => 0.65,
-        _ => 0.54,
-    };
     let bold_mult = if bold { 1.06 } else { 1.0 };
-    font_size * base * bold_mult
+    font_size * 0.54 * bold_mult
 }
 
 #[inline]
 pub fn measure_text(text: &str, font_size: f32, bold: bool) -> f32 {
+    if text.is_ascii() {
+        let bold_mult = if bold { 1.06 } else { 1.0 };
+        let mut sum = 0.0_f32;
+        for &b in text.as_bytes() {
+            let base = ASCII_ADVANCE_FACTORS[b as usize];
+            if b == b' ' || b == b'\t' {
+                sum += font_size * base;
+            } else {
+                sum += font_size * base * bold_mult;
+            }
+        }
+        return sum;
+    }
     text.chars()
         .map(|c| char_advance(c, font_size, bold))
         .sum()
+}
+
+#[inline]
+pub(super) fn char_advance_with(
+    measurer: Option<&dyn TextMeasurer>,
+    ch: char,
+    font_size: f32,
+    bold: bool,
+) -> f32 {
+    if let Some(m) = measurer {
+        m.char_advance(ch, font_size, bold)
+    } else {
+        char_advance(ch, font_size, bold)
+    }
+}
+
+#[inline]
+pub(super) fn measure_text_with(
+    measurer: Option<&dyn TextMeasurer>,
+    measurer_id: u64,
+    text: &str,
+    font_size: f32,
+    bold: bool,
+) -> f32 {
+    let Some(m) = measurer else {
+        return measure_text(text, font_size, bold);
+    };
+    if text.is_empty() {
+        return 0.0;
+    }
+    if measurer_id == 0 || text.len() > 64 {
+        return m.measure_text(text, font_size, bold);
+    }
+    let size_bits = font_size.to_bits();
+    let hash = fnv1a_str(text);
+    let slot_idx = ((hash as usize) ^ (size_bits as usize) ^ (bold as usize)) & (TEXT_CACHE_SLOTS - 1);
+
+    TEXT_WIDTH_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if cache.is_empty() {
+            cache.resize_with(TEXT_CACHE_SLOTS, TextWidthSlot::default);
+        }
+        let slot = &mut cache[slot_idx];
+        if slot.measurer_id == measurer_id
+            && slot.size_bits == size_bits
+            && slot.bold == bold
+            && slot.hash == hash
+            && slot.text == text
+        {
+            return slot.width;
+        }
+        let w = m.measure_text(text, font_size, bold);
+        slot.measurer_id = measurer_id;
+        slot.size_bits = size_bits;
+        slot.bold = bold;
+        slot.hash = hash;
+        slot.text.clear();
+        slot.text.push_str(text);
+        slot.width = w;
+        w
+    })
 }
 

@@ -4,6 +4,7 @@ mod geometry;
 mod grid;
 mod hit_test;
 mod inline;
+mod parallel;
 mod replaced;
 mod selection;
 mod svg;
@@ -39,7 +40,15 @@ use crate::engine::arena::NodeId;
 use crate::engine::css::Display;
 use crate::engine::dom::DomTree;
 use crate::engine::style::ComputedStyle;
-use crate::engine::{Color, DisplayCommand, Rect};
+use crate::engine::{Color, DisplayCommand, Rect, TextMeasurer};
+
+/// Tight vertical visual bounds and fixed-descendant hint used for O(1) subtree culling.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CullBounds {
+    pub min_y: f32,
+    pub max_y: f32,
+    pub has_fixed: bool,
+}
 
 #[derive(Debug, Clone)]
 pub struct FormFieldState {
@@ -127,7 +136,14 @@ pub struct LayoutBox {
     pub image_src: Option<String>,
     pub children: Vec<LayoutBox>,
     pub inline_items: Vec<InlineFragment>,
+    pub cull: CullBounds,
 }
+
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<LayoutBox>();
+    assert_send_sync::<DisplayCommand>();
+};
 
 impl LayoutBox {
     pub fn count_boxes(&self) -> usize {
@@ -167,6 +183,35 @@ impl LayoutBox {
             }
         }
     }
+
+    /// Translates normal-flow descendants by `(dx, dy)` while leaving viewport-anchored
+    /// `position: fixed` descendants untouched.
+    pub fn translate_flow(&mut self, dx: f32, dy: f32) {
+        if (dx == 0.0 && dy == 0.0) || self.is_fixed {
+            return;
+        }
+        self.rect.x += dx;
+        self.rect.y += dy;
+        self.padding_rect.x += dx;
+        self.padding_rect.y += dy;
+        self.content_rect.x += dx;
+        self.content_rect.y += dy;
+        for c in &mut self.children {
+            if !c.is_fixed {
+                c.translate_flow(dx, dy);
+            }
+        }
+        for frag in &mut self.inline_items {
+            match frag {
+                InlineFragment::BoxBg { rect, .. } | InlineFragment::Text { rect, .. } => {
+                    rect.x += dx;
+                    rect.y += dy;
+                }
+                InlineFragment::InlineBox(b) => b.translate_flow(dx, dy),
+                InlineFragment::Vector(cmd) => translate_display_cmd(cmd, dx, dy),
+            }
+        }
+    }
 }
 
 #[inline]
@@ -201,6 +246,7 @@ fn translate_display_cmd(cmd: &mut DisplayCommand, dx: f32, dy: f32) {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct LayoutContext<'a> {
     pub dom: &'a DomTree,
     pub styles: &'a [ComputedStyle],
@@ -211,6 +257,21 @@ pub struct LayoutContext<'a> {
     pub focused_node: Option<NodeId>,
     pub checked_nodes: &'a HashSet<NodeId>,
     pub select_values: &'a HashMap<NodeId, usize>,
+    pub text_measurer: Option<&'a dyn TextMeasurer>,
+    pub text_measurer_id: u64,
+    pub allow_parallel: bool,
+}
+
+impl<'a> LayoutContext<'a> {
+    #[inline]
+    pub(super) fn char_advance(&self, ch: char, font_size: f32, bold: bool) -> f32 {
+        text::char_advance_with(self.text_measurer, ch, font_size, bold)
+    }
+
+    #[inline]
+    pub(super) fn measure_text(&self, s: &str, font_size: f32, bold: bool) -> f32 {
+        text::measure_text_with(self.text_measurer, self.text_measurer_id, s, font_size, bold)
+    }
 }
 
 pub struct LayoutResult {
@@ -286,6 +347,67 @@ pub fn layout_document_with_state(
     checked_nodes: &HashSet<NodeId>,
     select_values: &HashMap<NodeId, usize>,
 ) -> LayoutResult {
+    layout_document_with_measurer(
+        dom,
+        styles,
+        viewport_width,
+        viewport_height,
+        image_sizes,
+        form_values,
+        focused_node,
+        checked_nodes,
+        select_values,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn layout_document_with_measurer(
+    dom: &DomTree,
+    styles: &[ComputedStyle],
+    viewport_width: f32,
+    viewport_height: f32,
+    image_sizes: &HashMap<String, (u32, u32)>,
+    form_values: &HashMap<NodeId, FormFieldState>,
+    focused_node: Option<NodeId>,
+    checked_nodes: &HashSet<NodeId>,
+    select_values: &HashMap<NodeId, usize>,
+    text_measurer: Option<&dyn TextMeasurer>,
+) -> LayoutResult {
+    let measurer_id = if text_measurer.is_some() {
+        crate::engine::dirty::next_measurer_id()
+    } else {
+        0
+    };
+    layout_document_with_measurer_id(
+        dom,
+        styles,
+        viewport_width,
+        viewport_height,
+        image_sizes,
+        form_values,
+        focused_node,
+        checked_nodes,
+        select_values,
+        text_measurer,
+        measurer_id,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn layout_document_with_measurer_id(
+    dom: &DomTree,
+    styles: &[ComputedStyle],
+    viewport_width: f32,
+    viewport_height: f32,
+    image_sizes: &HashMap<String, (u32, u32)>,
+    form_values: &HashMap<NodeId, FormFieldState>,
+    focused_node: Option<NodeId>,
+    checked_nodes: &HashSet<NodeId>,
+    select_values: &HashMap<NodeId, usize>,
+    text_measurer: Option<&dyn TextMeasurer>,
+    text_measurer_id: u64,
+) -> LayoutResult {
     let ctx = LayoutContext {
         dom,
         styles,
@@ -296,6 +418,9 @@ pub fn layout_document_with_state(
         focused_node,
         checked_nodes,
         select_values,
+        text_measurer,
+        text_measurer_id,
+        allow_parallel: true,
     };
 
     let target = dom.find_first_tag(dom.root, "html").unwrap_or(dom.root);
@@ -320,6 +445,7 @@ pub fn layout_document_with_state(
         root.content_rect.height = root.padding_rect.height - root.padding.vertical();
     }
 
+    parallel::finalize_cull_bounds(&mut root, styles);
     let box_count = root.count_boxes();
     LayoutResult {
         root,

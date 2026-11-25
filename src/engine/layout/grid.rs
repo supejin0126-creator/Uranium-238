@@ -3,7 +3,7 @@ use super::geometry::{
     compute_box_geometry, compute_relative_offset, finalize_scroll_extent, is_out_of_flow,
     resolve_definite_content_height, resolve_explicit_height, resolve_len, z_info,
 };
-use super::{layout_node, BoxType, LayoutBox, LayoutContext};
+use super::{layout_node, BoxType, CullBounds, LayoutBox, LayoutContext};
 use crate::engine::arena::NodeId;
 use crate::engine::css::{
     AlignItems, AlignSelf, Display, GridAutoRepeat, GridPlacement, GridTrack, GridTrackBound,
@@ -270,6 +270,7 @@ pub(super) fn layout_grid_node(
         image_src: None,
         children: children_boxes,
         inline_items: Vec::new(),
+        cull: CullBounds::default(),
     };
 
     finalize_scroll_extent(&mut lb, style);

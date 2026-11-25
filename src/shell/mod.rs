@@ -19,7 +19,7 @@ pub use devtools::{DevToolsState, DevToolsTab};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use crate::engine::{PageDocument, PipelineMetrics, Rect, TextMatch};
+use crate::engine::{PageDocument, PipelineMetrics, Rect, TextMatch, TextMeasurer};
 use crate::net::{self, DecodedImage, NetWorkerPool, NetworkLogEntry};
 use crate::storage::{origin_for_url, BrowserStorage, MAX_WEB_STORAGE_KEYS_PER_ORIGIN};
 
@@ -175,6 +175,7 @@ pub struct BrowserShell {
     pending_gpu_keys: HashSet<String>,
     failed_images: HashSet<String>,
     failed_images_order: VecDeque<String>,
+    pub(super) text_measurer: Option<Arc<dyn TextMeasurer>>,
 }
 
 impl BrowserShell {
@@ -236,10 +237,27 @@ impl BrowserShell {
             pending_gpu_keys: HashSet::new(),
             failed_images: HashSet::new(),
             failed_images_order: VecDeque::new(),
+            text_measurer: None,
         };
         shell.load_tab_sync(0, initial_url, false);
         shell.sync_address_bar_to_active_tab();
         shell
+    }
+
+    /// Attach a real `TextMeasurer` (e.g. from `FontAtlas::text_measurer()`) for layout text metrics.
+    pub fn set_text_measurer(&mut self, measurer: Option<Arc<dyn TextMeasurer>>) {
+        self.text_measurer = measurer.clone();
+        let active_zoom = self.tabs[self.active_tab].zoom;
+        let (lw, lh) = self.layout_dimensions_for(active_zoom);
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            tab.doc.set_text_measurer(measurer.clone());
+            if i == self.active_tab {
+                tab.doc.relayout(lw, lh);
+                tab.layout_dirty = false;
+            } else {
+                tab.layout_dirty = true;
+            }
+        }
     }
 
     /// Enable non-blocking multi-threaded background fetching for GUI mode.

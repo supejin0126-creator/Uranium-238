@@ -1,5 +1,6 @@
 pub mod arena;
 pub mod css;
+mod dirty;
 pub mod display_list;
 pub mod dom;
 mod forms;
@@ -11,16 +12,21 @@ pub mod style;
 mod types;
 
 #[cfg(test)]
+mod perf_tests;
+#[cfg(test)]
 mod tests;
 
 pub use types::{
     Color, ConsoleEntry, ConsoleLevel, DisplayCommand, DomInspectNode, FormSubmission,
     HitTestResult, InputKey, JsEventResult, NodeInspection, PipelineMetrics, Rect, TextMatch,
+    TextMeasurer,
 };
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Instant;
 
+use dirty::{hash_css_str, DirtyTracker, MeasurerSlot};
 use forms::init_forms_and_controls;
 
 use crate::engine::arena::NodeId;
@@ -31,12 +37,11 @@ use crate::engine::html::parse_html;
 use crate::engine::layout::{
     find_scrollable_chain_at_viewport, find_text_matches_in_display_list,
     hit_test_layout_with_scroll, hit_test_raw_element_viewport_with_scroll,
-    hit_test_viewport_with_scroll, hover_href_for_node, layout_document_with_state,
+    hit_test_viewport_with_scroll, hover_href_for_node, layout_document_with_measurer_id,
     select_text_in_display_list, FormFieldState, LayoutBox,
 };
-use crate::engine::style::{
-    hover_chain_could_match_with_state, resolve_styles_with_state, ComputedStyle,
-};
+use crate::engine::style::resolve_styles_with_state;
+use crate::engine::style::ComputedStyle;
 
 #[derive(Debug)]
 pub struct PageDocument {
@@ -58,6 +63,9 @@ pub struct PageDocument {
     hovered_node: Option<NodeId>,
     focused_node: Option<NodeId>,
     extra_css: String,
+    style_css_hash: u64,
+    text_measurer: MeasurerSlot,
+    dirty: DirtyTracker,
     js_runtime: Option<js::JsRuntime>,
     local_storage: HashMap<String, String>,
     session_storage: HashMap<String, String>,
@@ -72,13 +80,32 @@ impl PageDocument {
         viewport_width: f32,
         viewport_height: f32,
     ) -> Self {
-        Self::render_page_with_storage(
+        Self::render_page_internal(
             html,
             extra_css,
             viewport_width,
             viewport_height,
             HashMap::new(),
             HashMap::new(),
+            None,
+        )
+    }
+
+    /// Render page using a real `TextMeasurer` (e.g. `FontAtlas::text_measurer()`).
+    pub fn render_page_with_measurer(
+        html: &str,
+        viewport_w: f32,
+        viewport_h: f32,
+        measurer: Option<Arc<dyn TextMeasurer>>,
+    ) -> Self {
+        Self::render_page_internal(
+            html,
+            "",
+            viewport_w,
+            viewport_h,
+            HashMap::new(),
+            HashMap::new(),
+            measurer,
         )
     }
 
@@ -89,8 +116,28 @@ impl PageDocument {
         extra_css: &str,
         viewport_width: f32,
         viewport_height: f32,
+        local_storage: HashMap<String, String>,
+        session_storage: HashMap<String, String>,
+    ) -> Self {
+        Self::render_page_internal(
+            html,
+            extra_css,
+            viewport_width,
+            viewport_height,
+            local_storage,
+            session_storage,
+            None,
+        )
+    }
+
+    fn render_page_internal(
+        html: &str,
+        extra_css: &str,
+        viewport_width: f32,
+        viewport_height: f32,
         mut local_storage: HashMap<String, String>,
         mut session_storage: HashMap<String, String>,
+        measurer: Option<Arc<dyn TextMeasurer>>,
     ) -> Self {
         let total_start = Instant::now();
 
@@ -132,6 +179,7 @@ impl PageDocument {
             }
             combined_css.push_str(extra_css);
         }
+        let style_css_hash = hash_css_str(&combined_css);
         let stylesheet = parse_stylesheet(&combined_css);
         let css_parse_us = t_css.elapsed().as_micros() as u64;
 
@@ -149,8 +197,9 @@ impl PageDocument {
 
         let image_sizes = HashMap::new();
         let scroll_offsets = HashMap::new();
+        let text_measurer = MeasurerSlot::new(measurer);
         let t_layout = Instant::now();
-        let layout_res = layout_document_with_state(
+        let layout_res = layout_document_with_measurer_id(
             &dom,
             &styles,
             viewport_width,
@@ -160,6 +209,8 @@ impl PageDocument {
             focused_node,
             &checked_nodes,
             &select_values,
+            text_measurer.as_dyn(),
+            text_measurer.id(),
         );
         let layout_us = t_layout.elapsed().as_micros() as u64;
 
@@ -168,6 +219,7 @@ impl PageDocument {
         let display_list_us = t_dl.elapsed().as_micros() as u64;
 
         let total_us = total_start.elapsed().as_micros() as u64;
+        let dom_nodes = dom.node_count();
         let metrics = PipelineMetrics {
             html_parse_us,
             css_parse_us,
@@ -175,7 +227,7 @@ impl PageDocument {
             layout_us,
             display_list_us,
             total_us,
-            dom_nodes: dom.node_count(),
+            dom_nodes,
             layout_boxes: layout_res.box_count,
             display_commands: display_commands.len(),
         };
@@ -199,139 +251,15 @@ impl PageDocument {
             hovered_node: None,
             focused_node,
             extra_css: extra_css.to_owned(),
+            style_css_hash,
+            text_measurer,
+            dirty: DirtyTracker::new(dom_nodes),
             js_runtime,
             local_storage,
             session_storage,
             storage_dirty,
             console_logs,
         }
-    }
-
-    pub fn relayout(&mut self, viewport_width: f32, viewport_height: f32) {
-        self.viewport_width = viewport_width;
-        self.viewport_height = viewport_height;
-
-        if self.stylesheet.has_media_queries() {
-            let t_style = Instant::now();
-            self.styles = resolve_styles_with_state(
-                &self.dom,
-                &self.stylesheet,
-                viewport_width,
-                viewport_height,
-                self.hovered_node,
-                self.focused_node,
-                &self.checked_nodes,
-            );
-            self.metrics.style_us = t_style.elapsed().as_micros() as u64;
-        }
-
-        self.relayout_with_current_styles();
-    }
-
-    fn relayout_with_current_styles(&mut self) {
-        let t_layout = Instant::now();
-        let layout_res = layout_document_with_state(
-            &self.dom,
-            &self.styles,
-            self.viewport_width,
-            self.viewport_height,
-            &self.image_sizes,
-            &self.form_values,
-            self.focused_node,
-            &self.checked_nodes,
-            &self.select_values,
-        );
-        let layout_us = t_layout.elapsed().as_micros() as u64;
-
-        clamp_scroll_offsets(&layout_res.root, &mut self.scroll_offsets);
-
-        let t_dl = Instant::now();
-        let display_commands =
-            build_display_list_ex(&layout_res.root, &self.styles, &self.scroll_offsets);
-        let display_list_us = t_dl.elapsed().as_micros() as u64;
-
-        self.layout_root = layout_res.root;
-        self.content_height = layout_res.content_height;
-        self.display_commands = display_commands;
-        self.metrics.layout_us = layout_us;
-        self.metrics.display_list_us = display_list_us;
-        self.metrics.layout_boxes = layout_res.box_count;
-        self.metrics.display_commands = self.display_commands.len();
-        self.metrics.total_us = self.metrics.html_parse_us
-            + self.metrics.css_parse_us
-            + self.metrics.style_us
-            + layout_us
-            + display_list_us;
-    }
-
-    fn recompute_styles_and_layout(&mut self) {
-        let t_style = Instant::now();
-        self.styles = resolve_styles_with_state(
-            &self.dom,
-            &self.stylesheet,
-            self.viewport_width,
-            self.viewport_height,
-            self.hovered_node,
-            self.focused_node,
-            &self.checked_nodes,
-        );
-        self.metrics.style_us = t_style.elapsed().as_micros() as u64;
-        self.relayout_with_current_styles();
-    }
-
-    fn set_hover_target(&mut self, new_hover: Option<NodeId>) -> bool {
-        if new_hover == self.hovered_node {
-            return false;
-        }
-        let prev_hover = self.hovered_node;
-        self.hovered_node = new_hover;
-        if !self.stylesheet.has_hover_rules() {
-            return false;
-        }
-        let prev_affected = prev_hover.is_some_and(|nid| {
-            hover_chain_could_match_with_state(
-                &self.dom,
-                &self.stylesheet,
-                nid,
-                self.viewport_width,
-                self.viewport_height,
-                self.focused_node,
-                &self.checked_nodes,
-            )
-        });
-        let new_affected = new_hover.is_some_and(|nid| {
-            hover_chain_could_match_with_state(
-                &self.dom,
-                &self.stylesheet,
-                nid,
-                self.viewport_width,
-                self.viewport_height,
-                self.focused_node,
-                &self.checked_nodes,
-            )
-        });
-        if !prev_affected && !new_affected {
-            return false;
-        }
-
-        let t_style = Instant::now();
-        let new_styles = resolve_styles_with_state(
-            &self.dom,
-            &self.stylesheet,
-            self.viewport_width,
-            self.viewport_height,
-            self.hovered_node,
-            self.focused_node,
-            &self.checked_nodes,
-        );
-        let style_us = t_style.elapsed().as_micros() as u64;
-        if new_styles == self.styles {
-            return false;
-        }
-        self.styles = new_styles;
-        self.metrics.style_us = style_us;
-        self.relayout_with_current_styles();
-        true
     }
 
     #[inline]

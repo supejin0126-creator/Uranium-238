@@ -2,7 +2,7 @@ use super::geometry::{
     compute_box_geometry, compute_relative_offset, resolve_edges, resolve_explicit_height,
     resolve_len_auto, z_info,
 };
-use super::{layout_node, BoxType, EdgeOffsets, LayoutBox, LayoutContext};
+use super::{layout_node, BoxType, CullBounds, EdgeOffsets, LayoutBox, LayoutContext};
 use crate::engine::arena::NodeId;
 use crate::engine::css::{BoxSizing, Display, Position};
 use crate::engine::dom::{DomTree, NodeKind};
@@ -286,6 +286,7 @@ pub(super) fn layout_table_node(
             image_src: None,
             children: cell_boxes,
             inline_items: Vec::new(),
+            cull: CullBounds::default(),
         });
         row_y += row_h;
     }
@@ -325,6 +326,7 @@ pub(super) fn layout_table_node(
         image_src: None,
         children: row_boxes,
         inline_items: Vec::new(),
+        cull: CullBounds::default(),
     };
     super::geometry::finalize_scroll_extent(&mut lb, style);
     let (dx, dy) = compute_relative_offset(style, containing_width, border_h, ctx);

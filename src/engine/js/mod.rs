@@ -292,8 +292,13 @@ impl PageDocument {
             }
             combined_css.push_str(&self.extra_css);
         }
-        self.stylesheet = parse_stylesheet(&combined_css);
+        let css_hash = crate::engine::dirty::hash_css_str(&combined_css);
+        if css_hash != self.style_css_hash {
+            self.stylesheet = parse_stylesheet(&combined_css);
+            self.style_css_hash = css_hash;
+        }
         self.metrics.dom_nodes = self.dom.node_count();
+        self.dirty.sync_len(self.metrics.dom_nodes);
         self.recompute_styles_and_layout();
     }
 }

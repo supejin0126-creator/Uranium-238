@@ -67,6 +67,9 @@ pub fn ordered_child_indices(children: &[LayoutBox], styles: &[ComputedStyle]) -
 }
 
 pub fn collect_fixed_boxes<'a>(lb: &'a LayoutBox, out: &mut Vec<(i32, usize, &'a LayoutBox)>) {
+    if !lb.cull.has_fixed && !lb.is_fixed {
+        return;
+    }
     if lb.is_fixed {
         let ord = out.len();
         out.push((lb.z_index, ord, lb));
@@ -391,6 +394,9 @@ fn hit_test_box(
     scroll_offsets: &HashMap<NodeId, f32>,
 ) -> Option<(NodeId, Rect)> {
     if lb.is_fixed && !allow_fixed {
+        return None;
+    }
+    if y < lb.cull.min_y.min(lb.rect.y) || y > lb.cull.max_y.max(lb.rect.y + lb.rect.height) {
         return None;
     }
     if let Some(nid) = lb.node_id {

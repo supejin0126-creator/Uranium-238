@@ -1,4 +1,5 @@
 mod batch;
+mod batch_parallel;
 mod layers;
 mod textures;
 #[cfg(test)]

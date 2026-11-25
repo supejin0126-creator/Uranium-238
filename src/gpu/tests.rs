@@ -333,3 +333,61 @@ fn nested_and_sibling_opacity_groups_preserve_outer_draws_without_reclearing() {
         "each fresh sibling entering Offscreen(1) must clear before drawing"
     );
 }
+
+#[test]
+fn parallel_batch_builder_matches_sequential_and_culls_offscreen_primitives() {
+    let mut atlas = FontAtlas::new();
+    let viewport = ViewportMetrics {
+        logical_w: 1280.0,
+        logical_h: 800.0,
+        phys_w: 1280,
+        phys_h: 800,
+        scale_factor: 1.0,
+    };
+
+    // Build > 2,500 commands mixing visible and offscreen rects, clips, opacity, and text.
+    let mut cmds = Vec::with_capacity(2800);
+    for i in 0..700 {
+        let y = (i % 40) as f32 * 18.0;
+        cmds.push(DisplayCommand::SolidRect {
+            rect: Rect::new(10.0, y, 200.0, 16.0),
+            color: Color::rgb(30, 41, 59),
+            border_radius: 4.0,
+        });
+        cmds.push(DisplayCommand::Text {
+            rect: Rect::new(16.0, y + 2.0, 180.0, 14.0),
+            text: format!("Row #{i} 한글"),
+            color: Color::rgb(226, 232, 240),
+            font_size: 13.0,
+            bold: i % 2 == 0,
+        });
+        // Completely offscreen rect and border below viewport (must be culled).
+        cmds.push(DisplayCommand::SolidRect {
+            rect: Rect::new(10.0, 5000.0 + y, 200.0, 16.0),
+            color: Color::rgb(255, 0, 0),
+            border_radius: 0.0,
+        });
+        cmds.push(DisplayCommand::Border {
+            rect: Rect::new(10.0, 5000.0 + y, 200.0, 16.0),
+            width: 1.0,
+            color: Color::rgb(0, 255, 0),
+        });
+    }
+
+    let mut parallel_buf = BatchBuffer::new();
+    parallel_buf.build(&cmds, &mut atlas, viewport);
+
+    let mut seq_buf = BatchBuffer::new();
+    seq_buf.build_sequential(&cmds, &mut atlas, viewport, None);
+
+    assert_eq!(parallel_buf.batches, seq_buf.batches);
+    assert_eq!(parallel_buf.instances.len(), seq_buf.instances.len());
+    for (p, s) in parallel_buf.instances.iter().zip(seq_buf.instances.iter()) {
+        assert_eq!(p.rect, s.rect);
+        assert_eq!(p.uv_rect, s.uv_rect);
+        assert_eq!(p.color, s.color);
+        assert_eq!(p.params, s.params);
+    }
+    // Verify offscreen red rects were culled completely.
+    assert!(parallel_buf.instances.iter().all(|q| q.rect[1] < 1000.0));
+}

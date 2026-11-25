@@ -1,7 +1,7 @@
 use super::geometry::{
     compute_box_geometry, compute_relative_offset, resolve_definite_content_height, z_info,
 };
-use super::{BoxType, InlineFragment, LayoutBox, LayoutContext};
+use super::{BoxType, CullBounds, InlineFragment, LayoutBox, LayoutContext};
 use crate::engine::arena::NodeId;
 use crate::engine::css::{parse_color, Position};
 use crate::engine::dom::ElementData;
@@ -131,6 +131,7 @@ pub(super) fn layout_svg_node(
         image_src: None,
         children: Vec::new(),
         inline_items,
+        cull: CullBounds::default(),
     };
     let (dx, dy) = compute_relative_offset(style, containing_width, border_h, ctx);
     lb.translate(dx, dy);

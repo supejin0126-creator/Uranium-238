@@ -8,11 +8,14 @@ impl BrowserShell {
     /// Rewrites `DisplayCommand::Image { src }` to resolved URLs so GPU textures never collide across pages.
     pub fn build_frame_commands(&self) -> Vec<DisplayCommand> {
         let tab = self.active();
-        let page_cmds = tab.doc.display_list();
-        let mut cmds = Vec::with_capacity(page_cmds.len() + 128);
-
         let content_rect = self.page_viewport_rect();
         let z = tab.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        let page_cmds = tab.doc.display_list_for_viewport(
+            tab.scroll_y,
+            content_rect.width / z,
+            content_rect.height / z,
+        );
+        let mut cmds = Vec::with_capacity(page_cmds.len() + 128);
 
         // 1. Page content (clipped to viewport left of DevTools, below chrome, above status bar)
         cmds.push(DisplayCommand::SolidRect {
@@ -25,7 +28,7 @@ impl BrowserShell {
         let flow_offset_y = -tab.scroll_y;
         let mut fixed_depth = 0usize;
 
-        for cmd in page_cmds {
+        for cmd in &page_cmds {
             match cmd {
                 DisplayCommand::PushFixed => {
                     fixed_depth += 1;

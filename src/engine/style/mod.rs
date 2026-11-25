@@ -1,21 +1,24 @@
 mod apply;
 mod matcher;
+mod parallel;
 mod ua;
 
 #[cfg(test)]
 mod tests;
 
-pub(crate) use matcher::query_selector_dom;
+pub(crate) use matcher::{collect_matching_hover_roots, query_selector_dom};
 pub use matcher::{hover_chain_could_match, hover_chain_could_match_with_state};
+pub(crate) use parallel::resolve_styles_incremental;
 
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use apply::{
     apply_custom_vars_from_decls, apply_decls_pass, apply_font_size_from_decls,
     propagate_body_background, resolve_em_rem, LengthExt,
 };
 use matcher::{selector_matches, IndexedSelector, RuleIndex};
+use parallel::{resolve_styles_parallel, PARALLEL_STYLE_THRESHOLD};
 use ua::apply_ua_defaults;
 
 use crate::engine::arena::NodeId;
@@ -95,7 +98,7 @@ pub struct ComputedStyle {
     pub grid_template_rows: Option<Box<GridTemplate>>,
     pub grid_column: GridPlacement,
     pub grid_row: GridPlacement,
-    pub custom_vars: Rc<HashMap<String, String>>,
+    pub custom_vars: Option<Arc<HashMap<String, String>>>,
 }
 
 impl Default for ComputedStyle {
@@ -164,14 +167,41 @@ impl Default for ComputedStyle {
             grid_template_rows: None,
             grid_column: GridPlacement::default(),
             grid_row: GridPlacement::default(),
-            custom_vars: Rc::new(HashMap::new()),
+            custom_vars: None,
+        }
+    }
+}
+
+// Compile-time guarantee that core style & DOM structures can cross `std::thread::scope` safely.
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<ComputedStyle>();
+    assert_send_sync::<DomTree>();
+    assert_send_sync::<Stylesheet>();
+};
+
+type MatchedRule<'a> = (Specificity, usize, &'a [Declaration], bool, bool, bool);
+
+struct StyleScratch<'a, 'idx> {
+    candidates: Vec<&'idx IndexedSelector<'a>>,
+    matched: Vec<MatchedRule<'a>>,
+    deferred: Vec<Declaration>,
+    var_buf: String,
+}
+
+impl<'a, 'idx> StyleScratch<'a, 'idx> {
+    fn new() -> Self {
+        Self {
+            candidates: Vec::with_capacity(32),
+            matched: Vec::with_capacity(32),
+            deferred: Vec::with_capacity(8),
+            var_buf: String::with_capacity(64),
         }
     }
 }
 
 pub(super) struct StyleContext<'a> {
     pub(super) dom: &'a DomTree,
-    pub(super) stylesheet: &'a Stylesheet,
     pub(super) vw: f32,
     pub(super) vh: f32,
     pub(super) hovered_chain: Vec<NodeId>,
@@ -216,31 +246,38 @@ pub fn resolve_styles_with_state(
     focused: Option<NodeId>,
     checked: &HashSet<NodeId>,
 ) -> Vec<ComputedStyle> {
-    let mut styles = vec![ComputedStyle::default(); dom.node_count()];
-    let index = RuleIndex::build(stylesheet);
-    let mut candidates = Vec::with_capacity(32);
-    let mut matched = Vec::with_capacity(32);
-    let mut deferred_scratch = Vec::with_capacity(8);
-    let mut var_scratch = String::with_capacity(64);
-
-    let mut hovered_chain = Vec::new();
-    let mut cur = hovered;
-    while let Some(id) = cur {
-        hovered_chain.push(id);
-        cur = dom.node(id).parent;
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    if dom.node_count() >= PARALLEL_STYLE_THRESHOLD && workers > 1 {
+        let index = RuleIndex::build_for_viewport(stylesheet, viewport_width, viewport_height);
+        let ctx = build_style_ctx(dom, viewport_width, viewport_height, hovered, focused, checked);
+        return resolve_styles_parallel(&ctx, &index, workers);
     }
-
-    let ctx = StyleContext {
+    resolve_styles_sequential(
         dom,
         stylesheet,
-        vw: viewport_width,
-        vh: viewport_height,
-        hovered_chain,
+        viewport_width,
+        viewport_height,
+        hovered,
         focused,
         checked,
-        force_hover: false,
-    };
+    )
+}
 
+pub(crate) fn resolve_styles_sequential(
+    dom: &DomTree,
+    stylesheet: &Stylesheet,
+    viewport_width: f32,
+    viewport_height: f32,
+    hovered: Option<NodeId>,
+    focused: Option<NodeId>,
+    checked: &HashSet<NodeId>,
+) -> Vec<ComputedStyle> {
+    let mut styles = vec![ComputedStyle::default(); dom.node_count()];
+    let index = RuleIndex::build_for_viewport(stylesheet, viewport_width, viewport_height);
+    let mut scratch = StyleScratch::new();
+    let ctx = build_style_ctx(dom, viewport_width, viewport_height, hovered, focused, checked);
     let mut elem_indices = vec![0u32; dom.node_count()];
 
     resolve_node(
@@ -251,17 +288,38 @@ pub fn resolve_styles_with_state(
         1.0,
         16.0,
         &index,
-        &mut candidates,
-        &mut matched,
-        &mut deferred_scratch,
-        &mut var_scratch,
+        &mut scratch,
         &mut elem_indices,
         &mut styles,
     );
 
     propagate_body_background(dom, &mut styles);
-
     styles
+}
+
+fn build_style_ctx<'a>(
+    dom: &'a DomTree,
+    viewport_width: f32,
+    viewport_height: f32,
+    hovered: Option<NodeId>,
+    focused: Option<NodeId>,
+    checked: &'a HashSet<NodeId>,
+) -> StyleContext<'a> {
+    let mut hovered_chain = Vec::new();
+    let mut cur = hovered;
+    while let Some(id) = cur {
+        hovered_chain.push(id);
+        cur = dom.node(id).parent;
+    }
+    StyleContext {
+        dom,
+        vw: viewport_width,
+        vh: viewport_height,
+        hovered_chain,
+        focused,
+        checked,
+        force_hover: false,
+    }
 }
 
 fn collect_dom_checked(dom: &DomTree) -> HashSet<NodeId> {
@@ -283,7 +341,7 @@ fn collect_dom_checked(dom: &DomTree) -> HashSet<NodeId> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn resolve_node<'a, 'idx>(
+fn resolve_single_node_style<'a, 'idx>(
     ctx: &StyleContext<'a>,
     node_id: NodeId,
     elem_index: usize,
@@ -291,14 +349,18 @@ fn resolve_node<'a, 'idx>(
     parent_inline_op: f32,
     mut root_font_size: f32,
     index: &'idx RuleIndex<'a>,
-    candidates: &mut Vec<&'idx IndexedSelector<'a>>,
-    matched: &mut Vec<(Specificity, usize, &'a [Declaration])>,
-    scratch: &mut Vec<Declaration>,
-    var_scratch: &mut String,
-    elem_indices: &mut [u32],
-    styles: &mut [ComputedStyle],
-) {
-    elem_indices[node_id.0] = elem_index as u32;
+    elem_indices: &[u32],
+    scratch: &mut StyleScratch<'a, 'idx>,
+) -> (ComputedStyle, f32, f32) {
+    let is_element = matches!(ctx.dom.node(node_id).kind, NodeKind::Element(_));
+    if !is_element {
+        let style = match parent_style {
+            Some(p) => ComputedStyle::inherit_for_leaf(p, parent_inline_op),
+            None => ComputedStyle::default(),
+        };
+        return (style, parent_inline_op, root_font_size);
+    }
+
     let mut style = match parent_style {
         Some(p) => ComputedStyle::inherit_from(p),
         None => ComputedStyle::default(),
@@ -311,18 +373,23 @@ fn resolve_node<'a, 'idx>(
         style.is_focused = is_focused;
         apply_ua_defaults(&el.tag, el, is_focused, &mut style, parent_fs);
 
-        index.collect_candidates(el, candidates);
-        matched.clear();
-        for cand in candidates.iter() {
-            if ctx
-                .stylesheet
-                .media_matches(cand.media_chain, ctx.vw, ctx.vh)
-                && selector_matches(ctx, elem_indices, node_id, elem_index, cand.selector)
-            {
-                matched.push((
+        index.collect_candidates(el, &mut scratch.candidates);
+        scratch.matched.clear();
+        let mut any_custom_vars = false;
+        let mut any_font_size = false;
+        let mut any_important = false;
+        for cand in scratch.candidates.iter() {
+            if selector_matches(ctx, elem_indices, node_id, elem_index, cand.selector) {
+                any_custom_vars |= cand.has_custom_vars;
+                any_font_size |= cand.has_font_size;
+                any_important |= cand.has_important;
+                scratch.matched.push((
                     cand.selector.specificity,
                     cand.source_order,
                     cand.declarations,
+                    cand.has_custom_vars,
+                    cand.has_font_size,
+                    cand.has_important,
                 ));
             }
         }
@@ -331,64 +398,67 @@ fn resolve_node<'a, 'idx>(
             .inline_style()
             .map(parse_inline_declarations)
             .unwrap_or_default();
+        let has_inline = !inline_decls.is_empty();
 
-        matched.sort_by_key(|(spec, order, _)| (*spec, *order));
+        if scratch.matched.len() > 1 {
+            scratch.matched.sort_by_key(|m| (m.0, m.1));
+        }
 
         // Pass 0: resolve CSS custom properties (--*)
-        for &(_, _, decls) in matched.iter() {
-            apply_custom_vars_from_decls(decls, false, &mut style.custom_vars);
+        if any_custom_vars {
+            for &(_, _, decls, hcv, _, _) in scratch.matched.iter() {
+                if hcv {
+                    apply_custom_vars_from_decls(decls, false, &mut style.custom_vars);
+                }
+            }
         }
-        apply_custom_vars_from_decls(&inline_decls, false, &mut style.custom_vars);
-        for &(_, _, decls) in matched.iter() {
-            apply_custom_vars_from_decls(decls, true, &mut style.custom_vars);
+        if has_inline {
+            apply_custom_vars_from_decls(&inline_decls, false, &mut style.custom_vars);
         }
-        apply_custom_vars_from_decls(&inline_decls, true, &mut style.custom_vars);
+        if any_custom_vars && any_important {
+            for &(_, _, decls, hcv, _, himp) in scratch.matched.iter() {
+                if hcv && himp {
+                    apply_custom_vars_from_decls(decls, true, &mut style.custom_vars);
+                }
+            }
+        }
+        if has_inline {
+            apply_custom_vars_from_decls(&inline_decls, true, &mut style.custom_vars);
+        }
 
         // Pass 1: resolve font-size
-        for &(_, _, decls) in matched.iter() {
+        if any_font_size {
+            for &(_, _, decls, _, hfs, _) in scratch.matched.iter() {
+                if hfs {
+                    apply_font_size_from_decls(
+                        ctx, decls, false, parent_fs, root_font_size, &mut style,
+                        &mut scratch.deferred, &mut scratch.var_buf,
+                    );
+                }
+            }
+        }
+        if has_inline {
             apply_font_size_from_decls(
-                ctx,
-                decls,
-                false,
-                parent_fs,
-                root_font_size,
-                &mut style,
-                scratch,
-                var_scratch,
+                ctx, &inline_decls, false, parent_fs, root_font_size, &mut style,
+                &mut scratch.deferred, &mut scratch.var_buf,
             );
         }
-        apply_font_size_from_decls(
-            ctx,
-            &inline_decls,
-            false,
-            parent_fs,
-            root_font_size,
-            &mut style,
-            scratch,
-            var_scratch,
-        );
-        for &(_, _, decls) in matched.iter() {
+        if any_font_size && any_important {
+            for &(_, _, decls, _, hfs, himp) in scratch.matched.iter() {
+                if hfs && himp {
+                    apply_font_size_from_decls(
+                        ctx, decls, true, parent_fs, root_font_size, &mut style,
+                        &mut scratch.deferred, &mut scratch.var_buf,
+                    );
+                }
+            }
+        }
+        if has_inline {
             apply_font_size_from_decls(
-                ctx,
-                decls,
-                true,
-                parent_fs,
-                root_font_size,
-                &mut style,
-                scratch,
-                var_scratch,
+                ctx, &inline_decls, true, parent_fs, root_font_size, &mut style,
+                &mut scratch.deferred, &mut scratch.var_buf,
             );
         }
-        apply_font_size_from_decls(
-            ctx,
-            &inline_decls,
-            true,
-            parent_fs,
-            root_font_size,
-            &mut style,
-            scratch,
-            var_scratch,
-        );
 
         let own_fs = style.font_size.max(1.0);
         style.font_size = own_fs;
@@ -399,54 +469,34 @@ fn resolve_node<'a, 'idx>(
         let mut own_opacity = 1.0_f32;
 
         // Pass 2: normal author -> normal inline -> !important author -> !important inline
-        for &(_, _, decls) in matched.iter() {
+        for &(_, _, decls, _, _, _) in scratch.matched.iter() {
             apply_decls_pass(
-                ctx,
-                decls,
-                false,
-                &mut style,
-                &mut own_opacity,
-                own_fs,
-                root_font_size,
-                scratch,
-                var_scratch,
+                ctx, decls, false, &mut style, &mut own_opacity, own_fs, root_font_size,
+                &mut scratch.deferred, &mut scratch.var_buf,
             );
         }
-        apply_decls_pass(
-            ctx,
-            &inline_decls,
-            false,
-            &mut style,
-            &mut own_opacity,
-            own_fs,
-            root_font_size,
-            scratch,
-            var_scratch,
-        );
-        for &(_, _, decls) in matched.iter() {
+        if has_inline {
             apply_decls_pass(
-                ctx,
-                decls,
-                true,
-                &mut style,
-                &mut own_opacity,
-                own_fs,
-                root_font_size,
-                scratch,
-                var_scratch,
+                ctx, &inline_decls, false, &mut style, &mut own_opacity, own_fs, root_font_size,
+                &mut scratch.deferred, &mut scratch.var_buf,
             );
         }
-        apply_decls_pass(
-            ctx,
-            &inline_decls,
-            true,
-            &mut style,
-            &mut own_opacity,
-            own_fs,
-            root_font_size,
-            scratch,
-            var_scratch,
-        );
+        if any_important {
+            for &(_, _, decls, _, _, himp) in scratch.matched.iter() {
+                if himp {
+                    apply_decls_pass(
+                        ctx, decls, true, &mut style, &mut own_opacity, own_fs, root_font_size,
+                        &mut scratch.deferred, &mut scratch.var_buf,
+                    );
+                }
+            }
+        }
+        if has_inline {
+            apply_decls_pass(
+                ctx, &inline_decls, true, &mut style, &mut own_opacity, own_fs, root_font_size,
+                &mut scratch.deferred, &mut scratch.var_buf,
+            );
+        }
 
         let parent_op = parent_style.map(|p| p.effective_opacity).unwrap_or(1.0);
         style.own_opacity = own_opacity.clamp(0.0, 1.0);
@@ -477,6 +527,35 @@ fn resolve_node<'a, 'idx>(
         child_inline_op = parent_inline_op;
     }
 
+    (style, child_inline_op, root_font_size)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_node<'a, 'idx>(
+    ctx: &StyleContext<'a>,
+    node_id: NodeId,
+    elem_index: usize,
+    parent_style: Option<&ComputedStyle>,
+    parent_inline_op: f32,
+    root_font_size: f32,
+    index: &'idx RuleIndex<'a>,
+    scratch: &mut StyleScratch<'a, 'idx>,
+    elem_indices: &mut [u32],
+    styles: &mut [ComputedStyle],
+) {
+    elem_indices[node_id.0] = elem_index as u32;
+    let (style, child_inline_op, next_root_fs) = resolve_single_node_style(
+        ctx,
+        node_id,
+        elem_index,
+        parent_style,
+        parent_inline_op,
+        root_font_size,
+        index,
+        elem_indices,
+        scratch,
+    );
+
     let mut child = ctx.dom.node(node_id).first_child;
     let mut child_elem_idx = 0usize;
     while let Some(cid) = child {
@@ -492,12 +571,9 @@ fn resolve_node<'a, 'idx>(
             next_idx,
             Some(&style),
             child_inline_op,
-            root_font_size,
+            next_root_fs,
             index,
-            candidates,
-            matched,
             scratch,
-            var_scratch,
             elem_indices,
             styles,
         );

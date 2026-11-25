@@ -1,6 +1,7 @@
+use std::sync::Arc;
 use std::time::Instant;
 
-use twfwb::engine::{DisplayCommand, PageDocument};
+use twfwb::engine::{DisplayCommand, PageDocument, TextMeasurer};
 use twfwb::font::{FontAtlas, GlyphQuad};
 use twfwb::net;
 use twfwb::storage::BrowserStorage;
@@ -24,6 +25,7 @@ pub fn run_headless_bench(args: &[String]) -> i32 {
             ("twfwb://bench", custom_iters.unwrap_or(50)),
             ("twfwb://arch", custom_iters.unwrap_or(50)),
             ("twfwb://bench-100k", custom_iters.unwrap_or(5)),
+            ("twfwb://bench-1m", custom_iters.unwrap_or(1)),
         ],
     };
 
@@ -58,6 +60,23 @@ pub fn run_bench_100k(args: &[String]) -> i32 {
     }
 }
 
+pub fn run_bench_1m(args: &[String]) -> i32 {
+    let iters: usize = args
+        .windows(2)
+        .find(|w| w[0] == "--iters")
+        .and_then(|w| w[1].parse().ok())
+        .unwrap_or(2)
+        .max(1);
+
+    println!("=== tWFWB ~1,000,000 Diverse DOM Node Benchmark ({iters} iterations, 1280x800) ===");
+    let mut font_atlas = FontAtlas::new();
+    let mut glyph_scratch = Vec::with_capacity(4096);
+    match benchmark_target("twfwb://bench-1m", iters, &mut font_atlas, &mut glyph_scratch) {
+        Ok(()) => 0,
+        Err(code) => code,
+    }
+}
+
 fn benchmark_target(
     url: &str,
     iters: usize,
@@ -73,6 +92,7 @@ fn benchmark_target(
     };
     let css_hrefs = PageDocument::extract_external_stylesheets(&fetched.html);
     let extra_css = net::fetch_external_stylesheets(&fetched.url, &css_hrefs);
+    let measurer: Arc<dyn TextMeasurer> = font_atlas.text_measurer();
 
     let mut total_sum_us = 0u64;
     let mut total_min_us = u64::MAX;
@@ -85,7 +105,19 @@ fn benchmark_target(
     let mut last_doc = None;
 
     for _ in 0..iters {
-        let mut doc = PageDocument::render_page(&fetched.html, &extra_css, 1280.0, 800.0);
+        let mut doc = if extra_css.is_empty() {
+            PageDocument::render_page_with_measurer(
+                &fetched.html,
+                1280.0,
+                800.0,
+                Some(Arc::clone(&measurer)),
+            )
+        } else {
+            let mut d = PageDocument::render_page(&fetched.html, &extra_css, 1280.0, 800.0);
+            d.set_text_measurer(Some(Arc::clone(&measurer)));
+            d.relayout(1280.0, 800.0);
+            d
+        };
         let m = doc.metrics().clone();
         total_sum_us += m.total_us;
         total_min_us = total_min_us.min(m.total_us);
@@ -103,30 +135,28 @@ fn benchmark_target(
         last_doc = Some(doc);
     }
 
-    if let Some(doc) = last_doc {
-        let m = doc.metrics();
-        let glyph_start = Instant::now();
-        glyph_scratch.clear();
-        for cmd in doc.display_list() {
-            if let DisplayCommand::Text {
-                rect,
-                text,
-                font_size,
-                bold,
-                ..
-            } = cmd
-            {
-                font_atlas.layout_text_run(
-                    text,
-                    [rect.x, rect.y],
-                    *font_size,
-                    *bold,
-                    1.0,
-                    glyph_scratch,
-                );
-            }
-        }
-        let glyph_us = glyph_start.elapsed().as_micros() as u64;
+    if let Some(mut doc) = last_doc {
+        let m = doc.metrics().clone();
+        let cull_start = Instant::now();
+        let culled_cmds = doc.display_list_for_viewport(0.0, 1280.0, 800.0);
+        let cull_us = cull_start.elapsed().as_micros() as u64;
+
+        let full_shaping_summary = if doc.display_list().len() <= 200_000 {
+            prewarm_text_commands(doc.display_list(), font_atlas);
+            let (full_us, full_quads) =
+                shape_text_commands(doc.display_list(), font_atlas, glyph_scratch);
+            format!("{full_us} us ({full_quads} quads)")
+        } else {
+            prewarm_text_commands(&culled_cmds, font_atlas);
+            "skipped (>200k cmds)".to_string()
+        };
+
+        let (culled_glyph_us, culled_quads) =
+            shape_text_commands(&culled_cmds, font_atlas, glyph_scratch);
+
+        let hover_start = Instant::now();
+        let _ = doc.hover_state_at(160.0, 120.0, 0.0);
+        let hover_us = hover_start.elapsed().as_micros() as u64;
 
         let div = iters as f64;
         println!(
@@ -134,7 +164,8 @@ fn benchmark_target(
              Title       : {}\n\
              DOM / Boxes : {} nodes, {} layout boxes, {} display commands, content_height={:.1}px\n\
              Avg Engine  : {:.1} us (min {} us | HTML {:.1} us | CSS {:.1} us | Style {:.1} us | Layout {:.1} us | DL {:.1} us)\n\
-             Avg Relayout: {:.1} us | Glyph Shaping (warm/cold): {} us ({} quads)",
+             Avg Relayout: {:.1} us | Glyph Shaping (full): {}\n\
+             VP Culled   : {} cmds ({} us) | Culled Shaping: {} us ({} quads) | Incr Hover: {} us",
             fetched.url,
             fetched.bytes,
             fetched.fetch_us,
@@ -152,12 +183,59 @@ fn benchmark_target(
             layout_sum_us as f64 / div,
             dl_sum_us as f64 / div,
             relayout_sum_us as f64 / div,
-            glyph_us,
-            glyph_scratch.len(),
+            full_shaping_summary,
+            culled_cmds.len(),
+            cull_us,
+            culled_glyph_us,
+            culled_quads,
+            hover_us,
         );
     }
 
     Ok(())
+}
+
+fn prewarm_text_commands(cmds: &[DisplayCommand], font_atlas: &mut FontAtlas) {
+    for cmd in cmds {
+        if let DisplayCommand::Text {
+            text,
+            font_size,
+            bold,
+            ..
+        } = cmd
+        {
+            font_atlas.prewarm_text_run(text, *font_size, *bold, 1.0);
+        }
+    }
+}
+
+fn shape_text_commands(
+    cmds: &[DisplayCommand],
+    font_atlas: &mut FontAtlas,
+    glyph_scratch: &mut Vec<GlyphQuad>,
+) -> (u64, usize) {
+    let start = Instant::now();
+    glyph_scratch.clear();
+    for cmd in cmds {
+        if let DisplayCommand::Text {
+            rect,
+            text,
+            font_size,
+            bold,
+            ..
+        } = cmd
+        {
+            font_atlas.layout_text_run(
+                text,
+                [rect.x, rect.y],
+                *font_size,
+                *bold,
+                1.0,
+                glyph_scratch,
+            );
+        }
+    }
+    (start.elapsed().as_micros() as u64, glyph_scratch.len())
 }
 
 pub fn run_dump_layout(raw_url: &str) -> i32 {

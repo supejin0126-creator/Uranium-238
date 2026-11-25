@@ -11,15 +11,14 @@ pub struct ElementData {
 
 impl ElementData {
     pub fn new(tag: String, raw_attrs: Vec<(String, String)>) -> Self {
-        let mut attrs: Vec<(String, String)> = Vec::with_capacity(raw_attrs.len());
-        let mut id = None;
-        let mut classes = Vec::new();
-
+        if raw_attrs.is_empty() {
+            return Self { tag, id: None, classes: Vec::new(), attrs: Vec::new() };
+        }
+        let (mut attrs, mut id, mut classes) = (Vec::with_capacity(raw_attrs.len()), None, Vec::new());
+        let check_dup = raw_attrs.len() > 1;
         // HTML5 rule: on duplicate attribute names, keep the first attribute only.
         for (k, v) in raw_attrs {
-            if attrs.iter().any(|(ek, _)| ek == &k) {
-                continue;
-            }
+            if check_dup && attrs.iter().any(|(ek, _)| ek == &k) { continue; }
             if k == "id" && !v.is_empty() {
                 id = Some(v.clone());
             } else if k == "class" {
@@ -31,13 +30,7 @@ impl ElementData {
             }
             attrs.push((k, v));
         }
-
-        Self {
-            tag,
-            id,
-            classes,
-            attrs,
-        }
+        Self { tag, id, classes, attrs }
     }
 
     #[inline]
@@ -234,6 +227,7 @@ impl<'a> Iterator for ChildIter<'a> {
 pub struct DomTree {
     arena: Arena<DomNode>,
     pub root: NodeId,
+    style_nodes: Vec<NodeId>,
 }
 
 impl Default for DomTree {
@@ -250,7 +244,7 @@ impl DomTree {
     pub fn with_capacity(capacity: usize) -> Self {
         let mut arena = Arena::with_capacity(capacity);
         let root = arena.alloc(DomNode::new(NodeKind::Document));
-        Self { arena, root }
+        Self { arena, root, style_nodes: Vec::new() }
     }
 
     #[inline]
@@ -275,8 +269,14 @@ impl DomTree {
 
     #[inline]
     pub fn create_element(&mut self, tag: String, attrs: Vec<(String, String)>) -> NodeId {
-        self.arena
-            .alloc(DomNode::new(NodeKind::Element(ElementData::new(tag, attrs))))
+        let is_style = tag == "style";
+        let id = self
+            .arena
+            .alloc(DomNode::new(NodeKind::Element(ElementData::new(tag, attrs))));
+        if is_style {
+            self.style_nodes.push(id);
+        }
+        id
     }
 
     #[inline]
@@ -376,22 +376,16 @@ impl DomTree {
         String::new()
     }
 
-    /// Concatenates the text of all `<style>` elements in document order.
+    /// Concatenates the text of all `<style>` elements in document order (O(#style_nodes)).
     pub fn extract_styles(&self) -> String {
+        if self.style_nodes.is_empty() {
+            return String::new();
+        }
         let mut css = String::new();
-        let mut stack = vec![self.root];
-        while let Some(cur) = stack.pop() {
-            if let Some(el) = self.arena[cur].as_element() {
-                if el.tag == "style" {
-                    css.push_str(&self.collect_text(cur));
-                    css.push('\n');
-                    continue;
-                }
-            }
-            let mut c = self.arena[cur].last_child;
-            while let Some(cid) = c {
-                stack.push(cid);
-                c = self.arena[cid].prev_sibling;
+        for &sid in &self.style_nodes {
+            if self.is_ancestor_or_self(self.root, sid) {
+                css.push_str(&self.collect_text(sid));
+                css.push('\n');
             }
         }
         css

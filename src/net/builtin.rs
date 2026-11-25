@@ -96,6 +96,7 @@ pub(super) fn builtin_page(page: &str) -> Option<String> {
         "welcome" | "" => Some(BUILTIN_WELCOME_HTML.to_string()),
         "bench" => Some(build_bench_html()),
         "bench-100k" => Some(super::bench100k::build_bench_100k_html()),
+        "bench-1m" => Some(super::bench1m::build_bench_1m_html()),
         "arch" => Some(BUILTIN_ARCH_HTML.to_string()),
         "lab" => Some(super::lab::BUILTIN_LAB_HTML.to_string()),
         "js-lab" => Some(super::js_lab::BUILTIN_JS_LAB_HTML.to_string()),
@@ -161,6 +162,11 @@ fn build_search_html(query: &str) -> String {
             "twfwb://bench-100k",
             "tWFWB 100k DOM Stress Benchmark",
             "~100,000 mixed HTML/CSS nodes (Grid, Table, SVG, Scroll, Forms)",
+        ),
+        (
+            "twfwb://bench-1m",
+            "tWFWB 1M DOM Stress Benchmark",
+            "~1,000,000 mixed HTML/CSS nodes (Parallel Engine + Viewport Culling)",
         ),
         (
             "twfwb://arch",
