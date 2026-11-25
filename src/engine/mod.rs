@@ -18,8 +18,8 @@ mod tests;
 
 pub use types::{
     Color, ConsoleEntry, ConsoleLevel, DisplayCommand, DomInspectNode, FormSubmission,
-    HitTestResult, InputKey, JsEventResult, NodeInspection, PipelineMetrics, Rect, TextMatch,
-    TextMeasurer,
+    HitTestResult, InputKey, JsEventResult, JsFetchRequest, JsFetchResponse, NodeInspection,
+    PipelineMetrics, Rect, TextMatch, TextMeasurer,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -55,6 +55,8 @@ pub struct PageDocument {
     metrics: PipelineMetrics,
     viewport_width: f32,
     viewport_height: f32,
+    page_scroll_y: f32,
+    pending_scroll_y: Option<f32>,
     image_sizes: HashMap<String, (u32, u32)>,
     form_values: HashMap<NodeId, FormFieldState>,
     checked_nodes: HashSet<NodeId>,
@@ -83,6 +85,7 @@ impl PageDocument {
         Self::render_page_internal(
             html,
             extra_css,
+            None,
             viewport_width,
             viewport_height,
             HashMap::new(),
@@ -101,6 +104,7 @@ impl PageDocument {
         Self::render_page_internal(
             html,
             "",
+            None,
             viewport_w,
             viewport_h,
             HashMap::new(),
@@ -122,6 +126,7 @@ impl PageDocument {
         Self::render_page_internal(
             html,
             extra_css,
+            None,
             viewport_width,
             viewport_height,
             local_storage,
@@ -130,9 +135,36 @@ impl PageDocument {
         )
     }
 
+    /// Render page with preloaded external stylesheets, external `<script src>` sources,
+    /// web storage maps, and optional `TextMeasurer`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_page_with_resources(
+        html: &str,
+        extra_css: &str,
+        external_scripts: &HashMap<String, String>,
+        viewport_width: f32,
+        viewport_height: f32,
+        local_storage: HashMap<String, String>,
+        session_storage: HashMap<String, String>,
+        measurer: Option<Arc<dyn TextMeasurer>>,
+    ) -> Self {
+        Self::render_page_internal(
+            html,
+            extra_css,
+            Some(external_scripts),
+            viewport_width,
+            viewport_height,
+            local_storage,
+            session_storage,
+            measurer,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn render_page_internal(
         html: &str,
         extra_css: &str,
+        external_scripts: Option<&HashMap<String, String>>,
         viewport_width: f32,
         viewport_height: f32,
         mut local_storage: HashMap<String, String>,
@@ -150,6 +182,8 @@ impl PageDocument {
         let mut storage_dirty = false;
         let mut console_logs = Vec::new();
         let mut js_runtime = None;
+        let mut initial_scroll_y = 0.0f32;
+        let mut initial_pending_scroll = None;
 
         if contains_ci(html, "<script") {
             let mut rt = js::JsRuntime::new();
@@ -164,8 +198,24 @@ impl PageDocument {
                 storage_dirty: &mut storage_dirty,
                 console_logs: &mut console_logs,
                 dom_mutated: false,
+                dirty_nodes: Vec::new(),
+                dirty_full: false,
+                force_layout: false,
+                layout_root: None,
+                styles: None,
+                scroll_offsets: None,
+                viewport_width,
+                viewport_height,
+                page_scroll_y: 0.0,
+                pending_scroll_y: None,
             };
-            rt.run_inline_scripts(&mut host);
+            if let Some(ext) = external_scripts {
+                rt.run_scripts_with_resources(ext, &mut host);
+            } else {
+                rt.run_inline_scripts(&mut host);
+            }
+            initial_scroll_y = host.page_scroll_y;
+            initial_pending_scroll = host.pending_scroll_y;
             js_runtime = Some(rt);
         }
 
@@ -232,7 +282,7 @@ impl PageDocument {
             display_commands: display_commands.len(),
         };
 
-        Self {
+        let mut doc = Self {
             dom,
             stylesheet,
             styles,
@@ -243,6 +293,8 @@ impl PageDocument {
             metrics,
             viewport_width,
             viewport_height,
+            page_scroll_y: initial_scroll_y,
+            pending_scroll_y: initial_pending_scroll,
             image_sizes,
             form_values,
             checked_nodes,
@@ -259,7 +311,9 @@ impl PageDocument {
             session_storage,
             storage_dirty,
             console_logs,
-        }
+        };
+        doc.run_post_layout_dom_content_loaded();
+        doc
     }
 
     #[inline]
@@ -401,6 +455,11 @@ impl PageDocument {
             .unwrap_or(false);
         let hover_href = hover_el.and_then(|nid| hover_href_for_node(&self.dom, nid));
         (visual_changed, cursor_pointer, hover_href)
+    }
+
+    /// Extract executable external `<script src="...">` URLs in document order.
+    pub fn extract_external_scripts(html: &str) -> Vec<String> {
+        js::extract_external_scripts_from_html(html)
     }
 
     pub fn extract_external_stylesheets(html: &str) -> Vec<String> {

@@ -2,10 +2,12 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use super::ast::Stmt;
+use super::ast::{BinOp, Stmt};
+use super::fetch_api::JsResponseObj;
 use crate::engine::arena::NodeId;
 use crate::engine::dom::DomTree;
-use crate::engine::layout::FormFieldState;
+use crate::engine::layout::{FormFieldState, LayoutBox};
+use crate::engine::style::ComputedStyle;
 use crate::engine::ConsoleEntry;
 
 pub const MAX_JS_STEPS: usize = 100_000;
@@ -13,12 +15,19 @@ pub const MAX_JS_CALL_DEPTH: usize = 64;
 pub const MAX_JS_STRING_BYTES: usize = 1_048_576;
 pub const MAX_JS_ARRAY_LEN: usize = 65_536;
 pub const MAX_JS_CONSOLE_LOGS: usize = 512;
+pub const MAX_MICROTASKS_PER_TURN: usize = 4_096;
+pub const MAX_TIMERS_PER_TICK: usize = 64;
+pub const MAX_ACTIVE_TIMERS: usize = 4_096;
+pub const MAX_RAF_QUEUE: usize = 4_096;
+pub const MAX_PENDING_FETCHES: usize = 64;
+pub const RAF_FRAME_MS: u64 = 16;
 
 pub type EnvRef = Rc<RefCell<HashMap<String, JsValue>>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ListenerTarget {
     Document,
+    Window,
     Element(NodeId),
 }
 
@@ -36,6 +45,7 @@ pub struct JsFunc {
     pub params: Vec<String>,
     pub body: Vec<Stmt>,
     pub captured_env: Vec<EnvRef>,
+    pub is_async: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -50,6 +60,7 @@ pub enum JsValue {
     Function(usize),
     GlobalFn(&'static str),
     Document,
+    Window,
     Element(NodeId),
     StyleRef(NodeId),
     ClassListRef(NodeId),
@@ -58,7 +69,16 @@ pub enum JsValue {
     Console,
     Math,
     Json,
+    Performance,
+    Date,
+    PromiseNamespace,
+    ArrayNamespace,
+    ObjectNamespace,
     Event(Rc<RefCell<JsEventObj>>),
+    Promise(usize),
+    PromiseResolver(usize, bool),
+    Response(Rc<RefCell<JsResponseObj>>),
+    Headers(Rc<RefCell<Vec<(String, String)>>>),
 }
 
 impl JsValue {
@@ -110,7 +130,11 @@ impl JsValue {
                 if n.is_nan() {
                     "NaN".to_owned()
                 } else if n.is_infinite() {
-                    if *n > 0.0 { "Infinity".to_owned() } else { "-Infinity".to_owned() }
+                    if *n > 0.0 {
+                        "Infinity".to_owned()
+                    } else {
+                        "-Infinity".to_owned()
+                    }
                 } else if *n == 0.0 {
                     "0".to_owned()
                 } else if n.fract() == 0.0 && n.abs() < 1e15 {
@@ -143,8 +167,15 @@ impl JsValue {
                 out
             }
             Self::Object(_) => "[object Object]".to_owned(),
-            Self::Function(_) | Self::GlobalFn(_) => "function() { [code] }".to_owned(),
+            Self::Function(_)
+            | Self::GlobalFn(_)
+            | Self::PromiseResolver(_, _)
+            | Self::PromiseNamespace
+            | Self::ArrayNamespace
+            | Self::ObjectNamespace
+            | Self::Date => "function() { [code] }".to_owned(),
             Self::Document => "[object HTMLDocument]".to_owned(),
+            Self::Window => "[object Window]".to_owned(),
             Self::Element(_) => "[object HTMLElement]".to_owned(),
             Self::StyleRef(_) => "[object CSSStyleDeclaration]".to_owned(),
             Self::ClassListRef(_) => "[object DOMTokenList]".to_owned(),
@@ -153,7 +184,11 @@ impl JsValue {
             Self::Console => "[object Console]".to_owned(),
             Self::Math => "[object Math]".to_owned(),
             Self::Json => "[object JSON]".to_owned(),
+            Self::Performance => "[object Performance]".to_owned(),
             Self::Event(_) => "[object Event]".to_owned(),
+            Self::Promise(_) => "[object Promise]".to_owned(),
+            Self::Response(_) => "[object Response]".to_owned(),
+            Self::Headers(_) => "[object Headers]".to_owned(),
         }
     }
 
@@ -164,7 +199,13 @@ impl JsValue {
             Self::Bool(_) => "boolean",
             Self::Number(_) => "number",
             Self::Str(_) => "string",
-            Self::Function(_) | Self::GlobalFn(_) => "function",
+            Self::Function(_)
+            | Self::GlobalFn(_)
+            | Self::PromiseResolver(_, _)
+            | Self::PromiseNamespace
+            | Self::ArrayNamespace
+            | Self::ObjectNamespace
+            | Self::Date => "function",
             _ => "object",
         }
     }
@@ -176,10 +217,14 @@ impl JsValue {
             (Self::Number(a), Self::Number(b)) => a == b,
             (Self::Str(a), Self::Str(b)) => a == b,
             (Self::Element(a), Self::Element(b)) => a == b,
-            (Self::Document, Self::Document) => true,
+            (Self::Document, Self::Document) | (Self::Window, Self::Window) => true,
             (Self::Function(a), Self::Function(b)) => a == b,
+            (Self::Promise(a), Self::Promise(b)) => a == b,
+            (Self::PromiseResolver(a1, b1), Self::PromiseResolver(a2, b2)) => a1 == a2 && b1 == b2,
             (Self::Array(a), Self::Array(b)) => Rc::ptr_eq(a, b),
             (Self::Object(a), Self::Object(b)) => Rc::ptr_eq(a, b),
+            (Self::Response(a), Self::Response(b)) => Rc::ptr_eq(a, b),
+            (Self::Headers(a), Self::Headers(b)) => Rc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -210,4 +255,99 @@ pub struct HostContext<'a> {
     pub storage_dirty: &'a mut bool,
     pub console_logs: &'a mut Vec<ConsoleEntry>,
     pub dom_mutated: bool,
+    pub dirty_nodes: Vec<NodeId>,
+    pub dirty_full: bool,
+    pub force_layout: bool,
+    pub layout_root: Option<&'a LayoutBox>,
+    pub styles: Option<&'a [ComputedStyle]>,
+    pub scroll_offsets: Option<&'a HashMap<NodeId, f32>>,
+    pub viewport_width: f32,
+    pub viewport_height: f32,
+    pub page_scroll_y: f32,
+    pub pending_scroll_y: Option<f32>,
+}
+
+impl<'a> HostContext<'a> {
+    #[inline]
+    pub fn mark_node_dirty(&mut self, nid: NodeId, needs_layout: bool) {
+        self.dom_mutated = true;
+        if needs_layout {
+            self.force_layout = true;
+        }
+        if self.dirty_full {
+            return;
+        }
+        if self.dirty_nodes.len() >= 64 {
+            self.dirty_full = true;
+            self.dirty_nodes.clear();
+        } else if !self.dirty_nodes.contains(&nid) {
+            self.dirty_nodes.push(nid);
+        }
+    }
+
+    #[inline]
+    pub fn mark_full_dirty(&mut self) {
+        self.dom_mutated = true;
+        self.dirty_full = true;
+        self.force_layout = true;
+        self.dirty_nodes.clear();
+    }
+}
+
+pub fn add_js_values(l: &JsValue, r: &JsValue) -> Result<JsValue, String> {
+    if matches!(l, JsValue::Str(_)) || matches!(r, JsValue::Str(_)) {
+        let mut s = l.to_js_string();
+        let rs = r.to_js_string();
+        if s.len() + rs.len() > MAX_JS_STRING_BYTES {
+            return Err("RangeError: Maximum JS string length exceeded".to_owned());
+        }
+        s.push_str(&rs);
+        Ok(JsValue::Str(s))
+    } else {
+        Ok(JsValue::Number(l.to_number() + r.to_number()))
+    }
+}
+
+pub fn eval_binary_eager(op: BinOp, l: &JsValue, r: &JsValue) -> Result<JsValue, String> {
+    Ok(match op {
+        BinOp::Add => add_js_values(l, r)?,
+        BinOp::Sub => JsValue::Number(l.to_number() - r.to_number()),
+        BinOp::Mul => JsValue::Number(l.to_number() * r.to_number()),
+        BinOp::Div => JsValue::Number(l.to_number() / r.to_number()),
+        BinOp::Rem => JsValue::Number(l.to_number() % r.to_number()),
+        BinOp::Pow => JsValue::Number(l.to_number().powf(r.to_number())),
+        BinOp::Eq => JsValue::Bool(l.loose_eq(r)),
+        BinOp::StrictEq => JsValue::Bool(l.strict_eq(r)),
+        BinOp::Ne => JsValue::Bool(!l.loose_eq(r)),
+        BinOp::StrictNe => JsValue::Bool(!l.strict_eq(r)),
+        BinOp::Lt => JsValue::Bool(cmp_lt(l, r)),
+        BinOp::Le => JsValue::Bool(cmp_le(l, r)),
+        BinOp::Gt => JsValue::Bool(cmp_lt(r, l)),
+        BinOp::Ge => JsValue::Bool(cmp_le(r, l)),
+        BinOp::In => {
+            let k = l.to_js_string();
+            let has = match r {
+                JsValue::Object(m) => m.borrow().iter().any(|(ek, _)| ek == &k),
+                JsValue::Array(a) => k.parse::<usize>().is_ok_and(|i| i < a.borrow().len()),
+                _ => false,
+            };
+            JsValue::Bool(has)
+        }
+        BinOp::Instanceof => JsValue::Bool(false),
+        BinOp::And | BinOp::Or | BinOp::Nullish => unreachable!(),
+    })
+}
+
+fn cmp_lt(a: &JsValue, b: &JsValue) -> bool {
+    match (a, b) {
+        (JsValue::Str(sa), JsValue::Str(sb)) => sa < sb,
+        _ => a.to_number() < b.to_number(),
+    }
+}
+
+fn cmp_le(a: &JsValue, b: &JsValue) -> bool {
+    match (a, b) {
+        (JsValue::Str(sa), JsValue::Str(sb)) => sa <= sb,
+        _ => a.to_number() <= b.to_number(),
+    }
 }

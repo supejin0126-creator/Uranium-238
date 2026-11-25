@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -7,7 +7,7 @@ use std::sync::{
 };
 use std::thread::{self, JoinHandle};
 
-use crate::engine::PageDocument;
+use crate::engine::{JsFetchRequest, JsFetchResponse, PageDocument};
 use crate::storage::{CookieJar, DownloadEntry};
 
 use super::builtin::render_error_page;
@@ -18,6 +18,7 @@ use super::fetch::{
     fetch_external_stylesheets_logged, fetch_image_for_page_logged, fetch_url_with_cookies,
     post_form_url_with_cookies,
 };
+use super::js_fetch::{execute_js_fetch, fetch_external_scripts_logged};
 use super::url::normalize_url;
 use super::{DecodedImage, FetchResponse, NetError, NetworkLogEntry};
 
@@ -52,6 +53,12 @@ enum NetJob {
         src: String,
         resolved_url: String,
     },
+    JsFetch {
+        tab_id: u64,
+        generation: u64,
+        page_url: String,
+        request: JsFetchRequest,
+    },
 }
 
 /// Completed background network event emitted by `NetWorkerPool`.
@@ -64,6 +71,7 @@ pub enum NetEvent {
         final_url: String,
         html: String,
         extra_css: String,
+        external_scripts: HashMap<String, String>,
         fetch_us: u64,
         status: u16,
         push_history: bool,
@@ -79,6 +87,12 @@ pub enum NetEvent {
         tab_id: u64,
         generation: Option<u64>,
         entry: DownloadEntry,
+    },
+    JsFetchCompleted {
+        tab_id: u64,
+        generation: u64,
+        request_id: u64,
+        response: JsFetchResponse,
     },
     NetworkLog(NetworkLogEntry),
 }
@@ -217,6 +231,21 @@ impl NetWorkerPool {
             page_url,
             src,
             resolved_url,
+        });
+    }
+
+    pub fn submit_js_fetch(
+        &self,
+        tab_id: u64,
+        generation: u64,
+        page_url: String,
+        request: JsFetchRequest,
+    ) {
+        self.enqueue(NetJob::JsFetch {
+            tab_id,
+            generation,
+            page_url,
+            request,
         });
     }
 
@@ -447,6 +476,23 @@ fn worker_loop(
                     result,
                 }
             }
+            NetJob::JsFetch {
+                tab_id,
+                generation,
+                page_url,
+                request,
+            } => {
+                let request_id = request.request_id;
+                let (response, mut log) = execute_js_fetch(tab_id, &page_url, &request, jar_ref);
+                log.seq = next_seq.fetch_add(1, Ordering::Relaxed);
+                logs.push(log);
+                NetEvent::JsFetchCompleted {
+                    tab_id,
+                    generation,
+                    request_id,
+                    response,
+                }
+            }
         };
 
         for log in logs {
@@ -497,6 +543,18 @@ fn finish_page_event(
                 log.seq = next_seq.fetch_add(1, Ordering::Relaxed);
             }
             logs.extend(css_logs);
+            let script_srcs = PageDocument::extract_external_scripts(&res.html);
+            let external_scripts = if script_srcs.is_empty() {
+                HashMap::new()
+            } else {
+                let (scripts, mut script_logs) =
+                    fetch_external_scripts_logged(tab_id, &res.url, &script_srcs, jar_ref);
+                for log in &mut script_logs {
+                    log.seq = next_seq.fetch_add(1, Ordering::Relaxed);
+                }
+                logs.extend(script_logs);
+                scripts
+            };
             NetEvent::PageLoaded {
                 tab_id,
                 generation,
@@ -504,6 +562,7 @@ fn finish_page_event(
                 final_url: res.url,
                 html: res.html,
                 extra_css,
+                external_scripts,
                 fetch_us: res.fetch_us,
                 status: res.status,
                 push_history,
@@ -530,6 +589,7 @@ fn finish_page_event(
                 final_url: normalized.clone(),
                 html: render_error_page(&normalized, &msg),
                 extra_css: String::new(),
+                external_scripts: HashMap::new(),
                 fetch_us: 0,
                 status: 500,
                 push_history,

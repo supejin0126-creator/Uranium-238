@@ -214,3 +214,24 @@ pub trait TextMeasurer: Send + Sync {
     fn char_advance(&self, ch: char, font_size: f32, bold: bool) -> f32;
     fn measure_text(&self, text: &str, font_size: f32, bold: bool) -> f32;
 }
+
+/// Outbound network request queued by JavaScript `fetch(url, options?)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JsFetchRequest {
+    pub request_id: u64,
+    pub url: String,
+    pub method: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<String>,
+}
+
+/// Network response delivered back to JavaScript via `PageDocument::complete_js_fetch`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JsFetchResponse {
+    pub ok: bool,
+    pub status: u16,
+    pub status_text: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Result<String, String>,
+}

@@ -3,6 +3,7 @@ mod cli;
 use std::env;
 use std::process;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use arboard::Clipboard;
 use winit::dpi::LogicalSize;
@@ -316,6 +317,7 @@ fn run_gui(initial_url: &str) -> Result<(), String> {
                 }
                 WindowEvent::RedrawRequested => {
                     let _ = shell.poll_network();
+                    let _ = shell.poll_js_timers();
                     for (key, decoded) in shell.take_pending_gpu_images() {
                         renderer.upload_image(&key, &decoded);
                     }
@@ -341,6 +343,31 @@ fn run_gui(initial_url: &str) -> Result<(), String> {
                 }
                 _ => {}
             },
+            Event::AboutToWait => {
+                let mut redraw = shell.poll_network();
+                if shell.poll_js_timers() == ShellAction::Redraw {
+                    redraw = true;
+                }
+                if redraw {
+                    window.request_redraw();
+                }
+                match shell.next_js_wakeup_ms() {
+                    Some(0) => {
+                        window.request_redraw();
+                        elwt.set_control_flow(ControlFlow::WaitUntil(
+                            Instant::now() + Duration::from_millis(1),
+                        ));
+                    }
+                    Some(ms) => {
+                        elwt.set_control_flow(ControlFlow::WaitUntil(
+                            Instant::now() + Duration::from_millis(ms),
+                        ));
+                    }
+                    None => {
+                        elwt.set_control_flow(ControlFlow::Wait);
+                    }
+                }
+            }
             _ => {}
         })
         .map_err(|e| format!("EventLoop error: {e}"))

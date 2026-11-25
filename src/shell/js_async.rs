@@ -1,0 +1,371 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use crate::engine::{JsFetchResponse, PageDocument};
+use crate::net;
+use crate::storage::{origin_for_url, CookieJar};
+
+use super::{BrowserShell, ShellAction};
+
+const MAX_SYNC_PENDING_JS_FETCHES: usize = 256;
+
+impl BrowserShell {
+    fn render_doc_with_resources_and_storage(
+        &mut self,
+        tab_idx: usize,
+        final_url: &str,
+        html: &str,
+        extra_css: &str,
+        external_scripts: &HashMap<String, String>,
+        viewport: (f32, f32),
+    ) -> PageDocument {
+        if tab_idx == self.active_tab {
+            self.devtools.console_results.clear();
+            self.devtools.console_scroll_rows = 0;
+        }
+        let (content_w, content_h) = viewport;
+        let cw = content_w.max(100.0);
+        let ch = content_h.max(100.0);
+        let origin = origin_for_url(final_url);
+        let local_map: HashMap<String, String> = self
+            .storage
+            .list_local(Some(&origin))
+            .into_iter()
+            .map(|(_, k, v)| (k, v))
+            .collect();
+        let session_map: HashMap<String, String> = self
+            .tabs
+            .get(tab_idx)
+            .and_then(|t| t.session_storage.get(&origin))
+            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+            .unwrap_or_default();
+
+        PageDocument::render_page_with_resources(
+            html,
+            extra_css,
+            external_scripts,
+            cw,
+            ch,
+            local_map,
+            session_map,
+            self.text_measurer.clone(),
+        )
+    }
+
+    pub(super) fn fetch_sync_external_scripts(
+        &mut self,
+        tab_id: u64,
+        final_url: &str,
+        html: &str,
+        cookies: &Arc<Mutex<CookieJar>>,
+    ) -> HashMap<String, String> {
+        let srcs = PageDocument::extract_external_scripts(html);
+        if srcs.is_empty() {
+            return HashMap::new();
+        }
+        let (scripts, logs) =
+            net::fetch_external_scripts_logged(tab_id, final_url, &srcs, Some(cookies));
+        for log in logs {
+            self.push_network_log(log);
+        }
+        scripts
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn handle_page_loaded_event(
+        &mut self,
+        tab_id: u64,
+        generation: u64,
+        final_url: String,
+        html: String,
+        extra_css: String,
+        external_scripts: &HashMap<String, String>,
+        fetch_us: u64,
+        status: u16,
+        push_history: bool,
+    ) -> bool {
+        let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return false;
+        };
+        if self.tabs[idx].load_generation != generation {
+            return false;
+        }
+        let (cw, ch) = self.layout_dimensions_for(self.tabs[idx].zoom);
+        self.apply_loaded_with_scripts(
+            idx,
+            final_url,
+            html,
+            extra_css,
+            external_scripts,
+            fetch_us,
+            status,
+            push_history,
+            cw,
+            ch,
+        );
+        self.queue_tab_images(idx);
+        if idx == self.active_tab {
+            self.sync_address_bar_to_active_tab();
+            self.clear_selection();
+            self.refresh_find_matches();
+        }
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_loaded_with_scripts(
+        &mut self,
+        tab_idx: usize,
+        final_url: String,
+        html: String,
+        extra_css: String,
+        external_scripts: &HashMap<String, String>,
+        fetch_us: u64,
+        status_code: u16,
+        push_history: bool,
+        content_w: f32,
+        content_h: f32,
+    ) {
+        let mut doc = self.render_doc_with_resources_and_storage(
+            tab_idx,
+            &final_url,
+            &html,
+            &extra_css,
+            external_scripts,
+            (content_w, content_h),
+        );
+        let doc_title = doc.title().trim().to_string();
+        let title = if doc_title.is_empty() {
+            final_url.clone()
+        } else {
+            doc_title
+        };
+
+        let mut cached_sizes = HashMap::new();
+        for src in doc.extract_image_sources() {
+            let resolved = net::resolve_url(&final_url, &src);
+            if let Some(&dims) = self.image_dims.get(&resolved) {
+                cached_sizes.insert(src, dims);
+            }
+        }
+        if !cached_sizes.is_empty() {
+            doc.update_image_sizes(&cached_sizes, content_w.max(100.0), content_h.max(100.0));
+        }
+
+        let cw = content_w.max(100.0);
+        let ch = content_h.max(100.0);
+        doc.sync_viewport_scroll(0.0, cw, ch);
+
+        let tab = &mut self.tabs[tab_idx];
+        tab.title = title.clone();
+        tab.url = final_url.clone();
+        tab.raw_html = html;
+        tab.doc = doc;
+        tab.fetch_us = fetch_us;
+        tab.status_code = status_code;
+        tab.scroll_y = 0.0;
+        tab.layout_dirty = false;
+        tab.is_loading = false;
+        tab.pending_restore_url = None;
+        tab.image_sizes = cached_sizes;
+
+        if push_history {
+            tab.history.truncate(tab.history_idx + 1);
+            if tab.history.last().map(|s| s.as_str()) != Some(&final_url) {
+                tab.history.push(final_url.clone());
+                tab.history_idx = tab.history.len() - 1;
+            }
+        } else if let Some(slot) = tab.history.get_mut(tab.history_idx) {
+            *slot = final_url.clone();
+        }
+
+        self.after_js_mutation(tab_idx);
+
+        if status_code < 400
+            && !final_url.eq_ignore_ascii_case("twfwb://history")
+            && !final_url.eq_ignore_ascii_case("twfwb://bookmarks")
+        {
+            self.storage.record_visit(&final_url, &title);
+        }
+    }
+
+    /// Synchronizes DOM title, find highlights, WebStorage, scrollTo(), images, and pending `fetch()` requests after JS execution.
+    pub(super) fn after_js_mutation(&mut self, tab_idx: usize) -> bool {
+        if tab_idx >= self.tabs.len() {
+            return false;
+        }
+        let mut any_changed = false;
+        let doc_title = self.tabs[tab_idx].doc.title().trim().to_string();
+        if !doc_title.is_empty() && doc_title != self.tabs[tab_idx].title {
+            self.tabs[tab_idx].title = doc_title;
+            any_changed = true;
+        }
+        if let Some(target_scroll_y) = self.tabs[tab_idx].doc.take_pending_scroll_y() {
+            let (lw, lh) = self.layout_dimensions_for(self.tabs[tab_idx].zoom);
+            let tab = &mut self.tabs[tab_idx];
+            let max_scroll = (tab.doc.content_height() - lh).max(0.0);
+            let next_y = target_scroll_y.clamp(0.0, max_scroll);
+            if (next_y - tab.scroll_y).abs() > 0.01 {
+                tab.scroll_y = next_y;
+                any_changed = true;
+            }
+            tab.doc.sync_viewport_scroll(tab.scroll_y, lw, lh);
+        }
+        if self.find_bar_open && tab_idx == self.active_tab {
+            self.refresh_find_matches();
+        }
+        self.sync_tab_js_storage_if_dirty(tab_idx);
+        self.submit_pending_js_fetches_for_tab(tab_idx);
+        any_changed
+    }
+
+    pub(super) fn submit_pending_js_fetches_for_tab(&mut self, tab_idx: usize) {
+        let reqs = self.tabs[tab_idx].doc.take_pending_js_fetches();
+        if reqs.is_empty() {
+            return;
+        }
+        let tab_id = self.tabs[tab_idx].id;
+        let generation = self.tabs[tab_idx].load_generation;
+        let page_url = self.tabs[tab_idx].url.clone();
+
+        if let Some(pool) = &self.net_pool {
+            for req in reqs {
+                pool.submit_js_fetch(tab_id, generation, page_url.clone(), req);
+            }
+        } else {
+            for req in reqs {
+                if self.sync_pending_js_fetches.len() < MAX_SYNC_PENDING_JS_FETCHES {
+                    self.sync_pending_js_fetches
+                        .push((tab_id, generation, page_url.clone(), req));
+                }
+            }
+        }
+    }
+
+    pub(super) fn handle_js_fetch_completed(
+        &mut self,
+        tab_id: u64,
+        generation: u64,
+        request_id: u64,
+        response: JsFetchResponse,
+    ) -> bool {
+        let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return false;
+        };
+        if self.tabs[idx].load_generation != generation {
+            return false;
+        }
+        let changed = self.tabs[idx].doc.complete_js_fetch(request_id, response);
+        let extra = self.after_js_mutation(idx);
+        if changed || extra {
+            self.queue_tab_images(idx);
+        }
+        true
+    }
+
+    pub(super) fn sync_active_viewport_scroll(&mut self) {
+        let idx = self.active_tab;
+        if idx >= self.tabs.len() {
+            return;
+        }
+        let (lw, lh) = self.layout_dimensions_for(self.tabs[idx].zoom);
+        let y = self.tabs[idx].scroll_y;
+        self.tabs[idx].doc.sync_viewport_scroll(y, lw, lh);
+    }
+
+    /// Runs expired real-time JS timers / `requestAnimationFrame` callbacks and syncs resulting mutations.
+    pub fn poll_js_timers(&mut self) -> ShellAction {
+        let mut redraw = false;
+        let len = self.tabs.len();
+        for idx in 0..len {
+            if !self.tabs[idx].doc.has_pending_js_work() {
+                continue;
+            }
+            let (lw, lh) = self.layout_dimensions_for(self.tabs[idx].zoom);
+            let y = self.tabs[idx].scroll_y;
+            self.tabs[idx].doc.sync_viewport_scroll(y, lw, lh);
+            let tick_changed = self.tabs[idx].doc.tick_js();
+            let extra_changed = self.after_js_mutation(idx);
+            if tick_changed || extra_changed {
+                if idx == self.active_tab {
+                    redraw = true;
+                }
+                self.queue_tab_images(idx);
+            }
+        }
+        if redraw {
+            ShellAction::Redraw
+        } else {
+            ShellAction::None
+        }
+    }
+
+    /// Returns milliseconds until the earliest pending JS timer / rAF / microtask across all tabs.
+    pub fn next_js_wakeup_ms(&self) -> Option<u64> {
+        if !self.sync_pending_js_fetches.is_empty() {
+            return Some(0);
+        }
+        self.tabs
+            .iter()
+            .filter_map(|t| t.doc.next_js_wakeup_ms())
+            .min()
+    }
+
+    /// Deterministically advances virtual JS clocks by `advance_ms` and drains queued network/fetch events
+    /// for headless tests without sleeping.
+    pub fn pump_js_and_network(&mut self, advance_ms: u64) -> bool {
+        let mut any_changed = false;
+        for round in 0..16 {
+            let mut round_changed = false;
+            if self.poll_network() {
+                round_changed = true;
+            }
+            if self.drain_sync_pending_js_fetches() {
+                round_changed = true;
+            }
+            let delta = if round == 0 { advance_ms } else { 0 };
+            let len = self.tabs.len();
+            for idx in 0..len {
+                if !self.tabs[idx].doc.has_pending_js_work() && delta == 0 {
+                    continue;
+                }
+                let (lw, lh) = self.layout_dimensions_for(self.tabs[idx].zoom);
+                let y = self.tabs[idx].scroll_y;
+                self.tabs[idx].doc.sync_viewport_scroll(y, lw, lh);
+                let tick_changed = self.tabs[idx].doc.tick_js_advance(delta);
+                let extra = self.after_js_mutation(idx);
+                if tick_changed || extra {
+                    self.queue_tab_images(idx);
+                    round_changed = true;
+                }
+            }
+            if self.drain_sync_pending_js_fetches() {
+                round_changed = true;
+            }
+            if round_changed {
+                any_changed = true;
+            } else {
+                break;
+            }
+        }
+        any_changed
+    }
+
+    fn drain_sync_pending_js_fetches(&mut self) -> bool {
+        if self.sync_pending_js_fetches.is_empty() {
+            return false;
+        }
+        let pending = std::mem::take(&mut self.sync_pending_js_fetches);
+        let cookies = self.storage.cookies();
+        let mut handled_any = false;
+        for (tab_id, generation, page_url, req) in pending {
+            let req_id = req.request_id;
+            let (resp, log) = net::execute_js_fetch(tab_id, &page_url, &req, Some(&cookies));
+            self.push_network_log(log);
+            if self.handle_js_fetch_completed(tab_id, generation, req_id, resp) {
+                handled_any = true;
+            }
+        }
+        handled_any
+    }
+}

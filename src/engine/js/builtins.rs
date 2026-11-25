@@ -1,17 +1,13 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use super::builtins_async::call_async_or_static_method;
+use super::fetch_api::eval_response_member;
 use super::json::{json_parse, json_stringify};
+use super::promise::is_callable;
 use super::value::{MAX_JS_ARRAY_LEN, MAX_JS_CONSOLE_LOGS, MAX_JS_STRING_BYTES};
 use super::vm::{HostContext, JsEventObj, JsValue, JsVm, ListenerTarget};
 use crate::engine::{ConsoleEntry, ConsoleLevel};
-
-pub fn is_global_builtin_fn(name: &str) -> bool {
-    matches!(
-        name,
-        "parseInt" | "parseFloat" | "isNaN" | "isFinite" | "String" | "Number" | "Boolean"
-    )
-}
 
 pub fn call_builtin_global(name: &str, args: &[JsValue]) -> Result<JsValue, String> {
     let first = args.first().cloned().unwrap_or(JsValue::Undefined);
@@ -120,12 +116,14 @@ pub fn eval_builtin_member(
                 )),
                 "currentTarget" => Ok(Some(match e.current_target {
                     ListenerTarget::Document => JsValue::Document,
+                    ListenerTarget::Window => JsValue::Window,
                     ListenerTarget::Element(id) => JsValue::Element(id),
                 })),
                 "defaultPrevented" => Ok(Some(JsValue::Bool(e.default_prevented))),
                 _ => Ok(None),
             }
         }
+        JsValue::Response(_) => Ok(eval_response_member(target, prop)),
         _ => Ok(None),
     }
 }
@@ -266,7 +264,7 @@ pub fn call_builtin_method(
         },
         JsValue::Str(s) => call_string_method(s, method, args),
         JsValue::Array(arr) => call_array_method(vm, Rc::clone(arr), method, args, host),
-        _ => Ok(None),
+        _ => call_async_or_static_method(vm, receiver, method, args),
     }
 }
 
@@ -506,15 +504,15 @@ fn call_array_method(
             Ok(Some(JsValue::Array(Rc::new(RefCell::new(removed)))))
         }
         "forEach" | "map" | "filter" | "find" | "some" | "every" => {
-            let Some(JsValue::Function(fid)) = args.first().cloned() else {
+            let Some(cb) = args.first().cloned().filter(is_callable) else {
                 return Ok(Some(JsValue::Undefined));
             };
             let snapshot = arr.borrow().clone();
             let arr_val = JsValue::Array(Rc::clone(&arr));
             let mut mapped = Vec::new();
             for (i, item) in snapshot.into_iter().enumerate() {
-                let r = vm.call_func_id(
-                    fid,
+                let r = vm.invoke_callable(
+                    &cb,
                     JsValue::Undefined,
                     &[item.clone(), JsValue::Number(i as f64), arr_val.clone()],
                     host,

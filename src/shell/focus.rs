@@ -34,6 +34,7 @@ impl BrowserShell {
         } else if hit.rect.y + hit.rect.height > tab.scroll_y + lh - pad {
             tab.scroll_y = (hit.rect.y + hit.rect.height + pad - lh).clamp(0.0, max_scroll);
         }
+        self.sync_active_viewport_scroll();
     }
 
     pub(super) fn handle_enter_focused(&mut self) -> ShellAction {

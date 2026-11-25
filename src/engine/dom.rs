@@ -511,6 +511,15 @@ impl DomTree {
             self.arena[id].kind = NodeKind::Text(text);
             return;
         }
+        if !text.is_empty() {
+            let first = self.arena[id].first_child;
+            if let (Some(cid), Some(lid)) = (first, self.arena[id].last_child) {
+                if cid == lid && matches!(self.arena[cid].kind, NodeKind::Text(_)) {
+                    self.arena[cid].kind = NodeKind::Text(text);
+                    return;
+                }
+            }
+        }
         self.clear_children(id);
         if !text.is_empty() {
             let tid = self.create_text(text);

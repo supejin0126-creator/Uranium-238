@@ -26,7 +26,7 @@ const MAX_REDIRECTS: usize = 5;
 
 static HTTP_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 
-fn http_agent() -> &'static ureq::Agent {
+pub(super) fn http_agent() -> &'static ureq::Agent {
     HTTP_AGENT.get_or_init(|| {
         ureq::AgentBuilder::new()
             .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
@@ -134,14 +134,19 @@ pub fn fetch_bytes_with_cookies(
                 fetch_us: start.elapsed().as_micros() as u64,
             });
         }
-        let html = builtin_page(page).ok_or_else(|| {
-            NetError::NotFound(format!("Unknown built-in resource: twfwb://{page}"))
-        })?;
+        let (bytes, content_type) = if let Some((body, mime)) = super::builtin::builtin_resource(key) {
+            (body.into_bytes(), mime.to_string())
+        } else {
+            let html = builtin_page(page).ok_or_else(|| {
+                NetError::NotFound(format!("Unknown built-in resource: twfwb://{page}"))
+            })?;
+            (html.into_bytes(), "text/html; charset=utf-8".to_string())
+        };
         return Ok(FetchBytesResponse {
             url,
-            bytes: html.into_bytes(),
+            bytes,
             status: 200,
-            content_type: "text/html; charset=utf-8".to_string(),
+            content_type,
             fetch_us: start.elapsed().as_micros() as u64,
         });
     }
@@ -357,7 +362,7 @@ fn fetch_css_text_logged(
     }
 }
 
-fn read_bounded_file(path: &Path) -> Result<Vec<u8>, NetError> {
+pub(super) fn read_bounded_file(path: &Path) -> Result<Vec<u8>, NetError> {
     let file = File::open(path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             NetError::NotFound(format!("File not found: {}", path.display()))
@@ -504,7 +509,7 @@ pub(super) fn execute_http_with_redirects(
     )))
 }
 
-fn apply_cookie_header(
+pub(super) fn apply_cookie_header(
     mut req: ureq::Request,
     url: &str,
     cookies: Option<&Arc<Mutex<CookieJar>>>,
@@ -519,7 +524,7 @@ fn apply_cookie_header(
     req
 }
 
-fn store_response_cookies(
+pub(super) fn store_response_cookies(
     url: &str,
     response: &ureq::Response,
     cookies: Option<&Arc<Mutex<CookieJar>>>,

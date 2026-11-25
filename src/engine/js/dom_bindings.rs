@@ -1,6 +1,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use super::dom_viewport::{
+    call_window_method, camel_to_kebab, eval_window_member, make_bounding_client_rect,
+    scroll_element_into_view, set_window_member, sync_controls_under,
+};
 use super::vm::{HostContext, JsValue, JsVm, ListenerTarget};
 use crate::engine::arena::NodeId;
 use crate::engine::dom::NodeKind;
@@ -14,12 +18,18 @@ pub fn eval_dom_member(
     host: &mut HostContext<'_>,
 ) -> Result<Option<JsValue>, String> {
     match *target {
+        JsValue::Window => Ok(Some(eval_window_member(vm, prop, host))),
         JsValue::Document => match prop {
             "body" => Ok(Some(
                 host.dom.find_first_tag(host.dom.root, "body").map(JsValue::Element).unwrap_or(JsValue::Null),
             )),
             "documentElement" => Ok(Some(
                 host.dom.find_first_tag(host.dom.root, "html").map(JsValue::Element).unwrap_or(JsValue::Null),
+            )),
+            "activeElement" => Ok(Some(
+                host.focused_node
+                    .map(JsValue::Element)
+                    .unwrap_or_else(|| host.dom.find_first_tag(host.dom.root, "body").map(JsValue::Element).unwrap_or(JsValue::Null)),
             )),
             "title" => Ok(Some(JsValue::Str(host.dom.extract_title()))),
             "onclick" | "oninput" | "onchange" | "onsubmit" => Ok(Some(
@@ -152,6 +162,7 @@ pub fn set_dom_member(
     host: &mut HostContext<'_>,
 ) -> Result<bool, String> {
     match *target {
+        JsValue::Window => Ok(set_window_member(vm, prop, val)),
         JsValue::Document => match prop {
             "title" => {
                 let s = val.to_js_string();
@@ -167,7 +178,7 @@ pub fn set_dom_member(
                     host.dom.set_text_content(tid, s);
                     host.dom.append_child_checked(parent, tid);
                 }
-                host.dom_mutated = true;
+                host.mark_full_dirty();
                 Ok(true)
             }
             "onclick" | "oninput" | "onchange" | "onsubmit" => {
@@ -183,23 +194,23 @@ pub fn set_dom_member(
             match prop {
                 "textContent" | "innerText" => {
                     host.dom.set_text_content(nid, val.to_js_string());
-                    host.dom_mutated = true;
+                    host.mark_node_dirty(nid, true);
                     Ok(true)
                 }
                 "innerHTML" => {
                     host.dom.set_inner_html(nid, &val.to_js_string());
                     sync_controls_under(host, nid);
-                    host.dom_mutated = true;
+                    host.mark_full_dirty();
                     Ok(true)
                 }
                 "value" => {
                     set_element_value(host, nid, val.to_js_string());
-                    host.dom_mutated = true;
+                    host.mark_node_dirty(nid, true);
                     Ok(true)
                 }
                 "checked" => {
                     set_element_checked(host, nid, val.is_truthy());
-                    host.dom_mutated = true;
+                    host.mark_node_dirty(nid, true);
                     Ok(true)
                 }
                 "disabled" => {
@@ -209,21 +220,21 @@ pub fn set_dom_member(
                         } else {
                             el.remove_attr("disabled");
                         }
-                        host.dom_mutated = true;
+                        host.mark_node_dirty(nid, false);
                     }
                     Ok(true)
                 }
                 "id" | "href" | "src" | "type" | "name" | "placeholder" => {
                     if let Some(el) = host.dom.node_mut(nid).as_element_mut() {
                         el.set_attr(prop, val.to_js_string());
-                        host.dom_mutated = true;
+                        host.mark_node_dirty(nid, matches!(prop, "src" | "type" | "placeholder"));
                     }
                     Ok(true)
                 }
                 "className" => {
                     if let Some(el) = host.dom.node_mut(nid).as_element_mut() {
                         el.set_attr("class", val.to_js_string());
-                        host.dom_mutated = true;
+                        host.mark_node_dirty(nid, false);
                     }
                     Ok(true)
                 }
@@ -241,14 +252,14 @@ pub fn set_dom_member(
                 } else {
                     el_mut.set_style_prop(&camel_to_kebab(prop), &val.to_js_string());
                 }
-                host.dom_mutated = true;
+                host.mark_node_dirty(nid, false);
             }
             Ok(true)
         }
         JsValue::DatasetRef(nid) => {
             if let Some(el) = host.dom.get_mut_element_safe(nid) {
                 el.set_attr(&format!("data-{}", camel_to_kebab(prop)), val.to_js_string());
-                host.dom_mutated = true;
+                host.mark_node_dirty(nid, false);
             }
             Ok(true)
         }
@@ -264,6 +275,7 @@ pub fn call_dom_method(
     host: &mut HostContext<'_>,
 ) -> Result<Option<JsValue>, String> {
     match *receiver {
+        JsValue::Window => call_window_method(vm, method, args, host),
         JsValue::Document => call_document_method(vm, method, args, host),
         JsValue::Element(nid) => call_element_method(vm, nid, method, args, host),
         JsValue::StyleRef(nid) => call_style_method(nid, method, args, host),
@@ -318,6 +330,14 @@ fn call_document_method(
             }
             Ok(Some(JsValue::Undefined))
         }
+        "removeEventListener" => {
+            if let Some(JsValue::Function(fid)) = args.get(1) {
+                if let Some(list) = vm.listeners.get_mut(&(ListenerTarget::Document, arg0)) {
+                    list.retain(|x| x != fid);
+                }
+            }
+            Ok(Some(JsValue::Undefined))
+        }
         _ => Ok(None),
     }
 }
@@ -347,7 +367,7 @@ fn call_element_method(
             } else if arg0.eq_ignore_ascii_case("checked") {
                 set_element_checked(host, nid, true);
             }
-            host.dom_mutated = true;
+            host.mark_node_dirty(nid, !arg0.eq_ignore_ascii_case("class"));
             Ok(Some(JsValue::Undefined))
         }
         "removeAttribute" => {
@@ -357,7 +377,7 @@ fn call_element_method(
             if arg0.eq_ignore_ascii_case("checked") {
                 host.checked_nodes.remove(&nid);
             }
-            host.dom_mutated = true;
+            host.mark_node_dirty(nid, !arg0.eq_ignore_ascii_case("class"));
             Ok(Some(JsValue::Undefined))
         }
         "hasAttribute" => Ok(Some(JsValue::Bool(
@@ -369,7 +389,7 @@ fn call_element_method(
                     return Err("HierarchyRequestError: Cannot append ancestor or invalid node".to_owned());
                 }
                 sync_controls_under(host, *child_id);
-                host.dom_mutated = true;
+                host.mark_full_dirty();
                 return Ok(Some(JsValue::Element(*child_id)));
             }
             Ok(Some(JsValue::Null))
@@ -377,7 +397,7 @@ fn call_element_method(
         "removeChild" => {
             if let Some(JsValue::Element(child_id)) = args.first() {
                 if host.dom.remove_child(nid, *child_id) {
-                    host.dom_mutated = true;
+                    host.mark_full_dirty();
                     return Ok(Some(JsValue::Element(*child_id)));
                 }
             }
@@ -385,7 +405,7 @@ fn call_element_method(
         }
         "remove" => {
             if host.dom.detach_node(nid) {
-                host.dom_mutated = true;
+                host.mark_full_dirty();
             }
             Ok(Some(JsValue::Undefined))
         }
@@ -398,26 +418,47 @@ fn call_element_method(
                 };
                 host.dom.append_child_checked(nid, cid);
             }
-            host.dom_mutated = true;
+            host.mark_full_dirty();
             Ok(Some(JsValue::Undefined))
         }
         "querySelector" => Ok(Some(query_dom_value(host, nid, &arg0, true))),
         "querySelectorAll" => Ok(Some(query_dom_value(host, nid, &arg0, false))),
+        "getBoundingClientRect" => Ok(Some(make_bounding_client_rect(nid, host))),
+        "scrollIntoView" => {
+            scroll_element_into_view(nid, args, host);
+            Ok(Some(JsValue::Undefined))
+        }
         "focus" => {
+            let prev = *host.focused_node;
+            if prev == Some(nid) {
+                return Ok(Some(JsValue::Undefined));
+            }
             *host.focused_node = Some(nid);
-            host.dom_mutated = true;
+            if let Some(prev_nid) = prev {
+                host.mark_node_dirty(prev_nid, host.form_values.contains_key(&prev_nid));
+            }
+            host.mark_node_dirty(nid, host.form_values.contains_key(&nid));
             Ok(Some(JsValue::Undefined))
         }
         "blur" => {
             if *host.focused_node == Some(nid) {
+                let is_input = host.form_values.contains_key(&nid);
                 *host.focused_node = None;
-                host.dom_mutated = true;
+                host.mark_node_dirty(nid, is_input);
             }
             Ok(Some(JsValue::Undefined))
         }
         "addEventListener" => {
             if let Some(JsValue::Function(fid)) = args.get(1) {
                 vm.listeners.entry((ListenerTarget::Element(nid), arg0)).or_default().push(*fid);
+            }
+            Ok(Some(JsValue::Undefined))
+        }
+        "removeEventListener" => {
+            if let Some(JsValue::Function(fid)) = args.get(1) {
+                if let Some(list) = vm.listeners.get_mut(&(ListenerTarget::Element(nid), arg0)) {
+                    list.retain(|x| x != fid);
+                }
             }
             Ok(Some(JsValue::Undefined))
         }
@@ -441,14 +482,14 @@ fn call_style_method(
             let val = args.get(1).map(JsValue::to_js_string).unwrap_or_default();
             if let Some(el) = host.dom.get_mut_element_safe(nid) {
                 el.set_style_prop(&camel_to_kebab(&prop), &val);
-                host.dom_mutated = true;
+                host.mark_node_dirty(nid, false);
             }
             Ok(Some(JsValue::Undefined))
         }
         "removeProperty" => {
             if let Some(el) = host.dom.get_mut_element_safe(nid) {
                 el.set_style_prop(&camel_to_kebab(&prop), "");
-                host.dom_mutated = true;
+                host.mark_node_dirty(nid, false);
             }
             Ok(Some(JsValue::Undefined))
         }
@@ -475,7 +516,7 @@ fn call_class_list_method(
                 }
             }
             el.sync_class_attr();
-            host.dom_mutated = true;
+            host.mark_node_dirty(nid, false);
             Ok(Some(JsValue::Undefined))
         }
         "remove" => {
@@ -484,7 +525,7 @@ fn call_class_list_method(
                 el.classes.retain(|x| x != s.trim());
             }
             el.sync_class_attr();
-            host.dom_mutated = true;
+            host.mark_node_dirty(nid, false);
             Ok(Some(JsValue::Undefined))
         }
         "toggle" => {
@@ -501,7 +542,7 @@ fn call_class_list_method(
                 el.classes.retain(|x| x != ct);
             }
             el.sync_class_attr();
-            host.dom_mutated = true;
+            host.mark_node_dirty(nid, false);
             Ok(Some(JsValue::Bool(should_have)))
         }
         "contains" => {
@@ -576,67 +617,4 @@ fn set_element_checked(host: &mut HostContext<'_>, nid: NodeId, checked: bool) {
             el.remove_attr("checked");
         }
     }
-}
-
-fn sync_controls_under(host: &mut HostContext<'_>, root: NodeId) {
-    let mut stack = vec![root];
-    while let Some(id) = stack.pop() {
-        if let Some(el) = host.dom.node(id).as_element() {
-            let tag = el.tag.clone();
-            let ty = el.attr("type").unwrap_or("text").to_owned();
-            let val = el.attr("value").unwrap_or("").to_owned();
-            let placeholder = el.attr("placeholder").unwrap_or("").to_owned();
-            let is_checked = el.attr("checked").is_some();
-            if tag == "textarea" {
-                let text = host.dom.collect_text(id);
-                let cursor = text.chars().count();
-                host.form_values.entry(id).or_insert(FormFieldState {
-                    value: text,
-                    cursor,
-                    is_textarea: true,
-                    is_password: false,
-                    placeholder,
-                });
-            } else if tag == "input" {
-                if (ty.eq_ignore_ascii_case("checkbox") || ty.eq_ignore_ascii_case("radio")) && is_checked {
-                    host.checked_nodes.insert(id);
-                } else if !is_non_text_input_type(&ty) {
-                    let cursor = val.chars().count();
-                    host.form_values.entry(id).or_insert(FormFieldState {
-                        value: val,
-                        cursor,
-                        is_textarea: false,
-                        is_password: ty.eq_ignore_ascii_case("password"),
-                        placeholder,
-                    });
-                }
-            } else if tag == "select" {
-                let (opts, init_idx) = collect_select_options(host.dom, id);
-                if !opts.is_empty() {
-                    host.select_values.entry(id).or_insert(init_idx);
-                }
-            }
-        }
-        let mut c = host.dom.node(id).last_child;
-        while let Some(cid) = c {
-            stack.push(cid);
-            c = host.dom.node(cid).prev_sibling;
-        }
-    }
-}
-
-pub fn camel_to_kebab(s: &str) -> String {
-    if s == "cssFloat" {
-        return "float".to_owned();
-    }
-    let mut out = String::with_capacity(s.len() + 4);
-    for ch in s.chars() {
-        if ch.is_ascii_uppercase() {
-            out.push('-');
-            out.push(ch.to_ascii_lowercase());
-        } else {
-            out.push(ch);
-        }
-    }
-    out
 }

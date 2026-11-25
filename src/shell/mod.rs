@@ -8,6 +8,7 @@ mod downloads;
 mod focus;
 mod frame;
 mod input;
+mod js_async;
 mod navigation;
 #[cfg(test)]
 mod tests;
@@ -19,7 +20,7 @@ pub use devtools::{DevToolsState, DevToolsTab};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use crate::engine::{PageDocument, PipelineMetrics, Rect, TextMatch, TextMeasurer};
+use crate::engine::{JsFetchRequest, PageDocument, PipelineMetrics, Rect, TextMatch, TextMeasurer};
 use crate::net::{self, DecodedImage, NetWorkerPool, NetworkLogEntry};
 use crate::storage::{origin_for_url, BrowserStorage, MAX_WEB_STORAGE_KEYS_PER_ORIGIN};
 
@@ -176,6 +177,7 @@ pub struct BrowserShell {
     failed_images: HashSet<String>,
     failed_images_order: VecDeque<String>,
     pub(super) text_measurer: Option<Arc<dyn TextMeasurer>>,
+    pub(super) sync_pending_js_fetches: Vec<(u64, u64, String, JsFetchRequest)>,
 }
 
 impl BrowserShell {
@@ -238,6 +240,7 @@ impl BrowserShell {
             failed_images: HashSet::new(),
             failed_images_order: VecDeque::new(),
             text_measurer: None,
+            sync_pending_js_fetches: Vec::new(),
         };
         shell.load_tab_sync(0, initial_url, false);
         shell.sync_address_bar_to_active_tab();
@@ -381,6 +384,7 @@ impl BrowserShell {
         if self.find_bar_open {
             self.refresh_find_matches();
         }
+        self.sync_active_viewport_scroll();
         ShellAction::Redraw
     }
 
@@ -453,6 +457,7 @@ impl BrowserShell {
         self.hover_href = None;
         self.pointer_cursor = false;
         self.queue_tab_images(self.active_tab);
+        self.sync_active_viewport_scroll();
     }
 
     pub fn switch_tab(&mut self, idx: usize) {
@@ -466,6 +471,7 @@ impl BrowserShell {
             self.hover_href = None;
             self.pointer_cursor = false;
             self.queue_tab_images(idx);
+            self.sync_active_viewport_scroll();
         }
     }
 
@@ -503,6 +509,7 @@ impl BrowserShell {
         if self.find_bar_open {
             self.refresh_find_matches();
         }
+        self.sync_active_viewport_scroll();
     }
 
     fn ensure_active_layout_fresh(&mut self) {
@@ -514,6 +521,7 @@ impl BrowserShell {
             tab.layout_dirty = false;
             let max_scroll = (tab.doc.content_height() - lh).max(0.0);
             tab.scroll_y = tab.scroll_y.clamp(0.0, max_scroll);
+            tab.doc.sync_viewport_scroll(tab.scroll_y, lw, lh);
         }
     }
 

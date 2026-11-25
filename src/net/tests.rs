@@ -204,7 +204,7 @@ fn net_worker_pool_loads_page_and_image_nonblocking() {
                     assert_eq!(entry.status, 200);
                     log_count += 1;
                 }
-                NetEvent::DownloadCompleted { .. } => {}
+                NetEvent::DownloadCompleted { .. } | NetEvent::JsFetchCompleted { .. } => {}
             }
         }
         if got_page && got_img && log_count >= 2 {
@@ -320,4 +320,51 @@ fn view_source_normalization_and_download_mime_detection() {
     ));
     assert!(looks_like_download("application/zip", None));
     assert!(!looks_like_download("text/html; charset=utf-8", None));
+}
+
+#[test]
+fn js_fetch_and_external_script_policy_respect_schemes_and_limits() {
+    let srcs = vec![
+        "twfwb://async-helper.js".to_string(),
+        "file:///C:/Windows/win.ini".to_string(),
+    ];
+    let (scripts, logs) = fetch_external_scripts_logged(7, "https://example.com/", &srcs, None);
+    assert!(scripts.is_empty());
+    assert_eq!(logs.len(), 2);
+    assert!(logs.iter().all(|l| l.kind == "script" && l.status == 0 && l.error.is_some()));
+
+    let (tw_scripts, tw_logs) = fetch_external_scripts_logged(
+        7,
+        "twfwb://async-lab",
+        &["twfwb://async-helper.js".to_string()],
+        None,
+    );
+    assert!(tw_scripts.contains_key("twfwb://async-helper.js"));
+    assert!(tw_logs.iter().any(|l| l.kind == "script" && l.status == 200));
+
+    let req = crate::engine::JsFetchRequest {
+        request_id: 42,
+        url: "twfwb://api/stats.json".to_string(),
+        method: "GET".to_string(),
+        headers: Vec::new(),
+        body: None,
+    };
+    let (resp, log) = execute_js_fetch(7, "twfwb://async-lab", &req, None);
+    assert!(resp.ok);
+    assert_eq!(resp.status, 200);
+    assert_eq!(log.kind, "fetch");
+    let body = resp.body.expect("builtin stats json body");
+    assert!(body.contains("tWFWB Async Rust JS VM"));
+
+    let bad_req = crate::engine::JsFetchRequest {
+        request_id: 43,
+        url: "twfwb://api/stats.json".to_string(),
+        method: "GET".to_string(),
+        headers: Vec::new(),
+        body: None,
+    };
+    let (blocked_resp, blocked_log) = execute_js_fetch(7, "https://example.com/", &bad_req, None);
+    assert!(!blocked_resp.ok);
+    assert!(blocked_resp.body.is_err());
+    assert!(blocked_log.error.is_some());
 }

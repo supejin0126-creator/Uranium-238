@@ -53,42 +53,41 @@ impl BrowserShell {
                         changed = true;
                     }
                 }
+                NetEvent::JsFetchCompleted {
+                    tab_id,
+                    generation,
+                    request_id,
+                    response,
+                } => {
+                    if self.handle_js_fetch_completed(tab_id, generation, request_id, response) {
+                        changed = true;
+                    }
+                }
                 NetEvent::PageLoaded {
                     tab_id,
                     generation,
                     final_url,
                     html,
                     extra_css,
+                    external_scripts,
                     fetch_us,
                     status,
                     push_history,
                     ..
                 } => {
-                    let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
-                        continue;
-                    };
-                    if self.tabs[idx].load_generation != generation {
-                        continue;
-                    }
-                    let (cw, ch) = self.layout_dimensions_for(self.tabs[idx].zoom);
-                    self.apply_loaded_html(
-                        idx,
+                    if self.handle_page_loaded_event(
+                        tab_id,
+                        generation,
                         final_url,
                         html,
                         extra_css,
+                        &external_scripts,
                         fetch_us,
                         status,
                         push_history,
-                        cw,
-                        ch,
-                    );
-                    self.queue_tab_images(idx);
-                    if idx == self.active_tab {
-                        self.sync_address_bar_to_active_tab();
-                        self.clear_selection();
-                        self.refresh_find_matches();
+                    ) {
+                        changed = true;
                     }
-                    changed = true;
                 }
                 NetEvent::ImageLoaded {
                     tab_id,
@@ -335,11 +334,13 @@ impl BrowserShell {
             };
 
         self.tabs[tab_idx].load_generation += 1;
-        self.apply_loaded_html(
+        let scripts = self.fetch_sync_external_scripts(tab_id, &final_url, &html, &cookies);
+        self.apply_loaded_with_scripts(
             tab_idx,
             final_url,
             html,
             extra_css,
+            &scripts,
             fetch_us,
             status_code,
             push_history,
@@ -377,52 +378,19 @@ impl BrowserShell {
         content_w: f32,
         content_h: f32,
     ) {
-        let mut doc =
-            self.render_doc_with_tab_storage(tab_idx, &final_url, &html, &extra_css, content_w, content_h);
-        let doc_title = doc.title().trim().to_string();
-        let title = if doc_title.is_empty() { final_url.clone() } else { doc_title };
-
-        let mut cached_sizes = HashMap::new();
-        for src in doc.extract_image_sources() {
-            let resolved = net::resolve_url(&final_url, &src);
-            if let Some(&dims) = self.image_dims.get(&resolved) {
-                cached_sizes.insert(src, dims);
-            }
-        }
-        if !cached_sizes.is_empty() {
-            doc.update_image_sizes(&cached_sizes, content_w.max(100.0), content_h.max(100.0));
-        }
-
-        let tab = &mut self.tabs[tab_idx];
-        tab.title = title.clone();
-        tab.url = final_url.clone();
-        tab.raw_html = html;
-        tab.doc = doc;
-        tab.fetch_us = fetch_us;
-        tab.status_code = status_code;
-        tab.scroll_y = 0.0;
-        tab.layout_dirty = false;
-        tab.is_loading = false;
-        tab.pending_restore_url = None;
-        tab.image_sizes = cached_sizes;
-
-        if push_history {
-            tab.history.truncate(tab.history_idx + 1);
-            if tab.history.last().map(|s| s.as_str()) != Some(&final_url) {
-                tab.history.push(final_url.clone());
-                tab.history_idx = tab.history.len() - 1;
-            }
-        } else if let Some(slot) = tab.history.get_mut(tab.history_idx) {
-            *slot = final_url.clone();
-        }
-        self.sync_tab_js_storage_if_dirty(tab_idx);
-
-        if status_code < 400
-            && !final_url.eq_ignore_ascii_case("twfwb://history")
-            && !final_url.eq_ignore_ascii_case("twfwb://bookmarks")
-        {
-            self.storage.record_visit(&final_url, &title);
-        }
+        let empty = HashMap::new();
+        self.apply_loaded_with_scripts(
+            tab_idx,
+            final_url,
+            html,
+            extra_css,
+            &empty,
+            fetch_us,
+            status_code,
+            push_history,
+            content_w,
+            content_h,
+        );
     }
 
     fn load_local_images_sync(&mut self, tab_idx: usize, cw: f32, ch: f32) {
@@ -550,11 +518,13 @@ impl BrowserShell {
                 let ok = res.is_ok();
                 let (final_url, html, css, fetch_us, status) =
                     self.finish_sync_fetch(tab_id, "POST", "form", &action_url, res, &cookies);
-                self.apply_loaded_html(
+                let scripts = self.fetch_sync_external_scripts(tab_id, &final_url, &html, &cookies);
+                self.apply_loaded_with_scripts(
                     self.active_tab,
                     final_url,
                     html,
                     css,
+                    &scripts,
                     fetch_us,
                     status,
                     ok,

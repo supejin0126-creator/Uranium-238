@@ -88,10 +88,20 @@ pub(super) fn embedded_logo_png_bytes() -> &'static [u8] {
         .as_slice()
 }
 
+pub(super) fn builtin_resource(page: &str) -> Option<(String, &'static str)> {
+    let no_frag = page.split('#').next().unwrap_or(page);
+    let (path_raw, _) = no_frag.split_once('?').unwrap_or((no_frag, ""));
+    let key = path_raw.trim_end_matches('/');
+    super::async_lab::async_lab_resource(key)
+}
+
 pub(super) fn builtin_page(page: &str) -> Option<String> {
     let no_frag = page.split('#').next().unwrap_or(page);
     let (path_raw, query_raw) = no_frag.split_once('?').unwrap_or((no_frag, ""));
     let key = path_raw.trim_end_matches('/');
+    if let Some((body, _)) = super::async_lab::async_lab_resource(key) {
+        return Some(body);
+    }
     match key {
         "welcome" | "" => Some(BUILTIN_WELCOME_HTML.to_string()),
         "bench" => Some(build_bench_html()),
@@ -152,6 +162,11 @@ fn build_search_html(query: &str) -> String {
             "twfwb://js-lab",
             "tWFWB JavaScript Engine Lab",
             "Custom Rust JS VM, DOM/Event bindings, reactive counter, Todo app, localStorage & Console REPL",
+        ),
+        (
+            "twfwb://async-lab",
+            "tWFWB Async JS Lab",
+            "Promise, async/await, fetch(), setTimeout/setInterval, requestAnimationFrame & <script src>",
         ),
         (
             "twfwb://bench",
@@ -469,6 +484,7 @@ const BUILTIN_WELCOME_HTML: &str = r#"<!DOCTYPE html>
       <a class="btn-secondary" href="twfwb://bench-100k">100k DOM 스트레스 (100k Nodes)</a>
       <a class="btn-secondary" href="twfwb://lab">Modern CSS 랩 (Grid/SVG/Forms)</a>
       <a class="btn-secondary" href="twfwb://js-lab">JS 엔진 랩 (JS Lab)</a>
+      <a class="btn-secondary" href="twfwb://async-lab">비동기 JS 랩 (Async Lab)</a>
       <a class="btn-secondary" href="twfwb://arch">엔진 아키텍처 (Architecture)</a>
       <a class="btn-secondary" href="twfwb://bookmarks">★ 북마크 (Bookmarks)</a>
       <a class="btn-secondary" href="twfwb://history">방문 기록 (History)</a>

@@ -537,6 +537,7 @@ impl BrowserShell {
         if m.rect.y < tab.scroll_y + 20.0 || m.rect.y + m.rect.height > tab.scroll_y + ch - 20.0 {
             tab.scroll_y = (m.rect.y - ch * 0.35).clamp(0.0, max_scroll);
         }
+        self.sync_active_viewport_scroll();
     }
 
     pub(super) fn close_find_bar(&mut self) {

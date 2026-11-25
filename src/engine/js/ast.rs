@@ -8,6 +8,7 @@ pub enum Stmt {
         name: String,
         params: Vec<String>,
         body: Vec<Stmt>,
+        is_async: bool,
     },
     If {
         cond: Expr,
@@ -36,7 +37,7 @@ pub enum Stmt {
     TryCatch {
         try_body: Vec<Stmt>,
         catch_param: Option<String>,
-        catch_body: Vec<Stmt>,
+        catch_body: Option<Vec<Stmt>>,
         finally_body: Option<Vec<Stmt>>,
     },
     Throw(Expr),
@@ -114,7 +115,9 @@ pub enum Expr {
         name: Option<String>,
         params: Vec<String>,
         body: Vec<Stmt>,
+        is_async: bool,
     },
+    Await(Box<Expr>),
     Member {
         obj: Box<Expr>,
         prop: String,

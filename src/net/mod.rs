@@ -1,9 +1,11 @@
+mod async_lab;
 mod bench100k;
 mod bench1m;
 mod builtin;
 mod download;
 pub mod encoding;
 mod fetch;
+mod js_fetch;
 mod js_lab;
 mod lab;
 #[cfg(test)]
@@ -24,6 +26,7 @@ pub use fetch::{
     fetch_external_stylesheets_logged, fetch_image_for_page, fetch_image_for_page_with_cookies,
     fetch_url, fetch_url_with_cookies, post_form_url, post_form_url_with_cookies,
 };
+pub use js_fetch::{execute_js_fetch, fetch_external_scripts_logged};
 pub use url::{
     build_form_get_url, encode_form_urlencoded, escape_html, is_link_navigation_allowed,
     is_subresource_allowed, normalize_url, resolve_url,

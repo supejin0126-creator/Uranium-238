@@ -136,6 +136,7 @@ pub(super) const BUILTIN_JS_LAB_HTML: &str = r##"<!DOCTYPE html>
     <div class="nav">
       <a href="twfwb://welcome">홈으로 (Welcome)</a>
       <a href="twfwb://lab">CSS 랩 (CSS Lab)</a>
+      <a href="twfwb://async-lab">비동기 JS 랩 (Async Lab)</a>
       <a href="twfwb://bench">벤치마크 (Bench)</a>
       <a href="twfwb://storage">저장소 (Storage)</a>
     </div>

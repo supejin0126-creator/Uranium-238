@@ -1,63 +1,12 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
-use crate::engine::{Color, ConsoleLevel, DisplayCommand, FormSubmission, JsEventResult, PageDocument, Rect};
+use crate::engine::{Color, ConsoleLevel, DisplayCommand, FormSubmission, JsEventResult, Rect};
 use crate::storage::origin_for_url;
 
 use super::devtools::{draw_tab_btn, truncate_chars};
 use super::{BrowserShell, DevToolsTab, ShellAction};
 
 impl BrowserShell {
-    pub(super) fn render_doc_with_tab_storage(
-        &mut self,
-        tab_idx: usize,
-        final_url: &str,
-        html: &str,
-        extra_css: &str,
-        content_w: f32,
-        content_h: f32,
-    ) -> PageDocument {
-        if tab_idx == self.active_tab {
-            self.devtools.console_results.clear();
-            self.devtools.console_scroll_rows = 0;
-        }
-        let origin = origin_for_url(final_url);
-        let local_map: HashMap<String, String> = self
-            .storage
-            .list_local(Some(&origin))
-            .into_iter()
-            .map(|(_, k, v)| (k, v))
-            .collect();
-        let session_map: HashMap<String, String> = self
-            .tabs
-            .get(tab_idx)
-            .and_then(|t| t.session_storage.get(&origin))
-            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-            .unwrap_or_default();
-
-        let cw = content_w.max(100.0);
-        let ch = content_h.max(100.0);
-        if self.text_measurer.is_some()
-            && extra_css.is_empty()
-            && local_map.is_empty()
-            && session_map.is_empty()
-        {
-            return PageDocument::render_page_with_measurer(
-                html,
-                cw,
-                ch,
-                self.text_measurer.clone(),
-            );
-        }
-
-        let mut doc =
-            PageDocument::render_page_with_storage(html, extra_css, cw, ch, local_map, session_map);
-        if let Some(m) = &self.text_measurer {
-            doc.set_text_measurer(Some(std::sync::Arc::clone(m)));
-            doc.relayout(cw, ch);
-        }
-        doc
-    }
-
     pub(super) fn sync_tab_js_storage_if_dirty(&mut self, tab_idx: usize) {
         if !self.tabs[tab_idx].doc.take_js_storage_dirty() {
             return;
@@ -97,16 +46,7 @@ impl BrowserShell {
     ) -> JsEventResult {
         let tab_idx = self.active_tab;
         let res = self.tabs[tab_idx].doc.dispatch_js_event(node_id, event_type);
-        if res.mutated {
-            let doc_title = self.tabs[tab_idx].doc.title().trim().to_string();
-            if !doc_title.is_empty() {
-                self.tabs[tab_idx].title = doc_title;
-            }
-            if self.find_bar_open {
-                self.refresh_find_matches();
-            }
-        }
-        self.sync_tab_js_storage_if_dirty(tab_idx);
+        let _ = self.after_js_mutation(tab_idx);
         res
     }
 
@@ -208,14 +148,7 @@ impl BrowserShell {
         self.devtools.console_input.clear();
         let tab_idx = self.active_tab;
         let res = self.tabs[tab_idx].doc.eval_js(&code);
-        let doc_title = self.tabs[tab_idx].doc.title().trim().to_string();
-        if !doc_title.is_empty() {
-            self.tabs[tab_idx].title = doc_title;
-        }
-        if self.find_bar_open {
-            self.refresh_find_matches();
-        }
-        self.sync_tab_js_storage_if_dirty(tab_idx);
+        let _ = self.after_js_mutation(tab_idx);
         self.devtools.console_results.push((code, res));
         if self.devtools.console_results.len() > 128 {
             let _ = self.devtools.console_results.remove(0);

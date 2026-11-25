@@ -1,26 +1,49 @@
 pub mod ast;
+pub mod async_exec;
+pub mod async_lower;
+pub mod async_lower_expr;
+pub mod async_page;
+pub mod async_rt;
+pub mod async_unwind;
 pub mod builtins;
+pub mod builtins_async;
 pub mod dom_bindings;
+pub mod dom_viewport;
+pub mod fetch_api;
 pub mod json;
 pub mod lexer;
 pub mod parser;
+pub mod parser_helpers;
+pub mod promise;
 pub mod value;
 pub mod vm;
+pub mod vm_expr;
 
 #[cfg(test)]
+mod async_tests;
+#[cfg(test)]
 mod tests;
+
+use std::collections::HashMap;
 
 use builtins::make_event_value;
 use vm::{HostContext, JsValue, JsVm, ListenerTarget};
 
 use crate::engine::arena::NodeId;
-use crate::engine::css::parse_stylesheet;
+use crate::engine::css::contains_ci;
 use crate::engine::dom::DomTree;
-use crate::engine::{ConsoleEntry, ConsoleLevel, JsEventResult, PageDocument};
+use crate::engine::html::parse_html;
+use crate::engine::{ConsoleEntry, ConsoleLevel, JsEventResult};
 
 #[derive(Debug, Default)]
 pub struct JsRuntime {
     pub vm: JsVm,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScriptEntry {
+    pub code: String,
+    pub defer: bool,
 }
 
 impl JsRuntime {
@@ -38,12 +61,74 @@ impl JsRuntime {
     }
 
     pub fn run_inline_scripts(&mut self, host: &mut HostContext<'_>) {
-        let scripts = collect_script_texts(host.dom);
-        for code in scripts {
-            if !code.trim().is_empty() {
-                let _ = self.vm.eval_script(&code, host);
+        let empty = HashMap::new();
+        self.run_scripts_with_resources(&empty, host);
+    }
+
+    pub fn run_scripts_with_resources(
+        &mut self,
+        external_scripts: &HashMap<String, String>,
+        host: &mut HostContext<'_>,
+    ) {
+        let entries = collect_script_entries(host.dom, external_scripts);
+        for entry in &entries {
+            if !entry.defer && !entry.code.trim().is_empty() {
+                let _ = self.vm.eval_script(&entry.code, host);
             }
         }
+        for entry in &entries {
+            if entry.defer && !entry.code.trim().is_empty() {
+                let _ = self.vm.eval_script(&entry.code, host);
+            }
+        }
+    }
+
+    #[inline]
+    pub fn has_dom_content_loaded_listeners(&self) -> bool {
+        self.vm
+            .listeners
+            .get(&(ListenerTarget::Document, "DOMContentLoaded".to_owned()))
+            .is_some_and(|v| !v.is_empty())
+            || self
+                .vm
+                .listeners
+                .get(&(ListenerTarget::Window, "DOMContentLoaded".to_owned()))
+                .is_some_and(|v| !v.is_empty())
+    }
+
+    pub fn dispatch_dom_content_loaded(&mut self, host: &mut HostContext<'_>) {
+        let (ev_rc, ev_val) =
+            make_event_value("DOMContentLoaded", None, ListenerTarget::Document);
+        for target in [ListenerTarget::Document, ListenerTarget::Window] {
+            ev_rc.borrow_mut().current_target = target;
+            let this_val = match target {
+                ListenerTarget::Window => JsValue::Window,
+                _ => JsValue::Document,
+            };
+            let fids = self
+                .vm
+                .listeners
+                .get(&(target, "DOMContentLoaded".to_owned()))
+                .cloned()
+                .unwrap_or_default();
+            for fid in fids {
+                self.vm.steps = 0;
+                if let Err(e) =
+                    self.vm
+                        .call_func_id(fid, this_val.clone(), std::slice::from_ref(&ev_val), host)
+                {
+                    host.console_logs.push(ConsoleEntry {
+                        level: ConsoleLevel::Error,
+                        message: e,
+                    });
+                }
+            }
+            if ev_rc.borrow().propagation_stopped {
+                break;
+            }
+        }
+        self.vm.steps = 0;
+        self.vm.drain_microtasks(host);
     }
 
     pub fn dispatch_event(
@@ -79,6 +164,7 @@ impl JsRuntime {
             cur = host.dom.node(nid).parent;
         }
         bubble_path.push(ListenerTarget::Document);
+        bubble_path.push(ListenerTarget::Window);
 
         let attr_name = format!("on{event_type}");
         let (ev_rc, ev_val) =
@@ -89,6 +175,7 @@ impl JsRuntime {
             ev_rc.borrow_mut().current_target = target;
             let this_val = match target {
                 ListenerTarget::Document => JsValue::Document,
+                ListenerTarget::Window => JsValue::Window,
                 ListenerTarget::Element(id) => JsValue::Element(id),
             };
 
@@ -153,6 +240,9 @@ impl JsRuntime {
             }
         }
 
+        self.vm.steps = 0;
+        self.vm.drain_microtasks(host);
+
         let prevent_default = ev_rc.borrow().default_prevented;
         JsEventResult {
             handled,
@@ -183,136 +273,22 @@ impl JsRuntime {
     }
 }
 
-impl PageDocument {
-    /// Dispatch a DOM event (`"click"`, `"input"`, `"change"`, `"submit"`) to `target_node_id`
-    /// (bubbling up ancestors to `document`). Recomputes styles/layout automatically if mutated.
-    pub fn dispatch_js_event(&mut self, target_node_id: usize, event_type: &str) -> JsEventResult {
-        if self.js_runtime.is_none() && !has_inline_event_handler(&self.dom, target_node_id, event_type) {
-            return JsEventResult::default();
-        }
-        let mut rt = self.js_runtime.take().unwrap_or_default();
-        let res = {
-            let mut host = HostContext {
-                dom: &mut self.dom,
-                form_values: &mut self.form_values,
-                checked_nodes: &mut self.checked_nodes,
-                select_values: &mut self.select_values,
-                focused_node: &mut self.focused_node,
-                local_storage: &mut self.local_storage,
-                session_storage: &mut self.session_storage,
-                storage_dirty: &mut self.storage_dirty,
-                console_logs: &mut self.console_logs,
-                dom_mutated: false,
-            };
-            rt.dispatch_event(target_node_id, event_type, &mut host)
-        };
-        self.js_runtime = Some(rt);
-        if res.mutated {
-            self.sync_after_js_mutation();
-        }
-        res
+pub fn extract_external_scripts_from_html(html: &str) -> Vec<String> {
+    if !contains_ci(html, "<script") {
+        return Vec::new();
     }
-
-    /// Evaluate JavaScript code in the document's persistent JS VM context (for DevTools Console REPL).
-    /// Recomputes styles/layout automatically if DOM/styles mutated.
-    pub fn eval_js(&mut self, code: &str) -> Result<String, String> {
-        let mut rt = self.js_runtime.take().unwrap_or_default();
-        let mutated;
-        let out = {
-            let mut host = HostContext {
-                dom: &mut self.dom,
-                form_values: &mut self.form_values,
-                checked_nodes: &mut self.checked_nodes,
-                select_values: &mut self.select_values,
-                focused_node: &mut self.focused_node,
-                local_storage: &mut self.local_storage,
-                session_storage: &mut self.session_storage,
-                storage_dirty: &mut self.storage_dirty,
-                console_logs: &mut self.console_logs,
-                dom_mutated: false,
-            };
-            let r = rt.eval_code(code, &mut host);
-            mutated = host.dom_mutated;
-            r
-        };
-        self.js_runtime = Some(rt);
-        if mutated {
-            self.sync_after_js_mutation();
-        }
-        out
-    }
-
-    #[inline]
-    pub fn console_logs(&self) -> &[ConsoleEntry] {
-        &self.console_logs
-    }
-
-    #[inline]
-    pub fn clear_console_logs(&mut self) {
-        self.console_logs.clear();
-    }
-
-    #[inline]
-    pub fn js_local_storage(&self) -> & std::collections::HashMap<String, String> {
-        &self.local_storage
-    }
-
-    #[inline]
-    pub fn js_session_storage(&self) -> &std::collections::HashMap<String, String> {
-        &self.session_storage
-    }
-
-    #[inline]
-    pub fn take_js_storage_dirty(&mut self) -> bool {
-        std::mem::take(&mut self.storage_dirty)
-    }
-
-    /// O(1) lookup of `download` attribute on `node_id` or its enclosing `<a download>` ancestor.
-    pub fn node_download_attr(&self, node_id: usize) -> Option<String> {
-        let mut cur = (node_id < self.dom.node_count()).then_some(NodeId(node_id));
-        while let Some(nid) = cur {
-            if let Some(el) = self.dom.node(nid).as_element() {
-                if el.tag == "a" {
-                    if let Some(val) = el.attr("download") {
-                        return Some(val.to_owned());
-                    }
-                }
-            }
-            cur = self.dom.node(nid).parent;
-        }
-        None
-    }
-
-    fn sync_after_js_mutation(&mut self) {
-        self.title = self.dom.extract_title();
-        let mut combined_css = self.dom.extract_styles();
-        if !self.extra_css.is_empty() {
-            if !combined_css.is_empty() {
-                combined_css.push('\n');
-            }
-            combined_css.push_str(&self.extra_css);
-        }
-        let css_hash = crate::engine::dirty::hash_css_str(&combined_css);
-        if css_hash != self.style_css_hash {
-            self.stylesheet = parse_stylesheet(&combined_css);
-            self.style_css_hash = css_hash;
-        }
-        self.metrics.dom_nodes = self.dom.node_count();
-        self.dirty.sync_len(self.metrics.dom_nodes);
-        self.recompute_styles_and_layout();
-    }
-}
-
-pub fn collect_script_texts(dom: &DomTree) -> Vec<String> {
-    let mut scripts = Vec::new();
+    let dom = parse_html(html);
+    let mut srcs = Vec::new();
     let mut stack = vec![dom.root];
     while let Some(id) = stack.pop() {
         if let Some(el) = dom.node(id).as_element() {
             if el.tag == "script" {
-                if el.attr("src").is_none() && is_executable_script_type(el.attr("type")) {
-                    let text = dom.collect_text(id);
-                    if !text.is_empty() {
-                        scripts.push(text);
+                if is_executable_script_type(el.attr("type")) {
+                    if let Some(raw_src) = el.attr("src").filter(|s| !s.trim().is_empty()) {
+                        let s = raw_src.trim().to_owned();
+                        if !srcs.contains(&s) {
+                            srcs.push(s);
+                        }
                     }
                 }
                 continue;
@@ -324,7 +300,55 @@ pub fn collect_script_texts(dom: &DomTree) -> Vec<String> {
             c = dom.node(cid).prev_sibling;
         }
     }
-    scripts
+    srcs
+}
+
+pub fn collect_script_entries(
+    dom: &DomTree,
+    external_scripts: &HashMap<String, String>,
+) -> Vec<ScriptEntry> {
+    let mut entries = Vec::new();
+    let mut stack = vec![dom.root];
+    while let Some(id) = stack.pop() {
+        if let Some(el) = dom.node(id).as_element() {
+            if el.tag == "script" {
+                if is_executable_script_type(el.attr("type")) {
+                    if let Some(raw_src) = el.attr("src") {
+                        let key = raw_src.trim();
+                        if !key.is_empty() {
+                            if let Some(code) = external_scripts.get(key) {
+                                if !code.trim().is_empty() {
+                                    entries.push(ScriptEntry {
+                                        code: code.clone(),
+                                        defer: el.attr("defer").is_some(),
+                                    });
+                                }
+                            }
+                        }
+                    } else {
+                        let text = dom.collect_text(id);
+                        if !text.trim().is_empty() {
+                            entries.push(ScriptEntry { code: text, defer: false });
+                        }
+                    }
+                }
+                continue;
+            }
+        }
+        let mut c = dom.node(id).last_child;
+        while let Some(cid) = c {
+            stack.push(cid);
+            c = dom.node(cid).prev_sibling;
+        }
+    }
+    entries
+}
+
+pub fn collect_script_texts(dom: &DomTree) -> Vec<String> {
+    collect_script_entries(dom, &HashMap::new())
+        .into_iter()
+        .map(|e| e.code)
+        .collect()
 }
 
 fn is_executable_script_type(raw_type: Option<&str>) -> bool {
@@ -346,7 +370,7 @@ fn is_executable_script_type(raw_type: Option<&str>) -> bool {
     )
 }
 
-fn has_inline_event_handler(dom: &DomTree, target_node_id: usize, event_type: &str) -> bool {
+pub(super) fn has_inline_event_handler(dom: &DomTree, target_node_id: usize, event_type: &str) -> bool {
     if target_node_id >= dom.node_count() {
         return false;
     }
