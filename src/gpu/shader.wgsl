@@ -19,6 +19,8 @@ struct InstanceInput {
     @location(4) params: vec4<f32>,
     @location(5) clip_rect: vec4<f32>,
     @location(6) clip_params: vec4<f32>,
+    @location(7) xform_mat: vec4<f32>,
+    @location(8) xform_trans: vec4<f32>,
 };
 
 struct VsOut {
@@ -65,7 +67,11 @@ fn vs_main(@builtin(vertex_index) vid: u32, inst: InstanceInput) -> VsOut {
         vec2<f32>(0.0, 1.0)
     );
     let corner = corners[vid];
-    let px = inst.rect.xy + corner * inst.rect.zw;
+    let raw_px = inst.rect.xy + corner * inst.rect.zw;
+    let px = vec2<f32>(
+        inst.xform_mat.x * raw_px.x + inst.xform_mat.y * raw_px.y + inst.xform_trans.x,
+        inst.xform_mat.z * raw_px.x + inst.xform_mat.w * raw_px.y + inst.xform_trans.y
+    );
     let ndc_x = (px.x / u_frame.screen_size.x) * 2.0 - 1.0;
     let ndc_y = 1.0 - (px.y / u_frame.screen_size.y) * 2.0;
 

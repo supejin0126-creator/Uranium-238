@@ -134,6 +134,7 @@ const BUILTIN_ASYNC_LAB_HTML: &str = r##"<!DOCTYPE html>
     <div class="nav">
       <a href="twfwb://welcome">홈으로 (Welcome)</a>
       <a href="twfwb://js-lab">JS 엔진 랩 (JS Lab)</a>
+      <a href="twfwb://motion-lab">모션 랩 (Motion Lab)</a>
       <a href="twfwb://lab">CSS 랩 (CSS Lab)</a>
       <a href="twfwb://storage">저장소 (Storage)</a>
     </div>

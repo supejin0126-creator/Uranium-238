@@ -11,6 +11,8 @@ fn builtin_pages_load_with_metrics() {
         "twfwb://bench",
         "twfwb://arch",
         "twfwb://lab",
+        "twfwb://async-lab",
+        "twfwb://motion-lab",
         "twfwb://search?q=bench",
     ] {
         let res = fetch_url(url).expect("built-in page must load");

@@ -1,13 +1,18 @@
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::{clamp_scroll_offsets, DisplayCommand, PageDocument, TextMeasurer};
+use super::{DisplayCommand, PageDocument, TextMeasurer};
 use crate::engine::arena::NodeId;
-use crate::engine::display_list::{build_display_list_ex, build_display_list_viewport};
+use crate::engine::display_list::{
+    build_display_list_motion, build_display_list_viewport_motion,
+};
 use crate::engine::dom::DomTree;
-use crate::engine::layout::layout_document_with_measurer_id;
+use crate::engine::layout::{
+    layout_document_with_measurer_id, InlineFragment, LayoutBox, StickyViewport,
+};
 use crate::engine::style::{
     collect_matching_hover_roots, resolve_styles_incremental, resolve_styles_with_state,
 };
@@ -179,13 +184,17 @@ impl PageDocument {
         viewport_w: f32,
         viewport_h: f32,
     ) -> Vec<DisplayCommand> {
-        build_display_list_viewport(
-            &self.layout_root,
-            &self.styles,
-            &self.scroll_offsets,
+        let vp = StickyViewport {
             scroll_y,
             viewport_w,
             viewport_h,
+        };
+        build_display_list_viewport_motion(
+            &self.layout_root,
+            &self.styles,
+            &self.scroll_offsets,
+            vp,
+            self.motion_overrides(),
         )
     }
 
@@ -240,6 +249,8 @@ impl PageDocument {
             return false;
         }
 
+        self.sync_motion_incremental(&outcome.changed_motion);
+
         if outcome.layout_changed || force_layout {
             self.relayout_with_current_styles();
         } else {
@@ -250,8 +261,18 @@ impl PageDocument {
 
     pub(super) fn rebuild_display_list_only(&mut self) {
         let t_dl = Instant::now();
-        self.display_commands =
-            build_display_list_ex(&self.layout_root, &self.styles, &self.scroll_offsets);
+        let vp = StickyViewport {
+            scroll_y: self.page_scroll_y,
+            viewport_w: self.viewport_width,
+            viewport_h: self.viewport_height,
+        };
+        self.display_commands = build_display_list_motion(
+            &self.layout_root,
+            &self.styles,
+            &self.scroll_offsets,
+            vp,
+            self.motion_overrides(),
+        );
         self.metrics.display_list_us = t_dl.elapsed().as_micros() as u64;
         self.metrics.display_commands = self.display_commands.len();
         self.dirty.clear_all();
@@ -266,7 +287,7 @@ impl PageDocument {
             || self.styles.len() != self.dom.node_count()
         {
             let t_style = Instant::now();
-            self.styles = resolve_styles_with_state(
+            let new_styles = resolve_styles_with_state(
                 &self.dom,
                 &self.stylesheet,
                 viewport_width,
@@ -275,7 +296,9 @@ impl PageDocument {
                 self.focused_node,
                 &self.checked_nodes,
             );
+            let old_styles = std::mem::replace(&mut self.styles, new_styles);
             self.metrics.style_us = t_style.elapsed().as_micros() as u64;
+            self.sync_motion_full(&old_styles);
         }
 
         self.relayout_with_current_styles();
@@ -301,8 +324,18 @@ impl PageDocument {
         clamp_scroll_offsets(&layout_res.root, &mut self.scroll_offsets);
 
         let t_dl = Instant::now();
-        let display_commands =
-            build_display_list_ex(&layout_res.root, &self.styles, &self.scroll_offsets);
+        let vp = StickyViewport {
+            scroll_y: self.page_scroll_y,
+            viewport_w: self.viewport_width,
+            viewport_h: self.viewport_height,
+        };
+        let display_commands = build_display_list_motion(
+            &layout_res.root,
+            &self.styles,
+            &self.scroll_offsets,
+            vp,
+            self.motion_overrides(),
+        );
         let display_list_us = t_dl.elapsed().as_micros() as u64;
 
         self.layout_root = layout_res.root;
@@ -322,7 +355,7 @@ impl PageDocument {
 
     pub(super) fn recompute_styles_and_layout(&mut self) {
         let t_style = Instant::now();
-        self.styles = resolve_styles_with_state(
+        let new_styles = resolve_styles_with_state(
             &self.dom,
             &self.stylesheet,
             self.viewport_width,
@@ -331,7 +364,9 @@ impl PageDocument {
             self.focused_node,
             &self.checked_nodes,
         );
+        let old_styles = std::mem::replace(&mut self.styles, new_styles);
         self.metrics.style_us = t_style.elapsed().as_micros() as u64;
+        self.sync_motion_full(&old_styles);
         self.relayout_with_current_styles();
     }
 
@@ -364,5 +399,38 @@ impl PageDocument {
             return false;
         }
         self.restyle_dirty_roots_and_sync(&dirty_roots, false)
+    }
+}
+
+fn clamp_scroll_offsets(root: &LayoutBox, scroll_offsets: &mut HashMap<NodeId, f32>) {
+    if scroll_offsets.is_empty() {
+        return;
+    }
+    let mut max_by_node: HashMap<NodeId, f32> = HashMap::new();
+    collect_max_scrolls(root, &mut max_by_node);
+    scroll_offsets.retain(|nid, off| {
+        if let Some(&max_y) = max_by_node.get(nid) {
+            if max_y > 0.0 {
+                *off = off.clamp(0.0, max_y);
+                return true;
+            }
+        }
+        false
+    });
+}
+
+fn collect_max_scrolls(lb: &LayoutBox, out: &mut HashMap<NodeId, f32>) {
+    if lb.max_scroll_y > 0.0 {
+        if let Some(nid) = lb.node_id {
+            out.insert(nid, lb.max_scroll_y);
+        }
+    }
+    for c in &lb.children {
+        collect_max_scrolls(c, out);
+    }
+    for frag in &lb.inline_items {
+        if let InlineFragment::InlineBox(ib) = frag {
+            collect_max_scrolls(ib, out);
+        }
     }
 }

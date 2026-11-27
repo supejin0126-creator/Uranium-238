@@ -80,6 +80,8 @@ pub fn expand_property_resolved(
                 push(Property::Position(Position::Absolute));
             } else if val.eq_ignore_ascii_case("fixed") {
                 push(Property::Position(Position::Fixed));
+            } else if val.eq_ignore_ascii_case("sticky") {
+                push(Property::Position(Position::Sticky));
             }
         }
         "z-index" => {
@@ -602,6 +604,8 @@ pub fn expand_property_resolved(
                 push(Property::GridRow(gp));
             }
         }
-        _ => {}
+        other => {
+            let _ = super::motion_parse::expand_motion_property(other, val, important, out);
+        }
     }
 }

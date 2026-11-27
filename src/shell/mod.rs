@@ -9,6 +9,7 @@ mod focus;
 mod frame;
 mod input;
 mod js_async;
+mod motion;
 mod navigation;
 #[cfg(test)]
 mod tests;
@@ -19,6 +20,7 @@ pub use devtools::{DevToolsState, DevToolsTab};
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::engine::{JsFetchRequest, PageDocument, PipelineMetrics, Rect, TextMatch, TextMeasurer};
 use crate::net::{self, DecodedImage, NetWorkerPool, NetworkLogEntry};
@@ -101,6 +103,8 @@ pub struct TabState {
     pub image_sizes: HashMap<String, (u32, u32)>,
     pub session_storage: BTreeMap<String, BTreeMap<String, String>>,
     pub(super) pending_restore_url: Option<(u64, String)>,
+    pub(super) smooth_scroll_target_y: Option<f32>,
+    pub(super) last_smooth_scroll_at: Option<Instant>,
 }
 
 impl TabState {
@@ -123,6 +127,8 @@ impl TabState {
             image_sizes: HashMap::new(),
             session_storage: BTreeMap::new(),
             pending_restore_url: None,
+            smooth_scroll_target_y: None,
+            last_smooth_scroll_at: None,
         }
     }
 

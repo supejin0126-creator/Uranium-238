@@ -5,6 +5,11 @@ use bytemuck::{Pod, Zeroable};
 use crate::engine::{Color, DisplayCommand, Rect};
 use crate::font::{FontAtlas, GlyphQuad};
 
+pub(super) use super::transform::{advance_clip_scissor, flush_batch, rect_to_physical_scissor};
+use super::transform::{
+    advance_transform_stack, is_identity_xform, make_quad, transform_rect_aabb, IDENTITY_XFORM,
+};
+
 pub(super) const INITIAL_INSTANCE_CAPACITY: usize = 4096;
 
 #[repr(C)]
@@ -27,6 +32,10 @@ pub struct QuadInstance {
     pub clip_rect: [f32; 4],
     /// `[clip_radius, has_rounded_clip, 0.0, 0.0]`
     pub clip_params: [f32; 4],
+    /// 2D affine linear component `[a, b, c, d]`.
+    pub xform_mat: [f32; 4],
+    /// 2D affine translation `[tx, ty, 0.0, 0.0]`.
+    pub xform_trans: [f32; 4],
 }
 
 /// Logical and physical viewport dimensions passed to `BatchBuffer::build`.
@@ -133,6 +142,7 @@ impl BatchBuffer {
         };
         let mut clip_stack = vec![root_clip];
         let mut opacity_stack = vec![1.0f32];
+        let mut transform_stack = vec![IDENTITY_XFORM];
         let mut cur_scissor = rect_to_physical_scissor(
             root_clip.rect,
             viewport.phys_w,
@@ -145,11 +155,15 @@ impl BatchBuffer {
         for cmd in commands {
             match cmd {
                 DisplayCommand::PushFixed | DisplayCommand::PopFixed => {}
+                DisplayCommand::PushTransform { .. } | DisplayCommand::PopTransform => {
+                    advance_transform_stack(&mut transform_stack, cmd);
+                }
                 DisplayCommand::PushClip { .. }
                 | DisplayCommand::PushRoundedClip { .. }
                 | DisplayCommand::PopClip => {
+                    let xform = *transform_stack.last().unwrap_or(&IDENTITY_XFORM);
                     let next_scissor =
-                        advance_clip_scissor(&mut clip_stack, cmd, root_clip, viewport);
+                        advance_clip_scissor(&mut clip_stack, cmd, root_clip, viewport, xform);
                     if next_scissor != cur_scissor {
                         flush_batch(
                             &mut self.batches,
@@ -177,6 +191,7 @@ impl BatchBuffer {
                     if alpha <= 0.001 || cur_scissor[2] == 0 || cur_scissor[3] == 0 {
                         continue;
                     }
+                    let xform = *transform_stack.last().unwrap_or(&IDENTITY_XFORM);
                     let mut emitter = QuadEmitter {
                         instances: &mut self.instances,
                         font_atlas,
@@ -184,6 +199,7 @@ impl BatchBuffer {
                         scale_factor: viewport.scale_factor,
                         clip,
                         alpha,
+                        xform,
                         image_slots,
                     };
                     if let Some(next_slot) = emitter.emit_command(cmd) {
@@ -228,13 +244,14 @@ pub(super) struct QuadEmitter<'a> {
     pub scale_factor: f32,
     pub clip: &'a ClipState,
     pub alpha: f32,
+    pub xform: [f32; 6],
     pub image_slots: Option<&'a HashMap<String, usize>>,
 }
 
 impl<'a> QuadEmitter<'a> {
     /// Returns `Some(required_image_slot)` if `cmd` produces quads (calling caller to switch batch before `push_pending_quads`).
     pub(super) fn emit_command(&self, cmd: &DisplayCommand) -> Option<Option<usize>> {
-        command_visible_slot(cmd, self.clip, self.image_slots)
+        command_visible_slot(cmd, self.clip, self.xform, self.image_slots)
     }
 
     pub(super) fn push_pending_quads(&mut self, cmd: &DisplayCommand) {
@@ -246,7 +263,6 @@ impl<'a> QuadEmitter<'a> {
             bold,
         } = cmd
         {
-            let (clip_rect, clip_params) = self.clip.clip_uniforms();
             let mut rgba = color.to_f32_array();
             rgba[3] *= self.alpha;
             self.glyph_scratch.clear();
@@ -259,19 +275,26 @@ impl<'a> QuadEmitter<'a> {
                 self.glyph_scratch,
             );
             for g in self.glyph_scratch.iter() {
-                self.instances.push(QuadInstance {
-                    rect: [g.x, g.y, g.w, g.h],
-                    uv_rect: g.uv,
-                    color: rgba,
-                    color2: [0.0; 4],
-                    params: [2.0, 0.0, 0.0, 0.0],
-                    clip_rect,
-                    clip_params,
-                });
+                self.instances.push(make_quad(
+                    [g.x, g.y, g.w, g.h],
+                    g.uv,
+                    rgba,
+                    [0.0; 4],
+                    [2.0, 0.0, 0.0, 0.0],
+                    self.clip,
+                    self.xform,
+                ));
             }
             return;
         }
-        push_non_text_quad(self.instances, cmd, self.clip, self.alpha, self.image_slots);
+        push_non_text_quad(
+            self.instances,
+            cmd,
+            self.clip,
+            self.alpha,
+            self.xform,
+            self.image_slots,
+        );
     }
 }
 
@@ -283,22 +306,29 @@ fn rect_intersects_clip(r: Rect, clip: Rect) -> bool {
         && r.y <= clip.y + clip.height
 }
 
+#[inline]
+fn xformed_intersects(r: Rect, clip: Rect, xform: [f32; 6]) -> bool {
+    rect_intersects_clip(transform_rect_aabb(xform, r), clip)
+}
+
 /// Returns `Some(required_image_slot)` when `cmd` is visible inside `clip` and produces at least one quad.
 pub(super) fn command_visible_slot(
     cmd: &DisplayCommand,
     clip: &ClipState,
+    xform: [f32; 6],
     image_slots: Option<&HashMap<String, usize>>,
 ) -> Option<Option<usize>> {
     match cmd {
-        DisplayCommand::SolidRect { rect, color, .. } => {
-            (color.a > 0 && rect.width > 0.0 && rect.height > 0.0 && rect_intersects_clip(*rect, clip.rect))
-                .then_some(None)
-        }
+        DisplayCommand::SolidRect { rect, color, .. } => (color.a > 0
+            && rect.width > 0.0
+            && rect.height > 0.0
+            && xformed_intersects(*rect, clip.rect, xform))
+        .then_some(None),
         DisplayCommand::Border { rect, width, color } => (color.a > 0
             && *width > 0.0
             && rect.width > 0.0
             && rect.height > 0.0
-            && rect_intersects_clip(*rect, clip.rect))
+            && xformed_intersects(*rect, clip.rect, xform))
         .then_some(None),
         DisplayCommand::BoxShadow {
             rect,
@@ -318,7 +348,7 @@ pub(super) fn command_visible_slot(
                 sw + 2.0 * pad,
                 sh + 2.0 * pad,
             );
-            (color.a > 0 && sw > 0.0 && sh > 0.0 && rect_intersects_clip(bounds, clip.rect))
+            (color.a > 0 && sw > 0.0 && sh > 0.0 && xformed_intersects(bounds, clip.rect, xform))
                 .then_some(None)
         }
         DisplayCommand::LinearGradient {
@@ -329,7 +359,7 @@ pub(super) fn command_visible_slot(
         } => (rect.width > 0.0
             && rect.height > 0.0
             && (start_color.a > 0 || end_color.a > 0)
-            && rect_intersects_clip(*rect, clip.rect))
+            && xformed_intersects(*rect, clip.rect, xform))
         .then_some(None),
         DisplayCommand::Circle {
             cx,
@@ -347,8 +377,11 @@ pub(super) fn command_visible_slot(
             };
             let pad = sw * 0.5 + 1.0;
             let bounds = Rect::new(cx - rx - pad, cy - ry - pad, (*rx + pad) * 2.0, (*ry + pad) * 2.0);
-            (*rx > 0.0 && *ry > 0.0 && (fill.a > 0 || sw > 0.0) && rect_intersects_clip(bounds, clip.rect))
-                .then_some(None)
+            (*rx > 0.0
+                && *ry > 0.0
+                && (fill.a > 0 || sw > 0.0)
+                && xformed_intersects(bounds, clip.rect, xform))
+            .then_some(None)
         }
         DisplayCommand::Line {
             x1,
@@ -362,19 +395,33 @@ pub(super) fn command_visible_slot(
             let min_x = x1.min(*x2) - pad;
             let min_y = y1.min(*y2) - pad;
             let bounds = Rect::new(min_x, min_y, x1.max(*x2) + pad - min_x, y1.max(*y2) + pad - min_y);
-            (color.a > 0 && *width > 0.0 && rect_intersects_clip(bounds, clip.rect)).then_some(None)
+            (color.a > 0 && *width > 0.0 && xformed_intersects(bounds, clip.rect, xform))
+                .then_some(None)
         }
         DisplayCommand::Text {
             rect, text, color, ..
         } => {
-            let visible = color.a > 0
-                && !text.is_empty()
-                && rect.y + rect.height >= clip.rect.y - 4.0
-                && rect.y <= clip.rect.y + clip.rect.height + 4.0;
+            let visible = if is_identity_xform(xform) {
+                color.a > 0
+                    && !text.is_empty()
+                    && rect.y + rect.height >= clip.rect.y - 4.0
+                    && rect.y <= clip.rect.y + clip.rect.height + 4.0
+            } else {
+                let padded = Rect::new(
+                    clip.rect.x - 4.0,
+                    clip.rect.y - 4.0,
+                    clip.rect.width + 8.0,
+                    clip.rect.height + 8.0,
+                );
+                color.a > 0 && !text.is_empty() && xformed_intersects(*rect, padded, xform)
+            };
             visible.then_some(None)
         }
         DisplayCommand::Image { rect, src, .. } => {
-            if rect.width <= 0.0 || rect.height <= 0.0 || !rect_intersects_clip(*rect, clip.rect) {
+            if rect.width <= 0.0
+                || rect.height <= 0.0
+                || !xformed_intersects(*rect, clip.rect, xform)
+            {
                 return None;
             }
             let slot = image_slots.and_then(|map| map.get(src).copied());
@@ -389,9 +436,9 @@ pub(super) fn push_non_text_quad(
     cmd: &DisplayCommand,
     clip: &ClipState,
     alpha: f32,
+    xform: [f32; 6],
     image_slots: Option<&HashMap<String, usize>>,
 ) {
-    let (clip_rect, clip_params) = clip.clip_uniforms();
     let scale_a = |c: Color| -> [f32; 4] {
         let mut arr = c.to_f32_array();
         arr[3] *= alpha;
@@ -403,28 +450,24 @@ pub(super) fn push_non_text_quad(
             rect,
             color,
             border_radius,
-        } => {
-            instances.push(QuadInstance {
-                rect: [rect.x, rect.y, rect.width, rect.height],
-                uv_rect: [0.0; 4],
-                color: scale_a(*color),
-                color2: [0.0; 4],
-                params: [0.0, *border_radius, 0.0, 0.0],
-                clip_rect,
-                clip_params,
-            });
-        }
-        DisplayCommand::Border { rect, width, color } => {
-            instances.push(QuadInstance {
-                rect: [rect.x, rect.y, rect.width, rect.height],
-                uv_rect: [0.0; 4],
-                color: scale_a(*color),
-                color2: [0.0; 4],
-                params: [1.0, 0.0, *width, 0.0],
-                clip_rect,
-                clip_params,
-            });
-        }
+        } => instances.push(make_quad(
+            [rect.x, rect.y, rect.width, rect.height],
+            [0.0; 4],
+            scale_a(*color),
+            [0.0; 4],
+            [0.0, *border_radius, 0.0, 0.0],
+            clip,
+            xform,
+        )),
+        DisplayCommand::Border { rect, width, color } => instances.push(make_quad(
+            [rect.x, rect.y, rect.width, rect.height],
+            [0.0; 4],
+            scale_a(*color),
+            [0.0; 4],
+            [1.0, 0.0, *width, 0.0],
+            clip,
+            xform,
+        )),
         DisplayCommand::BoxShadow {
             rect,
             offset_x,
@@ -441,15 +484,15 @@ pub(super) fn push_non_text_quad(
             let blur = blur_radius.max(0.0);
             let pad = (blur * 1.5).ceil().max(1.0);
             let sr = (border_radius + spread_radius).max(0.0);
-            instances.push(QuadInstance {
-                rect: [sx - pad, sy - pad, sw + 2.0 * pad, sh + 2.0 * pad],
-                uv_rect: [0.0; 4],
-                color: scale_a(*color),
-                color2: [0.0; 4],
-                params: [4.0, sr, blur, pad],
-                clip_rect,
-                clip_params,
-            });
+            instances.push(make_quad(
+                [sx - pad, sy - pad, sw + 2.0 * pad, sh + 2.0 * pad],
+                [0.0; 4],
+                scale_a(*color),
+                [0.0; 4],
+                [4.0, sr, blur, pad],
+                clip,
+                xform,
+            ));
         }
         DisplayCommand::LinearGradient {
             rect,
@@ -457,17 +500,15 @@ pub(super) fn push_non_text_quad(
             start_color,
             end_color,
             border_radius,
-        } => {
-            instances.push(QuadInstance {
-                rect: [rect.x, rect.y, rect.width, rect.height],
-                uv_rect: [0.0; 4],
-                color: scale_a(*start_color),
-                color2: scale_a(*end_color),
-                params: [5.0, *border_radius, angle_deg.to_radians(), 0.0],
-                clip_rect,
-                clip_params,
-            });
-        }
+        } => instances.push(make_quad(
+            [rect.x, rect.y, rect.width, rect.height],
+            [0.0; 4],
+            scale_a(*start_color),
+            scale_a(*end_color),
+            [5.0, *border_radius, angle_deg.to_radians(), 0.0],
+            clip,
+            xform,
+        )),
         DisplayCommand::Circle {
             cx,
             cy,
@@ -483,20 +524,15 @@ pub(super) fn push_non_text_quad(
                 0.0
             };
             let pad = sw * 0.5 + 1.0;
-            instances.push(QuadInstance {
-                rect: [
-                    cx - rx - pad,
-                    cy - ry - pad,
-                    (*rx + pad) * 2.0,
-                    (*ry + pad) * 2.0,
-                ],
-                uv_rect: [*rx, *ry, sw, 0.0],
-                color: scale_a(*fill),
-                color2: scale_a(*stroke),
-                params: [6.0, sw, 0.0, 0.0],
-                clip_rect,
-                clip_params,
-            });
+            instances.push(make_quad(
+                [cx - rx - pad, cy - ry - pad, (*rx + pad) * 2.0, (*ry + pad) * 2.0],
+                [*rx, *ry, sw, 0.0],
+                scale_a(*fill),
+                scale_a(*stroke),
+                [6.0, sw, 0.0, 0.0],
+                clip,
+                xform,
+            ));
         }
         DisplayCommand::Line {
             x1,
@@ -512,15 +548,15 @@ pub(super) fn push_non_text_quad(
             let min_y = y1.min(*y2) - pad;
             let max_x = x1.max(*x2) + pad;
             let max_y = y1.max(*y2) + pad;
-            instances.push(QuadInstance {
-                rect: [min_x, min_y, max_x - min_x, max_y - min_y],
-                uv_rect: [x1 - min_x, y1 - min_y, x2 - min_x, y2 - min_y],
-                color: scale_a(*color),
-                color2: [0.0; 4],
-                params: [7.0, half_w, 0.0, 0.0],
-                clip_rect,
-                clip_params,
-            });
+            instances.push(make_quad(
+                [min_x, min_y, max_x - min_x, max_y - min_y],
+                [x1 - min_x, y1 - min_y, x2 - min_x, y2 - min_y],
+                scale_a(*color),
+                [0.0; 4],
+                [7.0, half_w, 0.0, 0.0],
+                clip,
+                xform,
+            ));
         }
         DisplayCommand::Image {
             rect,
@@ -528,122 +564,27 @@ pub(super) fn push_non_text_quad(
             border_radius,
         } => {
             if image_slots.and_then(|m| m.get(src)).is_some() {
-                instances.push(QuadInstance {
-                    rect: [rect.x, rect.y, rect.width, rect.height],
-                    uv_rect: [0.0, 0.0, 1.0, 1.0],
-                    color: [1.0, 1.0, 1.0, alpha],
-                    color2: [0.0; 4],
-                    params: [3.0, *border_radius, 0.0, 0.0],
-                    clip_rect,
-                    clip_params,
-                });
+                instances.push(make_quad(
+                    [rect.x, rect.y, rect.width, rect.height],
+                    [0.0, 0.0, 1.0, 1.0],
+                    [1.0, 1.0, 1.0, alpha],
+                    [0.0; 4],
+                    [3.0, *border_radius, 0.0, 0.0],
+                    clip,
+                    xform,
+                ));
             } else {
-                instances.push(QuadInstance {
-                    rect: [rect.x, rect.y, rect.width, rect.height],
-                    uv_rect: [0.0; 4],
-                    color: scale_a(Color::rgba(30, 41, 59, 180)),
-                    color2: [0.0; 4],
-                    params: [0.0, *border_radius, 0.0, 0.0],
-                    clip_rect,
-                    clip_params,
-                });
+                instances.push(make_quad(
+                    [rect.x, rect.y, rect.width, rect.height],
+                    [0.0; 4],
+                    scale_a(Color::rgba(30, 41, 59, 180)),
+                    [0.0; 4],
+                    [0.0, *border_radius, 0.0, 0.0],
+                    clip,
+                    xform,
+                ));
             }
         }
         _ => {}
     }
-}
-
-pub(super) fn advance_clip_scissor(
-    clip_stack: &mut Vec<ClipState>,
-    cmd: &DisplayCommand,
-    root: ClipState,
-    viewport: ViewportMetrics,
-) -> [u32; 4] {
-    update_clip_stack(clip_stack, cmd, root);
-    rect_to_physical_scissor(
-        clip_stack.last().unwrap_or(&root).rect,
-        viewport.phys_w,
-        viewport.phys_h,
-        viewport.scale_factor,
-    )
-}
-
-pub(super) fn update_clip_stack(
-    clip_stack: &mut Vec<ClipState>,
-    cmd: &DisplayCommand,
-    root: ClipState,
-) {
-    match cmd {
-        DisplayCommand::PushClip { rect } => {
-            let prev = *clip_stack.last().unwrap_or(&root);
-            clip_stack.push(ClipState {
-                rect: intersect_rects(prev.rect, *rect),
-                rounded: prev.rounded,
-            });
-        }
-        DisplayCommand::PushRoundedClip {
-            rect,
-            border_radius,
-        } => {
-            let prev = *clip_stack.last().unwrap_or(&root);
-            let next_rect = intersect_rects(prev.rect, *rect);
-            let rounded = if *border_radius > 0.5 {
-                Some((*rect, *border_radius))
-            } else {
-                prev.rounded
-            };
-            clip_stack.push(ClipState {
-                rect: next_rect,
-                rounded,
-            });
-        }
-        DisplayCommand::PopClip if clip_stack.len() > 1 => {
-            clip_stack.pop();
-        }
-        _ => {}
-    }
-}
-
-pub(super) fn flush_batch(
-    batches: &mut Vec<DrawBatch>,
-    scissor: [u32; 4],
-    image_slot: Option<usize>,
-    start: u32,
-    end: u32,
-) {
-    if end > start && scissor[2] > 0 && scissor[3] > 0 {
-        batches.push(DrawBatch {
-            scissor,
-            start,
-            end,
-            image_slot,
-        });
-    }
-}
-
-pub(super) fn intersect_rects(a: Rect, b: Rect) -> Rect {
-    let x0 = a.x.max(b.x);
-    let y0 = a.y.max(b.y);
-    let x1 = (a.x + a.width).min(b.x + b.width);
-    let y1 = (a.y + a.height).min(b.y + b.height);
-    Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
-}
-
-pub(super) fn rect_to_physical_scissor(
-    rect: Rect,
-    phys_w: u32,
-    phys_h: u32,
-    scale_factor: f32,
-) -> [u32; 4] {
-    let scale = scale_factor.max(1.0);
-    let x0 = (rect.x * scale).floor().max(0.0) as u32;
-    let y0 = (rect.y * scale).floor().max(0.0) as u32;
-    let x1 = ((rect.x + rect.width) * scale).ceil().max(0.0) as u32;
-    let y1 = ((rect.y + rect.height) * scale).ceil().max(0.0) as u32;
-
-    let cx0 = x0.min(phys_w);
-    let cy0 = y0.min(phys_h);
-    let cx1 = x1.min(phys_w);
-    let cy1 = y1.min(phys_h);
-    [cx0, cy0, cx1.saturating_sub(cx0), cy1.saturating_sub(cy0)]
 }

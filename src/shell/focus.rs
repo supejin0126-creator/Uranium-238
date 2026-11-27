@@ -30,8 +30,10 @@ impl BrowserShell {
         let max_scroll = (tab.doc.content_height() - lh).max(0.0);
         let pad = 24.0;
         if hit.rect.y < tab.scroll_y + pad {
+            tab.clear_smooth_scroll();
             tab.scroll_y = (hit.rect.y - pad).clamp(0.0, max_scroll);
         } else if hit.rect.y + hit.rect.height > tab.scroll_y + lh - pad {
+            tab.clear_smooth_scroll();
             tab.scroll_y = (hit.rect.y + hit.rect.height + pad - lh).clamp(0.0, max_scroll);
         }
         self.sync_active_viewport_scroll();

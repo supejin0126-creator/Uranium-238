@@ -8,6 +8,7 @@ use super::batch::{
     advance_clip_scissor, command_visible_slot, flush_batch, push_non_text_quad,
     rect_to_physical_scissor, BatchBuffer, ClipState, DrawBatch, QuadInstance, ViewportMetrics,
 };
+use super::transform::{advance_transform_stack, make_quad, IDENTITY_XFORM};
 
 pub(super) const PARALLEL_BATCH_THRESHOLD: usize = 2048;
 
@@ -17,6 +18,7 @@ struct PreparedCmd {
     scissor: [u32; 4],
     clip: ClipState,
     alpha: f32,
+    xform: [f32; 6],
     image_slot: Option<usize>,
 }
 
@@ -44,6 +46,7 @@ impl BatchBuffer {
         };
         let mut clip_stack = vec![root_clip];
         let mut opacity_stack = vec![1.0f32];
+        let mut transform_stack = vec![IDENTITY_XFORM];
         let mut cur_scissor = rect_to_physical_scissor(
             root_clip.rect,
             viewport.phys_w,
@@ -57,10 +60,15 @@ impl BatchBuffer {
         for (cmd_idx, cmd) in commands.iter().enumerate() {
             match cmd {
                 DisplayCommand::PushFixed | DisplayCommand::PopFixed => {}
+                DisplayCommand::PushTransform { .. } | DisplayCommand::PopTransform => {
+                    advance_transform_stack(&mut transform_stack, cmd);
+                }
                 DisplayCommand::PushClip { .. }
                 | DisplayCommand::PushRoundedClip { .. }
                 | DisplayCommand::PopClip => {
-                    cur_scissor = advance_clip_scissor(&mut clip_stack, cmd, root_clip, viewport);
+                    let xform = *transform_stack.last().unwrap_or(&IDENTITY_XFORM);
+                    cur_scissor =
+                        advance_clip_scissor(&mut clip_stack, cmd, root_clip, viewport, xform);
                 }
                 DisplayCommand::PushOpacity { opacity } => {
                     let parent = *opacity_stack.last().unwrap_or(&1.0);
@@ -77,7 +85,8 @@ impl BatchBuffer {
                         continue;
                     }
                     let clip = *clip_stack.last().unwrap_or(&root_clip);
-                    if let Some(image_slot) = command_visible_slot(cmd, &clip, image_slots) {
+                    let xform = *transform_stack.last().unwrap_or(&IDENTITY_XFORM);
+                    if let Some(image_slot) = command_visible_slot(cmd, &clip, xform, image_slots) {
                         if let DisplayCommand::Text {
                             text,
                             font_size,
@@ -100,6 +109,7 @@ impl BatchBuffer {
                             scissor: cur_scissor,
                             clip,
                             alpha,
+                            xform,
                             image_slot,
                         });
                     }
@@ -220,20 +230,26 @@ fn emit_prepared_slice(
                 );
                 let mut rgba = color.to_f32_array();
                 rgba[3] *= item.alpha;
-                let (clip_rect, clip_params) = item.clip.clip_uniforms();
                 for g in glyph_scratch.iter() {
-                    instances.push(QuadInstance {
-                        rect: [g.x, g.y, g.w, g.h],
-                        uv_rect: g.uv,
-                        color: rgba,
-                        color2: [0.0; 4],
-                        params: [2.0, 0.0, 0.0, 0.0],
-                        clip_rect,
-                        clip_params,
-                    });
+                    instances.push(make_quad(
+                        [g.x, g.y, g.w, g.h],
+                        g.uv,
+                        rgba,
+                        [0.0; 4],
+                        [2.0, 0.0, 0.0, 0.0],
+                        &item.clip,
+                        item.xform,
+                    ));
                 }
             }
-            _ => push_non_text_quad(instances, cmd, &item.clip, item.alpha, image_slots),
+            _ => push_non_text_quad(
+                instances,
+                cmd,
+                &item.clip,
+                item.alpha,
+                item.xform,
+                image_slots,
+            ),
         }
     }
 

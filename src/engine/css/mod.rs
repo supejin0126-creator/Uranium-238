@@ -2,6 +2,8 @@ mod calc;
 mod colors;
 mod effects;
 mod media;
+pub mod motion;
+pub mod motion_parse;
 mod parser;
 mod properties;
 mod values;
@@ -16,6 +18,11 @@ pub use effects::{
     GridTrackBound, LinearGradient,
 };
 pub use media::{MediaBranch, MediaQuery, MediaTerm};
+pub use motion::{
+    AnimationDirection, AnimationFillMode, AnimationPlayState, AnimationSpec, KeyframeStop,
+    KeyframesRule, StepPosition, TimingFunction, TransformOp, TransformOrigin, TransitionProperty,
+    TransitionSpec,
+};
 pub use parser::{parse_inline_declarations, parse_selector_list, parse_stylesheet};
 pub use properties::expand_property_resolved;
 pub(crate) use values::contains_ci;
@@ -235,6 +242,7 @@ pub enum Position {
     Relative,
     Absolute,
     Fixed,
+    Sticky,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -314,6 +322,22 @@ pub enum Property {
     FlexBasis(LengthOrAuto),
     RowGap(Length),
     ColumnGap(Length),
+    Transform(Vec<TransformOp>),
+    TransformOrigin(TransformOrigin),
+    Transition(Vec<TransitionSpec>),
+    TransitionProperty(Vec<TransitionProperty>),
+    TransitionDuration(Vec<f32>),
+    TransitionTimingFunction(Vec<TimingFunction>),
+    TransitionDelay(Vec<f32>),
+    Animation(Vec<AnimationSpec>),
+    AnimationName(Vec<String>),
+    AnimationDuration(Vec<f32>),
+    AnimationTimingFunction(Vec<TimingFunction>),
+    AnimationDelay(Vec<f32>),
+    AnimationIterationCount(Vec<Option<f32>>),
+    AnimationDirection(Vec<AnimationDirection>),
+    AnimationFillMode(Vec<AnimationFillMode>),
+    AnimationPlayState(Vec<AnimationPlayState>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -341,6 +365,7 @@ pub struct Rule {
 pub struct Stylesheet {
     pub rules: Vec<Rule>,
     pub media_queries: Vec<MediaQuery>,
+    pub keyframes: Vec<KeyframesRule>,
     pub has_hover: bool,
     pub has_focus: bool,
     pub hover_segments: Vec<(usize, usize, usize)>,

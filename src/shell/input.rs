@@ -31,6 +31,7 @@ impl BrowserShell {
         let tab = &mut self.tabs[self.active_tab];
         let max_scroll = (tab.doc.content_height() - lh).max(0.0);
         let prev = tab.scroll_y;
+        tab.clear_smooth_scroll();
         tab.scroll_y = (tab.scroll_y - delta_y_px / z).clamp(0.0, max_scroll);
         if (tab.scroll_y - prev).abs() > 0.01 {
             self.sync_active_viewport_scroll();
@@ -613,6 +614,7 @@ impl BrowserShell {
         if self.active().doc.focused_is_text_input() {
             return self.forward_focused_input_key(InputKey::Home);
         }
+        self.tabs[self.active_tab].clear_smooth_scroll();
         self.tabs[self.active_tab].scroll_y = 0.0;
         self.sync_active_viewport_scroll();
         ShellAction::Redraw
@@ -629,6 +631,7 @@ impl BrowserShell {
         }
         let (_, ch) = self.layout_dimensions_for(self.active().zoom);
         let tab = &mut self.tabs[self.active_tab];
+        tab.clear_smooth_scroll();
         tab.scroll_y = (tab.doc.content_height() - ch).max(0.0);
         self.sync_active_viewport_scroll();
         ShellAction::Redraw

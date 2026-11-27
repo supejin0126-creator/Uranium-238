@@ -27,6 +27,7 @@ impl BrowserShell {
 
         let flow_offset_y = -tab.scroll_y;
         let mut fixed_depth = 0usize;
+        let mut transform_depth = 0usize;
 
         for cmd in &page_cmds {
             match cmd {
@@ -38,10 +39,24 @@ impl BrowserShell {
                     fixed_depth = fixed_depth.saturating_sub(1);
                     continue;
                 }
+                DisplayCommand::PushTransform { .. } => {
+                    transform_depth += 1;
+                    let dy = if fixed_depth > 0 { 0.0 } else { flow_offset_y };
+                    cmds.push(transform_command(cmd, content_rect, dy, z, &tab.url));
+                    continue;
+                }
+                DisplayCommand::PopTransform => {
+                    transform_depth = transform_depth.saturating_sub(1);
+                    cmds.push(DisplayCommand::PopTransform);
+                    continue;
+                }
                 _ => {}
             }
             let dy = if fixed_depth > 0 { 0.0 } else { flow_offset_y };
-            if fixed_depth > 0 || should_emit_page_command(cmd, content_rect, dy, z) {
+            if fixed_depth > 0
+                || transform_depth > 0
+                || should_emit_page_command(cmd, content_rect, dy, z)
+            {
                 cmds.push(transform_command(cmd, content_rect, dy, z, &tab.url));
             }
         }
@@ -181,6 +196,8 @@ fn should_emit_page_command(cmd: &DisplayCommand, pv: Rect, doc_dy: f32, z: f32)
         | DisplayCommand::PopClip
         | DisplayCommand::PushOpacity { .. }
         | DisplayCommand::PopOpacity
+        | DisplayCommand::PushTransform { .. }
+        | DisplayCommand::PopTransform
         | DisplayCommand::PushFixed
         | DisplayCommand::PopFixed => true,
     }
@@ -309,5 +326,20 @@ fn transform_command(
         DisplayCommand::PopOpacity => DisplayCommand::PopOpacity,
         DisplayCommand::PushFixed => DisplayCommand::PushFixed,
         DisplayCommand::PopFixed => DisplayCommand::PopFixed,
+        DisplayCommand::PushTransform { matrix } => {
+            let [a, b, c, d, tx, ty] = *matrix;
+            let oy = pv.y + doc_dy * z;
+            DisplayCommand::PushTransform {
+                matrix: [
+                    a,
+                    b,
+                    c,
+                    d,
+                    pv.x + tx * z - a * pv.x - b * oy,
+                    pv.y + (ty + doc_dy) * z - c * pv.x - d * oy,
+                ],
+            }
+        }
+        DisplayCommand::PopTransform => DisplayCommand::PopTransform,
     }
 }

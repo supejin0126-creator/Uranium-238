@@ -164,6 +164,7 @@ impl BrowserShell {
         tab.fetch_us = fetch_us;
         tab.status_code = status_code;
         tab.scroll_y = 0.0;
+        tab.clear_smooth_scroll();
         tab.layout_dirty = false;
         tab.is_loading = false;
         tab.pending_restore_url = None;
@@ -207,6 +208,7 @@ impl BrowserShell {
             let next_y = target_scroll_y.clamp(0.0, max_scroll);
             if (next_y - tab.scroll_y).abs() > 0.01 {
                 tab.scroll_y = next_y;
+                tab.clear_smooth_scroll();
                 any_changed = true;
             }
             tab.doc.sync_viewport_scroll(tab.scroll_y, lw, lh);
@@ -275,16 +277,29 @@ impl BrowserShell {
 
     /// Runs expired real-time JS timers / `requestAnimationFrame` callbacks and syncs resulting mutations.
     pub fn poll_js_timers(&mut self) -> ShellAction {
+        self.poll_tabs_with_mode(false)
+    }
+
+    pub(super) fn poll_tabs_with_mode(&mut self, include_css_motion: bool) -> ShellAction {
         let mut redraw = false;
         let len = self.tabs.len();
         for idx in 0..len {
-            if !self.tabs[idx].doc.has_pending_js_work() {
+            let active = if include_css_motion {
+                self.tabs[idx].doc.has_active_animations() || self.tabs[idx].doc.has_pending_js_work()
+            } else {
+                self.tabs[idx].doc.has_pending_js_work()
+            };
+            if !active {
                 continue;
             }
             let (lw, lh) = self.layout_dimensions_for(self.tabs[idx].zoom);
             let y = self.tabs[idx].scroll_y;
             self.tabs[idx].doc.sync_viewport_scroll(y, lw, lh);
-            let tick_changed = self.tabs[idx].doc.tick_js();
+            let tick_changed = if include_css_motion {
+                self.tabs[idx].doc.tick_frame()
+            } else {
+                self.tabs[idx].doc.tick_js()
+            };
             let extra_changed = self.after_js_mutation(idx);
             if tick_changed || extra_changed {
                 if idx == self.active_tab {
@@ -314,6 +329,10 @@ impl BrowserShell {
     /// Deterministically advances virtual JS clocks by `advance_ms` and drains queued network/fetch events
     /// for headless tests without sleeping.
     pub fn pump_js_and_network(&mut self, advance_ms: u64) -> bool {
+        self.pump_loop_with_mode(advance_ms, false)
+    }
+
+    pub(super) fn pump_loop_with_mode(&mut self, advance_ms: u64, include_css_motion: bool) -> bool {
         let mut any_changed = false;
         for round in 0..16 {
             let mut round_changed = false;
@@ -326,13 +345,23 @@ impl BrowserShell {
             let delta = if round == 0 { advance_ms } else { 0 };
             let len = self.tabs.len();
             for idx in 0..len {
-                if !self.tabs[idx].doc.has_pending_js_work() && delta == 0 {
+                let active = if include_css_motion {
+                    self.tabs[idx].doc.has_active_animations()
+                        || self.tabs[idx].doc.has_pending_js_work()
+                } else {
+                    self.tabs[idx].doc.has_pending_js_work()
+                };
+                if !active && delta == 0 {
                     continue;
                 }
                 let (lw, lh) = self.layout_dimensions_for(self.tabs[idx].zoom);
                 let y = self.tabs[idx].scroll_y;
                 self.tabs[idx].doc.sync_viewport_scroll(y, lw, lh);
-                let tick_changed = self.tabs[idx].doc.tick_js_advance(delta);
+                let tick_changed = if include_css_motion {
+                    self.tabs[idx].doc.tick_frame_advance(delta)
+                } else {
+                    self.tabs[idx].doc.tick_js_advance(delta)
+                };
                 let extra = self.after_js_mutation(idx);
                 if tick_changed || extra {
                     self.queue_tab_images(idx);
@@ -351,7 +380,7 @@ impl BrowserShell {
         any_changed
     }
 
-    fn drain_sync_pending_js_fetches(&mut self) -> bool {
+    pub(super) fn drain_sync_pending_js_fetches(&mut self) -> bool {
         if self.sync_pending_js_fetches.is_empty() {
             return false;
         }

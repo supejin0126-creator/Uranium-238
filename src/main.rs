@@ -172,7 +172,7 @@ fn run_gui(initial_url: &str) -> Result<(), String> {
                             pos.y as f32 / window.scale_factor().max(1.0) as f32
                         }
                     };
-                    if shell.handle_scroll_at(cursor_logical.0, cursor_logical.1, dy)
+                    if shell.scroll_smooth_by(cursor_logical.0, cursor_logical.1, dy)
                         == ShellAction::Redraw
                     {
                         window.request_redraw();
@@ -317,7 +317,6 @@ fn run_gui(initial_url: &str) -> Result<(), String> {
                 }
                 WindowEvent::RedrawRequested => {
                     let _ = shell.poll_network();
-                    let _ = shell.poll_js_timers();
                     for (key, decoded) in shell.take_pending_gpu_images() {
                         renderer.upload_image(&key, &decoded);
                     }
@@ -345,22 +344,21 @@ fn run_gui(initial_url: &str) -> Result<(), String> {
             },
             Event::AboutToWait => {
                 let mut redraw = shell.poll_network();
-                if shell.poll_js_timers() == ShellAction::Redraw {
+                if shell.poll_frame_ticks() == ShellAction::Redraw {
                     redraw = true;
                 }
                 if redraw {
                     window.request_redraw();
                 }
-                match shell.next_js_wakeup_ms() {
+                match shell.next_frame_wakeup_ms() {
                     Some(0) => {
-                        window.request_redraw();
                         elwt.set_control_flow(ControlFlow::WaitUntil(
                             Instant::now() + Duration::from_millis(1),
                         ));
                     }
                     Some(ms) => {
                         elwt.set_control_flow(ControlFlow::WaitUntil(
-                            Instant::now() + Duration::from_millis(ms),
+                            Instant::now() + Duration::from_millis(ms.max(1)),
                         ));
                     }
                     None => {

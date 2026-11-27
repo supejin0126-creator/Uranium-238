@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use super::{EdgeOffsets, InlineFragment, LayoutBox};
 use crate::engine::arena::NodeId;
-use crate::engine::css::{Overflow, Position, Visibility};
+use crate::engine::css::{Overflow, Position};
 use crate::engine::dom::{DomTree, NodeKind};
 use crate::engine::style::ComputedStyle;
 use crate::engine::{HitTestResult, Rect};
@@ -38,21 +38,30 @@ impl DoubleEndedIterator for ChildPaintOrder {
 /// Returns child indices ordered back-to-front by CSS `z-index` stacking rules
 /// without heap allocation when no child uses non-zero `z-index`.
 pub fn ordered_child_indices(children: &[LayoutBox], styles: &[ComputedStyle]) -> ChildPaintOrder {
-    if children.len() <= 1 || !children.iter().any(|c| c.has_z_index && c.z_index != 0) {
+    let has_z = children.iter().any(|c| c.has_z_index && c.z_index != 0);
+    let has_sticky = children.iter().any(|c| {
+        c.node_id
+            .is_some_and(|nid| styles[nid.0].position == Position::Sticky)
+    });
+    if children.len() <= 1 || (!has_z && !has_sticky) {
         return ChildPaintOrder::Sequential(0..children.len());
     }
     let mut neg: Vec<(i32, usize)> = Vec::new();
     let mut normal: Vec<usize> = Vec::new();
+    let mut sticky_zero: Vec<usize> = Vec::new();
     let mut pos: Vec<(i32, usize)> = Vec::new();
     for (idx, c) in children.iter().enumerate() {
-        let positioned = c
+        let pos_kind = c
             .node_id
-            .map(|nid| styles[nid.0].position != Position::Static)
-            .unwrap_or(false);
+            .map(|nid| styles[nid.0].position)
+            .unwrap_or(Position::Static);
+        let positioned = pos_kind != Position::Static;
         if (positioned || c.has_z_index) && c.z_index < 0 {
             neg.push((c.z_index, idx));
         } else if (positioned || c.has_z_index) && c.z_index > 0 {
             pos.push((c.z_index, idx));
+        } else if pos_kind == Position::Sticky {
+            sticky_zero.push(idx);
         } else {
             normal.push(idx);
         }
@@ -62,6 +71,7 @@ pub fn ordered_child_indices(children: &[LayoutBox], styles: &[ComputedStyle]) -
     let mut out = Vec::with_capacity(children.len());
     out.extend(neg.into_iter().map(|(_, i)| i));
     out.extend(normal);
+    out.extend(sticky_zero);
     out.extend(pos.into_iter().map(|(_, i)| i));
     ChildPaintOrder::Sorted(out.into_iter())
 }
@@ -90,7 +100,7 @@ pub fn collect_fixed_boxes<'a>(lb: &'a LayoutBox, out: &mut Vec<(i32, usize, &'a
 // ============================================================================
 
 #[inline]
-fn box_inner_scroll(
+pub(super) fn box_inner_scroll(
     styles: &[ComputedStyle],
     lb: &LayoutBox,
     scroll_offsets: &HashMap<NodeId, f32>,
@@ -298,30 +308,20 @@ fn hit_test_raw_viewport(
     scroll_y: f32,
     scroll_offsets: &HashMap<NodeId, f32>,
 ) -> Option<(NodeId, Rect)> {
-    // 1. Fixed layers in reverse paint order (topmost fixed element first)
-    let mut fixed = Vec::new();
-    collect_fixed_boxes(root, &mut fixed);
-    if !fixed.is_empty() {
-        fixed.sort_by_key(|&(z, ord, _)| (z, ord));
-        for (_, _, fbox) in fixed.into_iter().rev() {
-            if let Some(hit) =
-                hit_test_box(dom, styles, fbox, vp_x, vp_y, 0.0, true, scroll_offsets)
-            {
-                return Some(hit);
-            }
-        }
-    }
-
-    // 2. Scrollable document layers at (vp_x, vp_y + scroll_y)
-    hit_test_box(
+    let vp = super::sticky::StickyViewport {
+        scroll_y,
+        viewport_w: root.rect.width.max(1.0),
+        viewport_h: 800.0,
+    };
+    super::sticky::hit_test_raw_viewport_motion(
         dom,
         styles,
         root,
         vp_x,
-        vp_y + scroll_y,
-        0.0,
-        false,
+        vp_y,
+        vp,
         scroll_offsets,
+        None,
     )
 }
 
@@ -360,7 +360,7 @@ pub fn hover_href_for_node(dom: &DomTree, start: NodeId) -> Option<String> {
         .and_then(|el| el.attr("href").map(str::to_owned))
 }
 
-fn promote_to_hit_result(
+pub(super) fn promote_to_hit_result(
     dom: &DomTree,
     root: &LayoutBox,
     hit_node: NodeId,
@@ -380,89 +380,6 @@ fn promote_to_hit_result(
         text,
         rect,
     })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn hit_test_box(
-    dom: &DomTree,
-    styles: &[ComputedStyle],
-    lb: &LayoutBox,
-    x: f32,
-    y: f32,
-    acc_scroll_y: f32,
-    allow_fixed: bool,
-    scroll_offsets: &HashMap<NodeId, f32>,
-) -> Option<(NodeId, Rect)> {
-    if lb.is_fixed && !allow_fixed {
-        return None;
-    }
-    if y < lb.cull.min_y.min(lb.rect.y) || y > lb.cull.max_y.max(lb.rect.y + lb.rect.height) {
-        return None;
-    }
-    if let Some(nid) = lb.node_id {
-        if matches!(
-            styles[nid.0].overflow,
-            Overflow::Hidden | Overflow::Scroll | Overflow::Auto
-        ) && !lb.padding_rect.contains(x, y)
-        {
-            return None;
-        }
-    }
-
-    let inner_scroll = box_inner_scroll(styles, lb, scroll_offsets);
-    let cy = y + inner_scroll;
-    let child_acc = acc_scroll_y + inner_scroll;
-
-    // Reverse paint order (z-index + tree order)
-    let order = ordered_child_indices(&lb.children, styles);
-    for idx in order.into_iter().rev() {
-        if let Some(hit) = hit_test_box(
-            dom,
-            styles,
-            &lb.children[idx],
-            x,
-            cy,
-            child_acc,
-            allow_fixed,
-            scroll_offsets,
-        ) {
-            return Some(hit);
-        }
-    }
-
-    for frag in lb.inline_items.iter().rev() {
-        match frag {
-            InlineFragment::InlineBox(ib) => {
-                if let Some(hit) =
-                    hit_test_box(dom, styles, ib, x, cy, child_acc, allow_fixed, scroll_offsets)
-                {
-                    return Some(hit);
-                }
-            }
-            InlineFragment::Text { node_id, rect, .. }
-            | InlineFragment::BoxBg { node_id, rect, .. } => {
-                if styles[node_id.0].visibility == Visibility::Visible && rect.contains(x, cy) {
-                    let mut r = *rect;
-                    r.y -= child_acc;
-                    return Some((*node_id, r));
-                }
-            }
-            InlineFragment::Vector(_) => {}
-        }
-    }
-
-    if let Some(nid) = lb.node_id {
-        if styles[nid.0].visibility == Visibility::Visible
-            && matches!(dom.node(nid).kind, NodeKind::Element(_))
-            && lb.rect.contains(x, y)
-        {
-            let mut r = lb.rect;
-            r.y -= acc_scroll_y;
-            return Some((nid, r));
-        }
-    }
-
-    None
 }
 
 #[inline]

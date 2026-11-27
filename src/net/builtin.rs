@@ -110,6 +110,7 @@ pub(super) fn builtin_page(page: &str) -> Option<String> {
         "arch" => Some(BUILTIN_ARCH_HTML.to_string()),
         "lab" => Some(super::lab::BUILTIN_LAB_HTML.to_string()),
         "js-lab" => Some(super::js_lab::BUILTIN_JS_LAB_HTML.to_string()),
+        "motion-lab" => Some(super::motion_lab::BUILTIN_MOTION_LAB_HTML.to_string()),
         "search" => Some(build_search_html(query_raw)),
         _ => None,
     }
@@ -167,6 +168,11 @@ fn build_search_html(query: &str) -> String {
             "twfwb://async-lab",
             "tWFWB Async JS Lab",
             "Promise, async/await, fetch(), setTimeout/setInterval, requestAnimationFrame & <script src>",
+        ),
+        (
+            "twfwb://motion-lab",
+            "tWFWB Motion Lab",
+            "CSS transform, transition, @keyframes, position: sticky & 60fps GPU compositor",
         ),
         (
             "twfwb://bench",
@@ -485,6 +491,7 @@ const BUILTIN_WELCOME_HTML: &str = r#"<!DOCTYPE html>
       <a class="btn-secondary" href="twfwb://lab">Modern CSS 랩 (Grid/SVG/Forms)</a>
       <a class="btn-secondary" href="twfwb://js-lab">JS 엔진 랩 (JS Lab)</a>
       <a class="btn-secondary" href="twfwb://async-lab">비동기 JS 랩 (Async Lab)</a>
+      <a class="btn-secondary" href="twfwb://motion-lab">모션 랩 (Motion Lab)</a>
       <a class="btn-secondary" href="twfwb://arch">엔진 아키텍처 (Architecture)</a>
       <a class="btn-secondary" href="twfwb://bookmarks">★ 북마크 (Bookmarks)</a>
       <a class="btn-secondary" href="twfwb://history">방문 기록 (History)</a>

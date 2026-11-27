@@ -7,6 +7,7 @@ mod inline;
 mod parallel;
 mod replaced;
 mod selection;
+pub(crate) mod sticky;
 mod svg;
 mod table;
 mod text;
@@ -20,6 +21,9 @@ pub use hit_test::{
     hit_test_raw_element_viewport, hit_test_raw_element_viewport_with_scroll, hit_test_viewport,
     hit_test_viewport_with_scroll, hover_href_for_node, ordered_child_indices, ChildPaintOrder,
     NodeLayoutInfo,
+};
+pub use sticky::{
+    hit_test_raw_element_viewport_with_motion, hit_test_viewport_with_motion, StickyViewport,
 };
 pub(crate) use replaced::{
     collect_select_options, is_button_input_type, is_check_input_type, is_non_text_input_type,
@@ -48,6 +52,8 @@ pub struct CullBounds {
     pub min_y: f32,
     pub max_y: f32,
     pub has_fixed: bool,
+    pub has_sticky: bool,
+    pub has_transform: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -238,9 +244,14 @@ fn translate_display_cmd(cmd: &mut DisplayCommand, dx: f32, dy: f32) {
             *x2 += dx;
             *y2 += dy;
         }
+        DisplayCommand::PushTransform { matrix } => {
+            matrix[4] += dx - matrix[0] * dx - matrix[1] * dy;
+            matrix[5] += dy - matrix[2] * dx - matrix[3] * dy;
+        }
         DisplayCommand::PopClip
         | DisplayCommand::PushOpacity { .. }
         | DisplayCommand::PopOpacity
+        | DisplayCommand::PopTransform
         | DisplayCommand::PushFixed
         | DisplayCommand::PopFixed => {}
     }

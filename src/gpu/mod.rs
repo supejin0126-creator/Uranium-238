@@ -2,6 +2,7 @@ mod batch;
 mod batch_parallel;
 mod layers;
 mod textures;
+mod transform;
 #[cfg(test)]
 mod tests;
 
@@ -267,6 +268,16 @@ impl GpuRenderer {
                 wgpu::VertexAttribute {
                     offset: 96,
                     shader_location: 6,
+                    format: wgpu::VertexFormat::Float32x4,
+                },
+                wgpu::VertexAttribute {
+                    offset: 112,
+                    shader_location: 7,
+                    format: wgpu::VertexFormat::Float32x4,
+                },
+                wgpu::VertexAttribute {
+                    offset: 128,
+                    shader_location: 8,
                     format: wgpu::VertexFormat::Float32x4,
                 },
             ],

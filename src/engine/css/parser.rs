@@ -1,6 +1,8 @@
 use std::borrow::Cow;
 
 use super::media::MediaQuery;
+use super::motion::KeyframesRule;
+use super::motion_parse::parse_keyframes_rule;
 use super::properties::expand_property_resolved;
 use super::values::{
     contains_ci, split_top_level, starts_with_ci, strip_quotes, strip_suffix_ci,
@@ -15,6 +17,7 @@ const MAX_CSS_MEDIA_DEPTH: usize = 16;
 pub fn parse_stylesheet(input: &str) -> Stylesheet {
     let stripped = strip_comments(input);
     let mut media_queries = Vec::new();
+    let mut keyframes = Vec::new();
     let mut parser = CssParser {
         src: &stripped,
         pos: 0,
@@ -22,6 +25,7 @@ pub fn parse_stylesheet(input: &str) -> Stylesheet {
         media_depth: 0,
         media_chain: Vec::new(),
         media_queries: &mut media_queries,
+        keyframes: &mut keyframes,
     };
     let rules = parser.parse_rules();
     let mut has_hover = false;
@@ -46,6 +50,7 @@ pub fn parse_stylesheet(input: &str) -> Stylesheet {
     Stylesheet {
         rules,
         media_queries,
+        keyframes,
         has_hover,
         has_focus,
         hover_segments,
@@ -113,6 +118,7 @@ struct CssParser<'a, 'm> {
     media_depth: usize,
     media_chain: Vec<usize>,
     media_queries: &'m mut Vec<MediaQuery>,
+    keyframes: &'m mut Vec<KeyframesRule>,
 }
 
 impl<'a, 'm> CssParser<'a, 'm> {
@@ -224,10 +230,19 @@ impl<'a, 'm> CssParser<'a, 'm> {
                         media_depth: self.media_depth + 1,
                         media_chain: child_chain,
                         media_queries: self.media_queries,
+                        keyframes: self.keyframes,
                     };
                     let mut inner_rules = nested.parse_rules();
                     self.order = nested.order;
                     rules.append(&mut inner_rules);
+                } else if let Some(kf) =
+                    parse_keyframes_rule(header, inner, parse_declaration_block)
+                {
+                    if let Some(pos) = self.keyframes.iter().position(|k| k.name == kf.name) {
+                        self.keyframes[pos] = kf;
+                    } else {
+                        self.keyframes.push(kf);
+                    }
                 }
                 return;
             }

@@ -62,7 +62,7 @@ fn batch_builder_handles_clips_rects_images_and_text() {
 
 #[test]
 fn batch_builder_emits_shadow_gradient_circle_and_line() {
-    assert_eq!(std::mem::size_of::<QuadInstance>(), 112);
+    assert_eq!(std::mem::size_of::<QuadInstance>(), 144);
 
     let mut atlas = FontAtlas::new();
     let mut batcher = BatchBuffer::new();
@@ -390,4 +390,106 @@ fn parallel_batch_builder_matches_sequential_and_culls_offscreen_primitives() {
     }
     // Verify offscreen red rects were culled completely.
     assert!(parallel_buf.instances.iter().all(|q| q.rect[1] < 1000.0));
+}
+
+#[test]
+fn push_transform_batches_match_parallel_expand_clip_and_compose_layers() {
+    use super::layers::LayerFramePlan;
+    use super::transform::{transform_rect_aabb, IDENTITY_XFORM};
+
+    let mut atlas = FontAtlas::new();
+    let viewport = ViewportMetrics {
+        logical_w: 800.0,
+        logical_h: 600.0,
+        phys_w: 800,
+        phys_h: 600,
+        scale_factor: 1.0,
+    };
+
+    // 1. Sequential == Parallel equivalence under >2,500 commands with PushTransform/PopTransform
+    let mut cmds = Vec::with_capacity(2800);
+    // Rotation around (100, 100) by 90deg maps offscreen (100, -300) into onscreen range (500, 100).
+    let rot90 = [0.0f32, -1.0, 1.0, 0.0, 200.0, 0.0];
+    let translate_offscreen = [1.0f32, 0.0, 0.0, 1.0, 3000.0, 0.0];
+    cmds.push(DisplayCommand::PushTransform { matrix: rot90 });
+    cmds.push(DisplayCommand::SolidRect {
+        rect: Rect::new(100.0, -300.0, 80.0, 40.0),
+        color: Color::rgb(56, 189, 248),
+        border_radius: 4.0,
+    });
+    cmds.push(DisplayCommand::PopTransform);
+    cmds.push(DisplayCommand::PushTransform {
+        matrix: translate_offscreen,
+    });
+    cmds.push(DisplayCommand::SolidRect {
+        rect: Rect::new(20.0, 20.0, 80.0, 40.0),
+        color: Color::rgb(239, 68, 68),
+        border_radius: 0.0,
+    });
+    cmds.push(DisplayCommand::PopTransform);
+
+    for i in 0..700 {
+        cmds.push(DisplayCommand::PushTransform {
+            matrix: [1.0, 0.0, 0.0, 1.0, (i % 5) as f32, 0.0],
+        });
+        cmds.push(DisplayCommand::SolidRect {
+            rect: Rect::new(10.0, (i % 20) as f32 * 20.0, 100.0, 14.0),
+            color: Color::rgb(30, 41, 59),
+            border_radius: 2.0,
+        });
+        cmds.push(DisplayCommand::Text {
+            rect: Rect::new(14.0, (i % 20) as f32 * 20.0 + 2.0, 90.0, 12.0),
+            text: format!("Xform #{i}"),
+            color: Color::rgb(226, 232, 240),
+            font_size: 12.0,
+            bold: false,
+        });
+        cmds.push(DisplayCommand::PopTransform);
+    }
+
+    let mut parallel_buf = BatchBuffer::new();
+    parallel_buf.build(&cmds, &mut atlas, viewport);
+    let mut seq_buf = BatchBuffer::new();
+    seq_buf.build_sequential(&cmds, &mut atlas, viewport, None);
+
+    assert_eq!(parallel_buf.batches, seq_buf.batches);
+    assert_eq!(parallel_buf.instances.len(), seq_buf.instances.len());
+    for (p, s) in parallel_buf.instances.iter().zip(seq_buf.instances.iter()) {
+        assert_eq!(p.rect, s.rect);
+        assert_eq!(p.xform_mat, s.xform_mat);
+        assert_eq!(p.xform_trans, s.xform_trans);
+    }
+    // Rotated element stayed visible; offscreen-translated red element was culled.
+    assert_eq!(seq_buf.instances[0].xform_mat, [0.0, -1.0, 1.0, 0.0]);
+    assert_eq!(seq_buf.instances[0].xform_trans, [200.0, 0.0, 0.0, 0.0]);
+    assert!(seq_buf
+        .instances
+        .iter()
+        .all(|q| (q.xform_trans[0] - 3000.0).abs() > 1.0));
+
+    // 2. PushOpacity wrapping PushTransform expands offscreen composite bounds and avoids double-xform.
+    let c = std::f32::consts::FRAC_1_SQRT_2;
+    let rot45 = [c, -c, c, c, 200.0, 200.0];
+    let layered = vec![
+        DisplayCommand::PushOpacity { opacity: 0.7 },
+        DisplayCommand::PushTransform { matrix: rot45 },
+        DisplayCommand::SolidRect {
+            rect: Rect::new(0.0, 0.0, 100.0, 40.0),
+            color: Color::rgb(16, 185, 129),
+            border_radius: 6.0,
+        },
+        DisplayCommand::PopTransform,
+        DisplayCommand::PopOpacity,
+    ];
+    let mut plan = LayerFramePlan::new();
+    plan.build(&layered, &mut atlas, viewport, None);
+    assert_eq!(plan.instances.len(), 2);
+    assert_eq!(plan.instances[0].xform_mat, [c, -c, c, c]);
+    let expected = transform_rect_aabb(rot45, Rect::new(0.0, 0.0, 100.0, 40.0));
+    assert!((plan.instances[1].rect[0] - expected.x).abs() < 0.01);
+    assert!((plan.instances[1].rect[2] - expected.width).abs() < 0.01);
+    assert_eq!(
+        plan.instances[1].xform_mat,
+        [IDENTITY_XFORM[0], IDENTITY_XFORM[1], IDENTITY_XFORM[2], IDENTITY_XFORM[3]]
+    );
 }

@@ -7,6 +7,7 @@ use super::batch::{
     advance_clip_scissor, rect_to_physical_scissor, ClipState, QuadEmitter, QuadInstance,
     ViewportMetrics,
 };
+use super::transform::{advance_transform_stack, make_quad, quad_screen_bounds, IDENTITY_XFORM};
 
 pub(super) const MAX_OPACITY_LAYERS: usize = 8;
 
@@ -220,6 +221,7 @@ impl LayerFramePlan {
         };
         let mut clip_stack = vec![root_clip];
         let mut group_stack: Vec<ActiveGroup> = Vec::new();
+        let mut transform_stack = vec![IDENTITY_XFORM];
         let mut hidden_depth = 0usize;
         let initial_scissor = rect_to_physical_scissor(
             root_clip.rect,
@@ -232,11 +234,15 @@ impl LayerFramePlan {
         for cmd in commands {
             match cmd {
                 DisplayCommand::PushFixed | DisplayCommand::PopFixed => {}
+                DisplayCommand::PushTransform { .. } | DisplayCommand::PopTransform => {
+                    advance_transform_stack(&mut transform_stack, cmd);
+                }
                 DisplayCommand::PushClip { .. }
                 | DisplayCommand::PushRoundedClip { .. }
                 | DisplayCommand::PopClip => {
+                    let xform = *transform_stack.last().unwrap_or(&IDENTITY_XFORM);
                     let next_scissor =
-                        advance_clip_scissor(&mut clip_stack, cmd, root_clip, viewport);
+                        advance_clip_scissor(&mut clip_stack, cmd, root_clip, viewport, xform);
                     if next_scissor != rec.cur_scissor {
                         rec.flush_batch(self.instances.len() as u32);
                         rec.cur_scissor = next_scissor;
@@ -282,21 +288,20 @@ impl LayerFramePlan {
                             viewport.logical_h,
                         ) {
                             let clip = clip_stack.last().unwrap_or(&root_clip);
-                            let (clip_rect, clip_params) = clip.clip_uniforms();
-                            self.instances.push(QuadInstance {
-                                rect: [x0, y0, x1 - x0, y1 - y0],
-                                uv_rect: [
+                            self.instances.push(make_quad(
+                                [x0, y0, x1 - x0, y1 - y0],
+                                [
                                     x0 / viewport.logical_w,
                                     y0 / viewport.logical_h,
                                     x1 / viewport.logical_w,
                                     y1 / viewport.logical_h,
                                 ],
-                                color: [1.0, 1.0, 1.0, group.opacity],
-                                color2: [0.0; 4],
-                                params: [3.0, 0.0, 1.0, 0.0],
-                                clip_rect,
-                                clip_params,
-                            });
+                                [1.0, 1.0, 1.0, group.opacity],
+                                [0.0; 4],
+                                [3.0, 0.0, 1.0, 0.0],
+                                clip,
+                                IDENTITY_XFORM,
+                            ));
                             rec.cur_src = BatchTextureSource::OffscreenLayer(pidx);
                             rec.flush_batch(self.instances.len() as u32);
                             if let Some(parent) = group_stack.last_mut() {
@@ -317,6 +322,7 @@ impl LayerFramePlan {
                         .map(|g| g.opacity)
                         .product();
                     let clip = clip_stack.last().unwrap_or(&root_clip);
+                    let xform = *transform_stack.last().unwrap_or(&IDENTITY_XFORM);
                     let next_src = {
                         let emitter = QuadEmitter {
                             instances: &mut self.instances,
@@ -325,6 +331,7 @@ impl LayerFramePlan {
                             scale_factor: viewport.scale_factor,
                             clip,
                             alpha: inline_alpha,
+                            xform,
                             image_slots,
                         };
                         match emitter.emit_command(cmd) {
@@ -360,21 +367,14 @@ impl LayerFramePlan {
                         scale_factor: viewport.scale_factor,
                         clip,
                         alpha: inline_alpha,
+                        xform,
                         image_slots,
                     };
                     emitter.push_pending_quads(cmd);
 
                     if let Some(grp) = group_stack.last_mut() {
                         for inst in &self.instances[before..] {
-                            union_bounds(
-                                &mut grp.bounds,
-                                [
-                                    inst.rect[0],
-                                    inst.rect[1],
-                                    inst.rect[0] + inst.rect[2],
-                                    inst.rect[1] + inst.rect[3],
-                                ],
-                            );
+                            union_bounds(&mut grp.bounds, quad_screen_bounds(inst));
                         }
                     }
                 }

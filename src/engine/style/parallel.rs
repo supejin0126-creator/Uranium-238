@@ -11,10 +11,11 @@ use crate::engine::dom::{DomTree, NodeKind};
 /// Minimum DOM node count before spawning worker threads for parallel style resolution.
 pub(super) const PARALLEL_STYLE_THRESHOLD: usize = 1024;
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct IncrementalStyleOutcome {
     pub any_changed: bool,
     pub layout_changed: bool,
+    pub changed_motion: Vec<(NodeId, ComputedStyle)>,
 }
 
 #[derive(Clone)]
@@ -558,6 +559,13 @@ fn restyle_subtree_incremental<'a, 'idx>(
         outcome.any_changed = true;
         if !layout_affecting_props_equal(old, &new_style) {
             outcome.layout_changed = true;
+        }
+        if old.motion.is_some()
+            || new_style.motion.is_some()
+            || old.position == crate::engine::css::Position::Sticky
+            || new_style.position == crate::engine::css::Position::Sticky
+        {
+            outcome.changed_motion.push((node_id, old.clone()));
         }
         if Some(node_id) == html_id || Some(node_id) == body_id {
             *touched_html_or_body = true;

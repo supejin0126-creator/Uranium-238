@@ -8,6 +8,7 @@ mod fetch;
 mod js_fetch;
 mod js_lab;
 mod lab;
+mod motion_lab;
 #[cfg(test)]
 mod tests;
 mod url;

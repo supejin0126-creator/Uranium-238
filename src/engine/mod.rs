@@ -2,15 +2,20 @@ pub mod arena;
 pub mod css;
 mod dirty;
 pub mod display_list;
+mod display_list_paint;
 pub mod dom;
 mod forms;
 pub mod html;
 mod inspect;
 pub mod js;
 pub mod layout;
+pub(crate) mod motion;
+mod motion_interp;
 pub mod style;
 mod types;
 
+#[cfg(test)]
+mod motion_tests;
 #[cfg(test)]
 mod perf_tests;
 #[cfg(test)]
@@ -31,14 +36,14 @@ use forms::init_forms_and_controls;
 
 use crate::engine::arena::NodeId;
 use crate::engine::css::{contains_ci, parse_stylesheet, Cursor, Position, Stylesheet};
-use crate::engine::display_list::build_display_list_ex;
+use crate::engine::display_list::build_display_list_motion;
 use crate::engine::dom::DomTree;
 use crate::engine::html::parse_html;
 use crate::engine::layout::{
     find_scrollable_chain_at_viewport, find_text_matches_in_display_list,
-    hit_test_layout_with_scroll, hit_test_raw_element_viewport_with_scroll,
-    hit_test_viewport_with_scroll, hover_href_for_node, layout_document_with_measurer_id,
-    select_text_in_display_list, FormFieldState, LayoutBox,
+    hit_test_layout_with_scroll, hit_test_raw_element_viewport_with_motion,
+    hit_test_viewport_with_motion, hover_href_for_node, layout_document_with_measurer_id,
+    select_text_in_display_list, FormFieldState, LayoutBox, StickyViewport,
 };
 use crate::engine::style::resolve_styles_with_state;
 use crate::engine::style::ComputedStyle;
@@ -68,6 +73,7 @@ pub struct PageDocument {
     style_css_hash: u64,
     text_measurer: MeasurerSlot,
     dirty: DirtyTracker,
+    motion: Option<Box<motion::MotionRuntime>>,
     js_runtime: Option<js::JsRuntime>,
     local_storage: HashMap<String, String>,
     session_storage: HashMap<String, String>,
@@ -264,8 +270,20 @@ impl PageDocument {
         );
         let layout_us = t_layout.elapsed().as_micros() as u64;
 
+        let motion = motion::MotionRuntime::from_initial(&styles, &stylesheet);
         let t_dl = Instant::now();
-        let display_commands = build_display_list_ex(&layout_res.root, &styles, &scroll_offsets);
+        let init_vp = StickyViewport {
+            scroll_y: initial_scroll_y,
+            viewport_w: viewport_width,
+            viewport_h: viewport_height,
+        };
+        let display_commands = build_display_list_motion(
+            &layout_res.root,
+            &styles,
+            &scroll_offsets,
+            init_vp,
+            motion.as_deref().and_then(motion::MotionRuntime::overrides),
+        );
         let display_list_us = t_dl.elapsed().as_micros() as u64;
 
         let total_us = total_start.elapsed().as_micros() as u64;
@@ -306,6 +324,7 @@ impl PageDocument {
             style_css_hash,
             text_measurer,
             dirty: DirtyTracker::new(dom_nodes),
+            motion,
             js_runtime,
             local_storage,
             session_storage,
@@ -365,11 +384,7 @@ impl PageDocument {
             let new = (old + delta_y).clamp(0.0, max_y);
             if (new - old).abs() > 0.01 {
                 self.scroll_offsets.insert(nid, new);
-                let t_dl = Instant::now();
-                self.display_commands =
-                    build_display_list_ex(&self.layout_root, &self.styles, &self.scroll_offsets);
-                self.metrics.display_list_us = t_dl.elapsed().as_micros() as u64;
-                self.metrics.display_commands = self.display_commands.len();
+                self.rebuild_display_list_only();
                 return true;
             }
         }
@@ -387,32 +402,43 @@ impl PageDocument {
         )
     }
 
+    #[inline]
+    fn sticky_vp(&self, scroll_y: f32) -> StickyViewport {
+        StickyViewport {
+            scroll_y,
+            viewport_w: self.viewport_width,
+            viewport_h: self.viewport_height,
+        }
+    }
+
     pub fn hit_test_viewport(
         &self,
         vp_x: f32,
         vp_y: f32,
         scroll_y: f32,
     ) -> Option<HitTestResult> {
-        hit_test_viewport_with_scroll(
+        hit_test_viewport_with_motion(
             &self.dom,
             &self.styles,
             &self.layout_root,
             vp_x,
             vp_y,
-            scroll_y,
+            self.sticky_vp(scroll_y),
             &self.scroll_offsets,
+            self.motion_overrides(),
         )
     }
 
     pub fn cursor_is_pointer_at(&self, vp_x: f32, vp_y: f32, scroll_y: f32) -> bool {
-        let Some(nid) = hit_test_raw_element_viewport_with_scroll(
+        let Some(nid) = hit_test_raw_element_viewport_with_motion(
             &self.dom,
             &self.styles,
             &self.layout_root,
             vp_x,
             vp_y,
-            scroll_y,
+            self.sticky_vp(scroll_y),
             &self.scroll_offsets,
+            self.motion_overrides(),
         ) else {
             return false;
         };
@@ -420,14 +446,15 @@ impl PageDocument {
     }
 
     pub fn set_hover_at(&mut self, vp_x: f32, vp_y: f32, scroll_y: f32) -> bool {
-        let new_hover = hit_test_raw_element_viewport_with_scroll(
+        let new_hover = hit_test_raw_element_viewport_with_motion(
             &self.dom,
             &self.styles,
             &self.layout_root,
             vp_x,
             vp_y,
-            scroll_y,
+            self.sticky_vp(scroll_y),
             &self.scroll_offsets,
+            self.motion_overrides(),
         );
         self.set_hover_target(new_hover)
     }
@@ -440,14 +467,15 @@ impl PageDocument {
         vp_y: f32,
         scroll_y: f32,
     ) -> (bool, bool, Option<String>) {
-        let hover_el = hit_test_raw_element_viewport_with_scroll(
+        let hover_el = hit_test_raw_element_viewport_with_motion(
             &self.dom,
             &self.styles,
             &self.layout_root,
             vp_x,
             vp_y,
-            scroll_y,
+            self.sticky_vp(scroll_y),
             &self.scroll_offsets,
+            self.motion_overrides(),
         );
         let visual_changed = self.set_hover_target(hover_el);
         let cursor_pointer = hover_el
@@ -590,38 +618,5 @@ impl PageDocument {
             cur = self.dom.node(nid).parent;
         }
         false
-    }
-}
-
-fn clamp_scroll_offsets(root: &LayoutBox, scroll_offsets: &mut HashMap<NodeId, f32>) {
-    if scroll_offsets.is_empty() {
-        return;
-    }
-    let mut max_by_node: HashMap<NodeId, f32> = HashMap::new();
-    collect_max_scrolls(root, &mut max_by_node);
-    scroll_offsets.retain(|nid, off| {
-        if let Some(&max_y) = max_by_node.get(nid) {
-            if max_y > 0.0 {
-                *off = off.clamp(0.0, max_y);
-                return true;
-            }
-        }
-        false
-    });
-}
-
-fn collect_max_scrolls(lb: &LayoutBox, out: &mut HashMap<NodeId, f32>) {
-    if lb.max_scroll_y > 0.0 {
-        if let Some(nid) = lb.node_id {
-            out.insert(nid, lb.max_scroll_y);
-        }
-    }
-    for c in &lb.children {
-        collect_max_scrolls(c, out);
-    }
-    for frag in &lb.inline_items {
-        if let layout::InlineFragment::InlineBox(ib) = frag {
-            collect_max_scrolls(ib, out);
-        }
     }
 }

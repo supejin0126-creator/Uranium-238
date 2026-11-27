@@ -141,6 +141,12 @@ pub(super) fn finalize_cull_bounds(lb: &mut LayoutBox, styles: &[ComputedStyle])
     let mut has_fixed = lb.is_fixed;
 
     let style = lb.node_id.map(|id| &styles[id.0]);
+    let mut has_sticky = style.is_some_and(|s| s.position == crate::engine::css::Position::Sticky);
+    let mut has_transform = style.is_some_and(|s| {
+        s.motion
+            .as_deref()
+            .is_some_and(|m| m.has_transform() || m.has_animations() || m.has_transitions())
+    });
     if let Some(st) = style {
         if let Some(sh) = st.box_shadow.as_deref() {
             let expand = sh.blur_radius.abs() + sh.spread_radius.abs() + 2.0;
@@ -168,6 +174,8 @@ pub(super) fn finalize_cull_bounds(lb: &mut LayoutBox, styles: &[ComputedStyle])
             super::InlineFragment::InlineBox(ib) => {
                 finalize_cull_bounds(ib, styles);
                 has_fixed |= ib.cull.has_fixed;
+                has_sticky |= ib.cull.has_sticky;
+                has_transform |= ib.cull.has_transform;
                 if !clips && !ib.is_fixed {
                     min_y = min_y.min(ib.cull.min_y);
                     max_y = max_y.max(ib.cull.max_y);
@@ -187,6 +195,8 @@ pub(super) fn finalize_cull_bounds(lb: &mut LayoutBox, styles: &[ComputedStyle])
     for child in &mut lb.children {
         finalize_cull_bounds(child, styles);
         has_fixed |= child.cull.has_fixed;
+        has_sticky |= child.cull.has_sticky;
+        has_transform |= child.cull.has_transform;
         if !clips && !child.is_fixed {
             min_y = min_y.min(child.cull.min_y);
             max_y = max_y.max(child.cull.max_y);
@@ -196,4 +206,6 @@ pub(super) fn finalize_cull_bounds(lb: &mut LayoutBox, styles: &[ComputedStyle])
     lb.cull.min_y = min_y;
     lb.cull.max_y = max_y;
     lb.cull.has_fixed = has_fixed;
+    lb.cull.has_sticky = has_sticky;
+    lb.cull.has_transform = has_transform;
 }

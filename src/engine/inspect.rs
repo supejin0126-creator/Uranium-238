@@ -6,7 +6,8 @@ use crate::engine::css::{
 };
 use crate::engine::dom::{DomTree, ElementData, NodeKind};
 use crate::engine::layout::{
-    find_node_box_with_scroll, hit_test_raw_element_viewport_with_scroll, EdgeOffsets,
+    find_node_box_with_scroll, hit_test_raw_element_viewport_with_motion, EdgeOffsets,
+    StickyViewport,
 };
 use crate::engine::style::ComputedStyle;
 use crate::engine::{Color, DomInspectNode, NodeInspection, PageDocument, Rect};
@@ -22,14 +23,20 @@ pub(crate) fn inspect_node_id_at(
     vp_y: f32,
     page_scroll_y: f32,
 ) -> Option<usize> {
-    hit_test_raw_element_viewport_with_scroll(
+    let vp = StickyViewport {
+        scroll_y: page_scroll_y,
+        viewport_w: doc.viewport_width,
+        viewport_h: doc.viewport_height,
+    };
+    hit_test_raw_element_viewport_with_motion(
         &doc.dom,
         &doc.styles,
         &doc.layout_root,
         vp_x,
         vp_y,
-        page_scroll_y,
+        vp,
         &doc.scroll_offsets,
+        doc.motion_overrides(),
     )
     .map(|id| id.0)
 }
@@ -260,6 +267,7 @@ fn format_computed_styles(
         Position::Relative => "relative",
         Position::Absolute => "absolute",
         Position::Fixed => "fixed",
+        Position::Sticky => "sticky",
     };
     let z_str = match st.z_index {
         ZIndex::Auto => "auto".to_owned(),

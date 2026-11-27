@@ -117,6 +117,11 @@ pub enum DisplayCommand {
         opacity: f32,
     },
     PopOpacity,
+    PushTransform {
+        /// Row-major 2D affine `[a, b, c, d, tx, ty]` mapping `(x, y)` -> `(a*x + b*y + tx, c*x + d*y + ty)`.
+        matrix: [f32; 6],
+    },
+    PopTransform,
     PushFixed,
     PopFixed,
 }

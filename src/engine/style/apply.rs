@@ -88,6 +88,7 @@ impl ComputedStyle {
             grid_column: Default::default(),
             grid_row: Default::default(),
             custom_vars: parent.custom_vars.as_ref().map(Arc::clone),
+            motion: None,
         }
     }
 
@@ -482,6 +483,24 @@ fn apply_declaration(
         }
         Property::GridColumn(gp) => style.grid_column = gp,
         Property::GridRow(gp) => style.grid_row = gp,
+        Property::Transform(_)
+        | Property::TransformOrigin(_)
+        | Property::Transition(_)
+        | Property::TransitionProperty(_)
+        | Property::TransitionDuration(_)
+        | Property::TransitionTimingFunction(_)
+        | Property::TransitionDelay(_)
+        | Property::Animation(_)
+        | Property::AnimationName(_)
+        | Property::AnimationDuration(_)
+        | Property::AnimationTimingFunction(_)
+        | Property::AnimationDelay(_)
+        | Property::AnimationIterationCount(_)
+        | Property::AnimationDirection(_)
+        | Property::AnimationFillMode(_)
+        | Property::AnimationPlayState(_) => {
+            super::motion::apply_motion_property(style, prop, own_fs, root_fs, vw, vh);
+        }
     }
 }
 
