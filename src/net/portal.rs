@@ -68,6 +68,11 @@ pub(super) fn build_search_html(query: &str) -> String {
             "CSS transform, transition, @keyframes, position: sticky & 60fps GPU compositor",
         ),
         (
+            "twfwb://js-bench",
+            "tWFWB Live JS+DOM Stress Benchmark",
+            "ES6+ class/Map/Set, multi-stage async/await, floated cards, @keyframes/@font-face & live FPS HUD",
+        ),
+        (
             "twfwb://bench",
             "tWFWB Benchmark Suite",
             "48 rows stress test, microsecond layout & flex timing",
@@ -425,6 +430,7 @@ pub(super) const BUILTIN_WELCOME_HTML: &str = r#"<!DOCTYPE html>
       <a class="btn-secondary" href="twfwb://js-lab">JS 엔진 랩 (JS Lab)</a>
       <a class="btn-secondary" href="twfwb://async-lab">비동기 JS 랩 (Async Lab)</a>
       <a class="btn-secondary" href="twfwb://motion-lab">모션 랩 (Motion Lab)</a>
+      <a class="btn-secondary" href="twfwb://js-bench">JS+DOM 벤치마크 (JS Bench)</a>
       <a class="btn-secondary" href="twfwb://arch">엔진 아키텍처 (Architecture)</a>
       <a class="btn-secondary" href="twfwb://bookmarks">★ 북마크 (Bookmarks)</a>
       <a class="btn-secondary" href="twfwb://history">방문 기록 (History)</a>

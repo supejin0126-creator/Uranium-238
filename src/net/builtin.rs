@@ -4,6 +4,9 @@ use image::ImageEncoder;
 
 use super::url::escape_html;
 
+#[path = "js_bench.rs"]
+mod js_bench;
+
 static EMBEDDED_LOGO_PNG: OnceLock<Vec<u8>> = OnceLock::new();
 
 /// Render a friendly HTML error page when a navigation fails.
@@ -110,6 +113,7 @@ pub(super) fn builtin_page(page: &str) -> Option<String> {
         "arch" => Some(BUILTIN_ARCH_HTML.to_string()),
         "lab" => Some(super::lab::BUILTIN_LAB_HTML.to_string()),
         "js-lab" => Some(super::js_lab::BUILTIN_JS_LAB_HTML.to_string()),
+        "js-bench" => Some(js_bench::build_js_bench_html()),
         "motion-lab" => Some(super::motion_lab::BUILTIN_MOTION_LAB_HTML.to_string()),
         "search" => Some(super::portal::build_search_html(query_raw)),
         _ => None,
