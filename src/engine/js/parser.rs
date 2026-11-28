@@ -1,4 +1,5 @@
 use super::ast::{AssignOp, Expr, Stmt, TemplateExprPart, UnaryOp, UpdateOp};
+use super::es6_parse::prepend_stmts;
 use super::lexer::{tokenize, RawTemplatePart, Token};
 use super::parser_helpers::bin_op_info;
 
@@ -123,17 +124,16 @@ impl Parser {
                 self.advance();
                 self.advance();
                 let name = self.expect_ident_name()?;
-                let params = self.parse_param_list()?;
-                let body = self.parse_block()?;
-                Ok(Stmt::FuncDecl { name, params, body, is_async: true })
+                let (params, rest_param, body) = self.parse_func_sig_and_body()?;
+                Ok(Stmt::FuncDecl { name, params, rest_param, body, is_async: true })
             }
             Token::Function => {
                 self.advance();
                 let name = self.expect_ident_name()?;
-                let params = self.parse_param_list()?;
-                let body = self.parse_block()?;
-                Ok(Stmt::FuncDecl { name, params, body, is_async: false })
+                let (params, rest_param, body) = self.parse_func_sig_and_body()?;
+                Ok(Stmt::FuncDecl { name, params, rest_param, body, is_async: false })
             }
+            Token::Class => self.parse_class_decl(),
             Token::If => {
                 self.advance();
                 self.expect(&Token::LParen)?;
@@ -223,19 +223,6 @@ impl Parser {
         Ok(stmts)
     }
 
-    pub(super) fn parse_param_list(&mut self) -> Result<Vec<String>, String> {
-        self.expect(&Token::LParen)?;
-        let mut params = Vec::new();
-        while !matches!(self.peek(), Token::RParen | Token::Eof) {
-            params.push(self.expect_ident_name()?);
-            if !self.eat(&Token::Comma) {
-                break;
-            }
-        }
-        self.expect(&Token::RParen)?;
-        Ok(params)
-    }
-
     fn parse_arrow_body(&mut self) -> Result<Vec<Stmt>, String> {
         if matches!(self.peek(), Token::LBrace) {
             self.parse_block()
@@ -254,7 +241,7 @@ impl Parser {
         res
     }
 
-    fn with_depth<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
+    pub(super) fn with_depth<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
         self.depth += 1;
         if self.depth > MAX_PARSE_DEPTH {
             self.depth -= 1;
@@ -271,15 +258,29 @@ impl Parser {
                 if self.peek_at(2) == &Token::Arrow {
                     self.pos += 3;
                     let body = self.with_depth(|p| p.parse_arrow_body())?;
-                    return Ok(Expr::Func { name: None, params: vec![param], body, is_async: true });
+                    return Ok(Expr::Func {
+                        name: None,
+                        params: vec![param],
+                        rest_param: None,
+                        body,
+                        is_async: true,
+                        is_arrow: true,
+                    });
                 }
             }
             if self.peek_at(1) == &Token::LParen {
                 let saved = self.pos;
                 self.pos += 1;
-                if let Some(params) = self.try_parse_arrow_params() {
+                if let Some((params, rest_param, leading)) = self.try_parse_arrow_params_es6() {
                     let body = self.with_depth(|p| p.parse_arrow_body())?;
-                    return Ok(Expr::Func { name: None, params, body, is_async: true });
+                    return Ok(Expr::Func {
+                        name: None,
+                        params,
+                        rest_param,
+                        body: prepend_stmts(leading, body),
+                        is_async: true,
+                        is_arrow: true,
+                    });
                 }
                 self.pos = saved;
             }
@@ -288,7 +289,19 @@ impl Parser {
             if self.peek_at(1) == &Token::Arrow {
                 self.pos += 2;
                 let body = self.with_depth(|p| p.parse_arrow_body())?;
-                return Ok(Expr::Func { name: None, params: vec![param], body, is_async: false });
+                return Ok(Expr::Func {
+                    name: None,
+                    params: vec![param],
+                    rest_param: None,
+                    body,
+                    is_async: false,
+                    is_arrow: true,
+                });
+            }
+        }
+        if matches!(self.peek(), Token::LBracket | Token::LBrace) {
+            if let Some(destr) = self.try_parse_destruct_assign()? {
+                return Ok(destr);
             }
         }
 
@@ -384,7 +397,7 @@ impl Parser {
         }
     }
 
-    fn parse_postfix(&mut self) -> Result<Expr, String> {
+    pub(super) fn parse_postfix(&mut self) -> Result<Expr, String> {
         let mut expr = self.parse_primary()?;
         loop {
             match self.peek() {
@@ -421,46 +434,17 @@ impl Parser {
         self.expect(&Token::LParen)?;
         let mut args = Vec::new();
         while !matches!(self.peek(), Token::RParen | Token::Eof) {
-            args.push(self.parse_expr()?);
+            if self.eat(&Token::Ellipsis) {
+                args.push(Expr::Spread(Box::new(self.parse_expr()?)));
+            } else {
+                args.push(self.parse_expr()?);
+            }
             if !self.eat(&Token::Comma) {
                 break;
             }
         }
         self.expect(&Token::RParen)?;
         Ok(args)
-    }
-
-    fn try_parse_arrow_params(&mut self) -> Option<Vec<String>> {
-        let saved = self.pos;
-        self.pos += 1; // skip '('
-        let mut params = Vec::new();
-        if !self.eat(&Token::RParen) {
-            loop {
-                match self.advance() {
-                    Token::Ident(s) => params.push(s),
-                    _ => {
-                        self.pos = saved;
-                        return None;
-                    }
-                }
-                if self.eat(&Token::Comma) {
-                    if self.eat(&Token::RParen) {
-                        break;
-                    }
-                } else if self.eat(&Token::RParen) {
-                    break;
-                } else {
-                    self.pos = saved;
-                    return None;
-                }
-            }
-        }
-        if self.eat(&Token::Arrow) {
-            Some(params)
-        } else {
-            self.pos = saved;
-            None
-        }
     }
 
     fn parse_primary(&mut self) -> Result<Expr, String> {
@@ -496,6 +480,17 @@ impl Parser {
             Token::Null => { self.advance(); Ok(Expr::Null) }
             Token::Undefined => { self.advance(); Ok(Expr::Undefined) }
             Token::This => { self.advance(); Ok(Expr::This) }
+            Token::Super => {
+                self.advance();
+                if matches!(self.peek(), Token::LParen) {
+                    Ok(Expr::SuperCall(self.parse_arg_list()?))
+                } else if self.eat(&Token::Dot) {
+                    Ok(Expr::SuperMember(self.parse_prop_name()?))
+                } else {
+                    Err("SyntaxError: 'super' keyword unexpected here".to_owned())
+                }
+            }
+            Token::Class => self.parse_class_expr(),
             Token::Ident(name) => { self.advance(); Ok(Expr::Ident(name)) }
             Token::Async if self.peek_at(1) == &Token::Function => {
                 self.advance();
@@ -506,9 +501,8 @@ impl Parser {
                 } else {
                     None
                 };
-                let params = self.parse_param_list()?;
-                let body = self.parse_block()?;
-                Ok(Expr::Func { name, params, body, is_async: true })
+                let (params, rest_param, body) = self.parse_func_sig_and_body()?;
+                Ok(Expr::Func { name, params, rest_param, body, is_async: true, is_arrow: false })
             }
             Token::Async => {
                 self.advance();
@@ -522,9 +516,8 @@ impl Parser {
                 } else {
                     None
                 };
-                let params = self.parse_param_list()?;
-                let body = self.parse_block()?;
-                Ok(Expr::Func { name, params, body, is_async: false })
+                let (params, rest_param, body) = self.parse_func_sig_and_body()?;
+                Ok(Expr::Func { name, params, rest_param, body, is_async: false, is_arrow: false })
             }
             Token::New => {
                 self.advance();
@@ -542,9 +535,16 @@ impl Parser {
                 Ok(Expr::New { callee: Box::new(callee), args })
             }
             Token::LParen => {
-                if let Some(params) = self.try_parse_arrow_params() {
+                if let Some((params, rest_param, leading)) = self.try_parse_arrow_params_es6() {
                     let body = self.parse_arrow_body()?;
-                    return Ok(Expr::Func { name: None, params, body, is_async: false });
+                    return Ok(Expr::Func {
+                        name: None,
+                        params,
+                        rest_param,
+                        body: prepend_stmts(leading, body),
+                        is_async: false,
+                        is_arrow: true,
+                    });
                 }
                 self.advance();
                 let expr = self.parse_expr()?;
@@ -555,7 +555,15 @@ impl Parser {
                 self.advance();
                 let mut items = Vec::new();
                 while !matches!(self.peek(), Token::RBracket | Token::Eof) {
-                    items.push(self.parse_expr()?);
+                    if self.eat(&Token::Comma) {
+                        items.push(Expr::Undefined);
+                        continue;
+                    }
+                    if self.eat(&Token::Ellipsis) {
+                        items.push(Expr::Spread(Box::new(self.parse_expr()?)));
+                    } else {
+                        items.push(self.parse_expr()?);
+                    }
                     if !self.eat(&Token::Comma) {
                         break;
                     }

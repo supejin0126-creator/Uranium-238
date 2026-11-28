@@ -40,6 +40,10 @@ pub enum Token {
     Instanceof,
     New,
     This,
+    Class,
+    Extends,
+    Super,
+    Static,
     True,
     False,
     Null,
@@ -54,6 +58,7 @@ pub enum Token {
     Semi,
     Comma,
     Dot,
+    Ellipsis,
     QuestionDot,
     Colon,
     Question,
@@ -390,6 +395,10 @@ impl Lexer {
             "instanceof" => Token::Instanceof,
             "new" => Token::New,
             "this" => Token::This,
+            "class" => Token::Class,
+            "extends" => Token::Extends,
+            "super" => Token::Super,
+            "static" => Token::Static,
             "true" => Token::True,
             "false" => Token::False,
             "null" => Token::Null,
@@ -411,6 +420,10 @@ impl Lexer {
             (']', _, _) => Token::RBracket,
             (';', _, _) => Token::Semi,
             (',', _, _) => Token::Comma,
+            ('.', Some('.'), Some('.')) => {
+                self.pos += 2;
+                Token::Ellipsis
+            }
             ('.', _, _) => Token::Dot,
             (':', _, _) => Token::Colon,
             ('?', Some('.'), _) => {

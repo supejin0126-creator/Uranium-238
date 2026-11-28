@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 pub use super::value::{
-    EnvRef, HostContext, JsEventObj, JsFunc, JsValue, ListenerTarget, MAX_JS_ARRAY_LEN,
+    EnvRef, HostContext, JsClass, JsEventObj, JsFunc, JsValue, ListenerTarget, MAX_JS_ARRAY_LEN,
     MAX_JS_CALL_DEPTH, MAX_JS_STEPS, MAX_JS_STRING_BYTES,
 };
 
@@ -14,6 +14,7 @@ use super::async_exec::{
 use super::async_lower::stmt_has_closure;
 use super::async_rt::AsyncScheduler;
 use super::builtins_async::{call_builtin_global_with_vm, global_fn_token};
+use super::es6;
 use super::parser::parse_program;
 use super::promise::{self, reject_promise, resolve_promise, Microtask, PromiseTable};
 use crate::engine::{ConsoleEntry, ConsoleLevel};
@@ -32,6 +33,9 @@ pub struct JsVm {
     pub env_stack: Vec<EnvRef>,
     pub this_stack: Vec<JsValue>,
     pub functions: Vec<JsFunc>,
+    pub classes: Vec<JsClass>,
+    pub super_class_stack: Vec<Option<usize>>,
+    pub(super) ctor_class_stack: Vec<usize>,
     pub listeners: HashMap<(ListenerTarget, String), Vec<usize>>,
     pub prop_listeners: HashMap<(ListenerTarget, String), usize>,
     pub steps: usize,
@@ -60,6 +64,8 @@ impl JsVm {
             ("Promise", JsValue::PromiseNamespace),
             ("Array", JsValue::ArrayNamespace),
             ("Object", JsValue::ObjectNamespace),
+            ("Map", JsValue::MapNamespace),
+            ("Set", JsValue::SetNamespace),
             ("performance", JsValue::Performance),
             ("Date", JsValue::Date),
             ("NaN", JsValue::Number(f64::NAN)),
@@ -83,6 +89,9 @@ impl JsVm {
             global_env,
             this_stack: vec![JsValue::Window],
             functions: Vec::new(),
+            classes: Vec::new(),
+            super_class_stack: Vec::new(),
+            ctor_class_stack: Vec::new(),
             listeners: HashMap::new(),
             prop_listeners: HashMap::new(),
             steps: 0,
@@ -138,19 +147,34 @@ impl JsVm {
         out
     }
 
-    pub fn alloc_func(&mut self, params: Vec<String>, body: Vec<Stmt>) -> usize {
-        self.alloc_func_with_async(params, body, false)
-    }
-
-    pub fn alloc_func_with_async(&mut self, params: Vec<String>, body: Vec<Stmt>, is_async: bool) -> usize {
+    pub fn alloc_func_full(
+        &mut self,
+        params: Vec<String>,
+        rest_param: Option<String>,
+        body: Vec<Stmt>,
+        is_async: bool,
+        super_class: Option<usize>,
+        bound_this: Option<JsValue>,
+    ) -> usize {
         let id = self.functions.len();
         self.functions.push(JsFunc {
             params,
+            rest_param,
             body,
             captured_env: self.env_stack.clone(),
             is_async,
+            super_class,
+            bound_this,
         });
         id
+    }
+
+    pub fn alloc_func(&mut self, params: Vec<String>, body: Vec<Stmt>) -> usize {
+        self.alloc_func_full(params, None, body, false, None, None)
+    }
+
+    pub fn alloc_func_with_async(&mut self, params: Vec<String>, body: Vec<Stmt>, is_async: bool) -> usize {
+        self.alloc_func_full(params, None, body, is_async, None, None)
     }
 
     pub fn invoke_callable(
@@ -162,6 +186,10 @@ impl JsVm {
     ) -> Result<JsValue, String> {
         match callable {
             JsValue::Function(fid) => self.call_func_id(*fid, this_val, args, host),
+            JsValue::Class(cid) => Err(format!(
+                "TypeError: Class constructor {} cannot be invoked without 'new'",
+                self.classes.get(*cid).map_or("", |c| c.name.as_str())
+            )),
             JsValue::GlobalFn(name) => call_builtin_global_with_vm(self, name, args, host),
             JsValue::PromiseResolver(pid, is_resolve) => {
                 let arg0 = args.first().cloned().unwrap_or(JsValue::Undefined);
@@ -192,22 +220,23 @@ impl JsVm {
             .get(func_id)
             .cloned()
             .ok_or_else(|| "TypeError: Invalid function reference".to_owned())?;
+        let effective_this = func.bound_this.clone().unwrap_or(this_val);
         if func.is_async {
-            return start_async_func(self, func, this_val, args, host);
+            return start_async_func(self, func, effective_this, args, host);
         }
 
-        let mut scope = HashMap::with_capacity(func.params.len() + 4);
-        for (i, p) in func.params.iter().enumerate() {
-            scope.insert(p.clone(), args.get(i).cloned().unwrap_or(JsValue::Undefined));
-        }
+        let scope = make_func_scope(&func, args);
+        let super_cls = func.super_class;
         let mut new_stack = func.captured_env;
-        new_stack.push(Rc::new(RefCell::new(scope)));
+        new_stack.push(scope);
 
         let prev_stack = std::mem::replace(&mut self.env_stack, new_stack);
-        self.this_stack.push(this_val);
+        self.this_stack.push(effective_this);
+        self.super_class_stack.push(super_cls);
         self.call_depth += 1;
         let res = self.exec_stmts(&func.body, host);
         self.call_depth -= 1;
+        self.super_class_stack.pop();
         self.this_stack.pop();
         self.env_stack = prev_stack;
 
@@ -247,8 +276,22 @@ impl JsVm {
 
     fn exec_stmts(&mut self, stmts: &[Stmt], host: &mut HostContext<'_>) -> Result<FlowSignal, String> {
         for stmt in stmts {
-            if let Stmt::FuncDecl { name, params, body, is_async } = stmt {
-                let fid = self.alloc_func_with_async(params.clone(), body.clone(), *is_async);
+            if let Stmt::FuncDecl {
+                name,
+                params,
+                rest_param,
+                body,
+                is_async,
+            } = stmt
+            {
+                let fid = self.alloc_func_full(
+                    params.clone(),
+                    rest_param.clone(),
+                    body.clone(),
+                    *is_async,
+                    None,
+                    None,
+                );
                 self.define_var(name.clone(), JsValue::Function(fid));
             }
         }
@@ -266,6 +309,10 @@ impl JsVm {
         self.tick()?;
         match stmt {
             Stmt::Empty | Stmt::FuncDecl { .. } => Ok(FlowSignal::None(JsValue::Undefined)),
+            Stmt::ClassDecl(def) => {
+                es6::define_class(self, def, true, host)?;
+                Ok(FlowSignal::None(JsValue::Undefined))
+            }
             Stmt::Block(stmts) => {
                 self.env_stack.push(Rc::new(RefCell::new(HashMap::new())));
                 let res = self.exec_stmts(stmts, host);
@@ -357,13 +404,7 @@ impl JsVm {
             Stmt::For { init, cond, step, body } => self.exec_for(init.as_deref(), cond.as_ref(), step.as_ref(), body, host),
             Stmt::ForOf { var_name, iterable, body, is_in } => {
                 let iter_val = self.eval_expr(iterable, host)?;
-                let items: Vec<JsValue> = match (&iter_val, *is_in) {
-                    (JsValue::Array(arr), false) => arr.borrow().clone(),
-                    (JsValue::Array(arr), true) => (0..arr.borrow().len()).map(|i| JsValue::Str(i.to_string())).collect(),
-                    (JsValue::Str(s), false) => s.chars().map(|c| JsValue::Str(c.to_string())).collect(),
-                    (JsValue::Object(obj), _) => obj.borrow().iter().map(|(k, v)| if *is_in { JsValue::Str(k.clone()) } else { v.clone() }).collect(),
-                    _ => Vec::new(),
-                };
+                let items = es6::collect_iterable_items(&iter_val, *is_in);
                 let mut last = JsValue::Undefined;
                 for item in items {
                     self.tick()?;
@@ -483,4 +524,23 @@ impl JsVm {
         self.env_stack.pop();
         res
     }
+}
+
+pub(super) fn make_func_scope(func: &JsFunc, args: &[JsValue]) -> EnvRef {
+    let mut scope = HashMap::with_capacity(func.params.len() + 4);
+    for (i, p) in func.params.iter().enumerate() {
+        scope.insert(p.clone(), args.get(i).cloned().unwrap_or(JsValue::Undefined));
+    }
+    if let Some(ref rest_name) = func.rest_param {
+        let rest = if args.len() > func.params.len() {
+            args[func.params.len()..].to_vec()
+        } else {
+            Vec::new()
+        };
+        scope.insert(
+            rest_name.clone(),
+            JsValue::Array(Rc::new(RefCell::new(rest))),
+        );
+    }
+    Rc::new(RefCell::new(scope))
 }

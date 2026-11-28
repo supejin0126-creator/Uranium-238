@@ -1,9 +1,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use super::ast::{AssignOp, BinOp, Expr, TemplateExprPart, UnaryOp, UpdateOp};
+use super::ast::{AssignOp, BinOp, Expr, ObjectProp, TemplateExprPart, UnaryOp, UpdateOp};
 use super::builtins::{call_builtin_method, eval_builtin_member};
 use super::dom_bindings::{call_dom_method, eval_dom_member, set_dom_member};
+use super::es6;
 use super::fetch_api::new_headers_value;
 use super::promise::new_promise;
 use super::regex_lit::JsRegExpObj;
@@ -45,33 +46,80 @@ impl JsVm {
             Expr::Array(items) => {
                 let mut vec = Vec::with_capacity(items.len());
                 for it in items {
-                    vec.push(self.eval_expr(it, host)?);
+                    if let Expr::Spread(inner) = it {
+                        let sv = self.eval_expr(inner, host)?;
+                        es6::spread_into(&sv, &mut vec)?;
+                    } else {
+                        if vec.len() >= MAX_JS_ARRAY_LEN {
+                            return Err(format!("RangeError: Array length exceeds limit ({MAX_JS_ARRAY_LEN})"));
+                        }
+                        vec.push(self.eval_expr(it, host)?);
+                    }
                 }
                 Ok(JsValue::Array(Rc::new(RefCell::new(vec))))
             }
             Expr::Object(props) => {
                 let mut vec: Vec<(String, JsValue)> = Vec::with_capacity(props.len());
-                for (k, v_expr) in props {
-                    let v = self.eval_expr(v_expr, host)?;
-                    if let Some((_, existing)) = vec.iter_mut().find(|(ek, _)| ek == k) {
-                        *existing = v;
-                    } else {
-                        vec.push((k.clone(), v));
+                for prop in props {
+                    match prop {
+                        ObjectProp::KeyVal(k, v_expr) => {
+                            let v = self.eval_expr(v_expr, host)?;
+                            es6::set_obj_prop(&mut vec, k.clone(), v);
+                        }
+                        ObjectProp::Computed(k_expr, v_expr) => {
+                            let k = self.eval_expr(k_expr, host)?.to_js_string();
+                            let v = self.eval_expr(v_expr, host)?;
+                            es6::set_obj_prop(&mut vec, k, v);
+                        }
+                        ObjectProp::Spread(s_expr) => {
+                            let src = self.eval_expr(s_expr, host)?;
+                            es6::spread_object_into(&src, &mut vec);
+                        }
                     }
                 }
                 Ok(JsValue::Object(Rc::new(RefCell::new(vec))))
             }
+            Expr::Spread(_) => Err("SyntaxError: Unexpected spread syntax".to_owned()),
             Expr::Func {
                 name,
                 params,
+                rest_param,
                 body,
                 is_async,
+                is_arrow,
             } => {
-                let fid = self.alloc_func_with_async(params.clone(), body.clone(), *is_async);
+                let super_cls = if *is_arrow {
+                    self.super_class_stack.last().copied().flatten()
+                } else {
+                    None
+                };
+                let bound_this = if *is_arrow {
+                    Some(self.this_stack.last().cloned().unwrap_or(JsValue::Window))
+                } else {
+                    None
+                };
+                let fid = self.alloc_func_full(
+                    params.clone(),
+                    rest_param.clone(),
+                    body.clone(),
+                    *is_async,
+                    super_cls,
+                    bound_this,
+                );
                 if let Some(n) = name {
                     self.define_var(n.clone(), JsValue::Function(fid));
                 }
                 Ok(JsValue::Function(fid))
+            }
+            Expr::Class(def) => es6::define_class(self, def, false, host),
+            Expr::SuperCall(arg_exprs) => {
+                let args = self.eval_args(arg_exprs, host)?;
+                es6::eval_super_call(self, &args, host)
+            }
+            Expr::SuperMember(prop) => es6::eval_super_member(self, prop, host),
+            Expr::DestructAssign { target, value } => {
+                let rhs = self.eval_expr(value, host)?;
+                es6::eval_destruct_assign(self, target, rhs, host)
             }
             Expr::Await(_) => Err("SyntaxError: await is only valid inside async functions".to_owned()),
             Expr::Member { obj, prop, optional } => {
@@ -144,6 +192,9 @@ impl JsVm {
         if let Some(v) = eval_web_api_member(target, prop, host) {
             return Ok(v);
         }
+        if let Some(v) = es6::get_instance_or_class_prop(self, target, prop, host)? {
+            return Ok(v);
+        }
         if let JsValue::Object(map) = target {
             if let Some((_, v)) = map.borrow().iter().find(|(k, _)| k == prop) {
                 return Ok(v.clone());
@@ -177,7 +228,7 @@ impl JsVm {
         self.get_property(target, &key.to_js_string(), host)
     }
 
-    fn set_property_or_index(
+    pub(super) fn set_property_or_index(
         &mut self,
         target: &JsValue,
         prop: &str,
@@ -185,6 +236,9 @@ impl JsVm {
         host: &mut HostContext<'_>,
     ) -> Result<JsValue, String> {
         if set_dom_member(self, target, prop, val.clone(), host)? {
+            return Ok(val);
+        }
+        if es6::set_instance_or_class_prop(self, target, prop, val.clone(), host)? {
             return Ok(val);
         }
         match target {
@@ -231,44 +285,79 @@ impl JsVm {
         Ok(val)
     }
 
+    fn eval_args(
+        &mut self,
+        arg_exprs: &[Expr],
+        host: &mut HostContext<'_>,
+    ) -> Result<Vec<JsValue>, String> {
+        let mut args = Vec::with_capacity(arg_exprs.len());
+        for a in arg_exprs {
+            if let Expr::Spread(inner) = a {
+                let sv = self.eval_expr(inner, host)?;
+                es6::spread_into(&sv, &mut args)?;
+            } else {
+                args.push(self.eval_expr(a, host)?);
+            }
+        }
+        Ok(args)
+    }
+
     fn eval_new(
         &mut self,
         callee: &Expr,
         arg_exprs: &[Expr],
         host: &mut HostContext<'_>,
     ) -> Result<JsValue, String> {
-        let mut args = Vec::with_capacity(arg_exprs.len());
-        for a in arg_exprs {
-            args.push(self.eval_expr(a, host)?);
-        }
+        let args = self.eval_args(arg_exprs, host)?;
         let ctor_name = match callee {
             Expr::Ident(n) => Some(n.as_str()),
             Expr::Member { prop, .. } => Some(prop.as_str()),
             _ => None,
         };
-        match ctor_name {
-            Some("Promise") => Ok(new_promise(self, &args, host)),
-            Some("Headers") => Ok(new_headers_value(&args)),
-            Some("URL") => eval_url_new(&args, host.document_url),
-            Some("URLSearchParams") => Ok(eval_search_params_new(&args)),
-            Some("Event") => Ok(eval_event_new(&args, false)),
-            Some("CustomEvent") => Ok(eval_event_new(&args, true)),
-            Some("RegExp") => {
+        let c = self.eval_expr(callee, host)?;
+        match &c {
+            JsValue::Class(cid) => es6::construct_class(self, *cid, &args, host),
+            JsValue::Function(fid) => es6::construct_user_fn(self, *fid, &args, host),
+            JsValue::MapNamespace => es6::new_map(&args),
+            JsValue::SetNamespace => es6::new_set(&args),
+            JsValue::PromiseNamespace => Ok(new_promise(self, &args, host)),
+            JsValue::ArrayNamespace => {
+                let items = if args.len() == 1 {
+                    if let JsValue::Number(n) = args[0] {
+                        if !n.is_finite() || n < 0.0 || n.fract() != 0.0 || n > MAX_JS_ARRAY_LEN as f64 {
+                            return Err(format!("RangeError: Invalid array length ({n})"));
+                        }
+                        vec![JsValue::Undefined; n as usize]
+                    } else {
+                        args
+                    }
+                } else {
+                    args
+                };
+                Ok(JsValue::Array(Rc::new(RefCell::new(items))))
+            }
+            JsValue::ObjectNamespace => Ok(JsValue::Object(Rc::new(RefCell::new(Vec::new())))),
+            JsValue::GlobalFn("URL") => eval_url_new(&args, host.document_url),
+            JsValue::GlobalFn("URLSearchParams") => Ok(eval_search_params_new(&args)),
+            JsValue::GlobalFn("Event") => Ok(eval_event_new(&args, false)),
+            JsValue::GlobalFn("CustomEvent") => Ok(eval_event_new(&args, true)),
+            JsValue::GlobalFn("RegExp") => {
                 let pat = args.first().map(JsValue::to_js_string).unwrap_or_default();
                 let flags = args.get(1).map(JsValue::to_js_string).unwrap_or_default();
                 Ok(JsValue::RegExp(Rc::new(RefCell::new(JsRegExpObj::new(pat, flags)))))
             }
-            Some(err @ ("Error" | "TypeError" | "RangeError" | "SyntaxError")) => {
-                let msg = args.first().map(JsValue::to_js_string).unwrap_or_default();
-                Ok(JsValue::Object(Rc::new(RefCell::new(vec![
-                    ("name".to_owned(), JsValue::Str(err.to_owned())),
-                    ("message".to_owned(), JsValue::Str(msg)),
-                ]))))
-            }
-            _ => {
-                let c = self.eval_expr(callee, host)?;
-                self.invoke_callable(&c, JsValue::Undefined, &args, host)
-            }
+            JsValue::Undefined => match ctor_name {
+                Some("Headers") => Ok(new_headers_value(&args)),
+                Some(err @ ("Error" | "TypeError" | "RangeError" | "SyntaxError")) => {
+                    let msg = args.first().map(JsValue::to_js_string).unwrap_or_default();
+                    Ok(JsValue::Object(Rc::new(RefCell::new(vec![
+                        ("name".to_owned(), JsValue::Str(err.to_owned())),
+                        ("message".to_owned(), JsValue::Str(msg)),
+                    ]))))
+                }
+                _ => Err("TypeError: Constructor is not a function".to_owned()),
+            },
+            _ => self.invoke_callable(&c, JsValue::Undefined, &args, host),
         }
     }
 
@@ -278,6 +367,10 @@ impl JsVm {
         arg_exprs: &[Expr],
         host: &mut HostContext<'_>,
     ) -> Result<JsValue, String> {
+        if let Expr::SuperMember(prop) = callee {
+            let args = self.eval_args(arg_exprs, host)?;
+            return es6::call_super_method(self, prop, &args, host);
+        }
         if let Expr::Member {
             obj,
             prop,
@@ -288,10 +381,7 @@ impl JsVm {
             if *optional && receiver.is_nullish() {
                 return Ok(JsValue::Undefined);
             }
-            let mut args = Vec::with_capacity(arg_exprs.len());
-            for a in arg_exprs {
-                args.push(self.eval_expr(a, host)?);
-            }
+            let args = self.eval_args(arg_exprs, host)?;
             if let Some(res) = call_dom_method(self, &receiver, prop, &args, host)? {
                 return Ok(res);
             }
@@ -301,10 +391,7 @@ impl JsVm {
             let prop_val = self.get_property(&receiver, prop, host)?;
             return self.invoke_callable(&prop_val, receiver, &args, host);
         }
-        let mut args = Vec::with_capacity(arg_exprs.len());
-        for a in arg_exprs {
-            args.push(self.eval_expr(a, host)?);
-        }
+        let args = self.eval_args(arg_exprs, host)?;
         let c = self.eval_expr(callee, host)?;
         self.invoke_callable(&c, JsValue::Document, &args, host)
     }
@@ -356,7 +443,7 @@ impl JsVm {
         self.write_target(target, final_val, host)
     }
 
-    fn write_target(
+    pub(super) fn write_target(
         &mut self,
         target: &Expr,
         val: JsValue,
@@ -376,6 +463,7 @@ impl JsVm {
                 let key = self.eval_expr(index, host)?.to_js_string();
                 self.set_property_or_index(&recv, &key, val, host)
             }
+            Expr::SuperMember(prop) => es6::set_super_member(self, prop, val, host),
             _ => Err("ReferenceError: Invalid left-hand side in assignment".to_owned()),
         }
     }
@@ -413,6 +501,10 @@ impl JsVm {
             _ => {}
         }
         let r = self.eval_expr(right, host)?;
-        eval_binary_eager(op, &l, &r)
+        match op {
+            BinOp::In => Ok(JsValue::Bool(es6::eval_in_op(self, &l, &r))),
+            BinOp::Instanceof => Ok(JsValue::Bool(es6::eval_instanceof(self, &l, &r)?)),
+            _ => eval_binary_eager(op, &l, &r),
+        }
     }
 }

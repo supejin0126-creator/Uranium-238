@@ -143,6 +143,7 @@ pub fn eval_builtin_member(
             }
         }
         JsValue::Response(_) => Ok(eval_response_member(target, prop)),
+        JsValue::Map(_) | JsValue::Set(_) => Ok(super::es6::eval_collection_member(target, prop)),
         _ => Ok(None),
     }
 }
@@ -284,11 +285,14 @@ pub fn call_builtin_method(
         JsValue::RegExp(rx) => Ok(call_regexp_method(rx, method, args)),
         JsValue::Str(s) => call_string_method(s, method, args),
         JsValue::Array(arr) => call_array_method(vm, Rc::clone(arr), method, args, host),
+        JsValue::Map(_) | JsValue::Set(_) => {
+            super::es6::call_collection_method(vm, receiver, method, args, host)
+        }
         _ => {
             if let Some(v) = call_web_api_method(receiver, method, args) {
                 return Ok(Some(v));
             }
-            call_async_or_static_method(vm, receiver, method, args)
+            call_async_or_static_method(vm, receiver, method, args, host)
         }
     }
 }

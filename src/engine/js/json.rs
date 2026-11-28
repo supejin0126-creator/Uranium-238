@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use super::ast::{Expr, UnaryOp};
+use super::ast::{Expr, ObjectProp, UnaryOp};
 use super::value::{JsValue, MAX_JS_CALL_DEPTH, MAX_JS_STRING_BYTES};
 
 pub fn json_stringify(val: &JsValue) -> Result<String, String> {
@@ -33,9 +33,11 @@ fn json_stringify_into(
         ));
     }
     match val {
-        JsValue::Null | JsValue::Undefined | JsValue::Function(_) | JsValue::GlobalFn(_) => {
-            json_push_str(out, "null")
-        }
+        JsValue::Null
+        | JsValue::Undefined
+        | JsValue::Function(_)
+        | JsValue::Class(_)
+        | JsValue::GlobalFn(_) => json_push_str(out, "null"),
         JsValue::Bool(b) => json_push_str(out, if *b { "true" } else { "false" }),
         JsValue::Number(n) => {
             if n.is_finite() {
@@ -81,31 +83,49 @@ fn json_stringify_into(
         }
         JsValue::Object(obj) => {
             let ptr = Rc::as_ptr(obj) as usize;
-            if seen.contains(&ptr) {
-                return Err("TypeError: Converting circular structure to JSON".to_owned());
-            }
-            seen.push(ptr);
-            json_push_str(out, "{")?;
             let props = obj.borrow().clone();
-            let mut first = true;
-            for (k, v) in props {
-                if matches!(v, JsValue::Undefined | JsValue::Function(_)) {
-                    continue;
-                }
-                if !first {
-                    json_push_str(out, ",")?;
-                }
-                first = false;
-                json_stringify_into(&JsValue::Str(k), out, seen, depth + 1)?;
-                json_push_str(out, ":")?;
-                json_stringify_into(&v, out, seen, depth + 1)?;
-            }
-            json_push_str(out, "}")?;
-            seen.pop();
-            Ok(())
+            stringify_kv_pairs(ptr, props, out, seen, depth)
+        }
+        JsValue::Instance(inst) => {
+            let ptr = Rc::as_ptr(inst) as usize;
+            let props = inst.borrow().fields.clone();
+            stringify_kv_pairs(ptr, props, out, seen, depth)
         }
         _ => json_push_str(out, "{}"),
     }
+}
+
+fn stringify_kv_pairs(
+    ptr: usize,
+    props: Vec<(String, JsValue)>,
+    out: &mut String,
+    seen: &mut Vec<usize>,
+    depth: usize,
+) -> Result<(), String> {
+    if seen.contains(&ptr) {
+        return Err("TypeError: Converting circular structure to JSON".to_owned());
+    }
+    seen.push(ptr);
+    json_push_str(out, "{")?;
+    let mut first = true;
+    for (k, v) in props {
+        if matches!(
+            v,
+            JsValue::Undefined | JsValue::Function(_) | JsValue::Class(_)
+        ) {
+            continue;
+        }
+        if !first {
+            json_push_str(out, ",")?;
+        }
+        first = false;
+        json_stringify_into(&JsValue::Str(k), out, seen, depth + 1)?;
+        json_push_str(out, ":")?;
+        json_stringify_into(&v, out, seen, depth + 1)?;
+    }
+    json_push_str(out, "}")?;
+    seen.pop();
+    Ok(())
 }
 
 pub fn json_parse(src: &str) -> Result<JsValue, String> {
@@ -148,8 +168,11 @@ fn eval_json_expr(expr: &Expr, depth: usize) -> Result<JsValue, String> {
         }
         Expr::Object(props) => {
             let mut out = Vec::with_capacity(props.len());
-            for (k, v) in props {
-                out.push((k.clone(), eval_json_expr(v, depth + 1)?));
+            for prop in props {
+                match prop {
+                    ObjectProp::KeyVal(k, v) => out.push((k.clone(), eval_json_expr(v, depth + 1)?)),
+                    _ => return Err("SyntaxError: Invalid JSON value".to_owned()),
+                }
             }
             Ok(JsValue::Object(Rc::new(RefCell::new(out))))
         }

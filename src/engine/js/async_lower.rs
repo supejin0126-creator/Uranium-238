@@ -1,5 +1,51 @@
-use super::ast::{AssignOp, Expr, Stmt, TemplateExprPart, UnaryOp};
-use super::async_lower_expr::lower_expr_into;
+use super::ast::{
+    AssignOp, AssignTarget, ClassDef, Expr, ObjPatKey, ObjectProp, Stmt, TemplateExprPart, UnaryOp,
+};
+use super::async_lower_expr::{lower_class_def_into, lower_expr_into};
+
+pub fn class_def_contains_await(def: &ClassDef) -> bool {
+    def.super_class.as_deref().is_some_and(expr_contains_await)
+        || def
+            .fields
+            .iter()
+            .any(|f| f.is_static && f.init.as_ref().is_some_and(expr_contains_await))
+}
+
+pub fn assign_target_contains_await(target: &AssignTarget) -> bool {
+    match target {
+        AssignTarget::Expr(e) => expr_contains_await(e),
+        AssignTarget::Array { items, rest } => {
+            items.iter().flatten().any(|(t, d)| {
+                assign_target_contains_await(t) || d.as_ref().is_some_and(expr_contains_await)
+            }) || rest.as_deref().is_some_and(assign_target_contains_await)
+        }
+        AssignTarget::Object { props, rest } => {
+            props.iter().any(|(k, t, d)| {
+                matches!(k, ObjPatKey::Computed(ke) if expr_contains_await(ke))
+                    || assign_target_contains_await(t)
+                    || d.as_ref().is_some_and(expr_contains_await)
+            }) || rest.as_deref().is_some_and(assign_target_contains_await)
+        }
+    }
+}
+
+fn assign_target_has_closure(target: &AssignTarget) -> bool {
+    match target {
+        AssignTarget::Expr(e) => expr_has_closure(e),
+        AssignTarget::Array { items, rest } => {
+            items.iter().flatten().any(|(t, d)| {
+                assign_target_has_closure(t) || d.as_ref().is_some_and(expr_has_closure)
+            }) || rest.as_deref().is_some_and(assign_target_has_closure)
+        }
+        AssignTarget::Object { props, rest } => {
+            props.iter().any(|(k, t, d)| {
+                matches!(k, ObjPatKey::Computed(ke) if expr_has_closure(ke))
+                    || assign_target_has_closure(t)
+                    || d.as_ref().is_some_and(expr_has_closure)
+            }) || rest.as_deref().is_some_and(assign_target_has_closure)
+        }
+    }
+}
 
 pub fn stmts_contain_await(stmts: &[Stmt]) -> bool {
     stmts.iter().any(stmt_contains_await)
@@ -8,6 +54,7 @@ pub fn stmts_contain_await(stmts: &[Stmt]) -> bool {
 pub fn stmt_contains_await(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::Empty | Stmt::Break | Stmt::Continue | Stmt::FuncDecl { .. } => false,
+        Stmt::ClassDecl(def) => class_def_contains_await(def),
         Stmt::Block(s) => stmts_contain_await(s),
         Stmt::VarDecl { decls } => decls
             .iter()
@@ -70,13 +117,23 @@ pub fn expr_contains_await(expr: &Expr) -> bool {
         | Expr::This
         | Expr::Ident(_)
         | Expr::Regex { .. }
-        | Expr::Func { .. } => false,
+        | Expr::Func { .. }
+        | Expr::SuperMember(_) => false,
+        Expr::Class(def) => class_def_contains_await(def),
+        Expr::Spread(e) => expr_contains_await(e),
+        Expr::SuperCall(args) => args.iter().any(expr_contains_await),
+        Expr::DestructAssign { target, value } => {
+            assign_target_contains_await(target) || expr_contains_await(value)
+        }
         Expr::Template(parts) => parts.iter().any(|p| match p {
             TemplateExprPart::Lit(_) => false,
             TemplateExprPart::Expr(e) => expr_contains_await(e),
         }),
         Expr::Array(items) => items.iter().any(expr_contains_await),
-        Expr::Object(props) => props.iter().any(|(_, v)| expr_contains_await(v)),
+        Expr::Object(props) => props.iter().any(|p| match p {
+            ObjectProp::KeyVal(_, v) | ObjectProp::Spread(v) => expr_contains_await(v),
+            ObjectProp::Computed(k, v) => expr_contains_await(k) || expr_contains_await(v),
+        }),
         Expr::Member { obj, .. } => expr_contains_await(obj),
         Expr::Index { obj, index, .. } => expr_contains_await(obj) || expr_contains_await(index),
         Expr::Call { callee, args } | Expr::New { callee, args } => {
@@ -103,7 +160,7 @@ pub fn expr_contains_await(expr: &Expr) -> bool {
 pub fn stmt_has_closure(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::Empty | Stmt::Break | Stmt::Continue => false,
-        Stmt::FuncDecl { .. } => true,
+        Stmt::FuncDecl { .. } | Stmt::ClassDecl(_) => true,
         Stmt::Block(s) => s.iter().any(stmt_has_closure),
         Stmt::VarDecl { decls } => decls
             .iter()
@@ -158,7 +215,7 @@ pub fn stmt_has_closure(stmt: &Stmt) -> bool {
 
 fn expr_has_closure(expr: &Expr) -> bool {
     match expr {
-        Expr::Func { .. } => true,
+        Expr::Func { .. } | Expr::Class(_) => true,
         Expr::Number(_)
         | Expr::Str(_)
         | Expr::Bool(_)
@@ -166,15 +223,23 @@ fn expr_has_closure(expr: &Expr) -> bool {
         | Expr::Undefined
         | Expr::This
         | Expr::Ident(_)
-        | Expr::Regex { .. } => false,
-        Expr::Await(e) | Expr::Unary { expr: e, .. } | Expr::Member { obj: e, .. } => {
+        | Expr::Regex { .. }
+        | Expr::SuperMember(_) => false,
+        Expr::Await(e) | Expr::Unary { expr: e, .. } | Expr::Member { obj: e, .. } | Expr::Spread(e) => {
             expr_has_closure(e)
+        }
+        Expr::SuperCall(args) => args.iter().any(expr_has_closure),
+        Expr::DestructAssign { target, value } => {
+            assign_target_has_closure(target) || expr_has_closure(value)
         }
         Expr::Update { target, .. } => expr_has_closure(target),
         Expr::Index { obj, index, .. } => expr_has_closure(obj) || expr_has_closure(index),
         Expr::Template(parts) => parts.iter().any(|p| matches!(p, TemplateExprPart::Expr(e) if expr_has_closure(e))),
         Expr::Array(items) => items.iter().any(expr_has_closure),
-        Expr::Object(props) => props.iter().any(|(_, v)| expr_has_closure(v)),
+        Expr::Object(props) => props.iter().any(|p| match p {
+            ObjectProp::KeyVal(_, v) | ObjectProp::Spread(v) => expr_has_closure(v),
+            ObjectProp::Computed(k, v) => expr_has_closure(k) || expr_has_closure(v),
+        }),
         Expr::Call { callee, args } | Expr::New { callee, args } => {
             expr_has_closure(callee) || args.iter().any(expr_has_closure)
         }
@@ -491,6 +556,10 @@ fn lower_one_stmt(stmt: &Stmt, out: &mut Vec<Stmt>, seq: &mut usize) {
             catch_body: catch_body.as_ref().map(|c| lower_stmt_list(c, seq)),
             finally_body: finally_body.as_ref().map(|f| lower_stmt_list(f, seq)),
         }),
+        Stmt::ClassDecl(def) => {
+            let clean = lower_class_def_into(def, out, seq);
+            out.push(Stmt::ClassDecl(Box::new(clean)));
+        }
         Stmt::Empty | Stmt::Break | Stmt::Continue | Stmt::FuncDecl { .. } | Stmt::Return(None) => {
             out.push(stmt.clone());
         }

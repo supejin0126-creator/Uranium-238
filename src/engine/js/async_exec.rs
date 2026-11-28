@@ -10,7 +10,7 @@ use super::promise::{
     PromiseReaction,
 };
 use super::value::{EnvRef, HostContext, JsFunc, JsValue, MAX_JS_CALL_DEPTH, MAX_JS_STEPS};
-use super::vm::JsVm;
+use super::vm::{make_func_scope, JsVm};
 
 #[derive(Debug, Clone)]
 pub(super) enum ExecFlow {
@@ -84,6 +84,7 @@ pub struct AsyncTask {
     pub(super) frames: Vec<AsyncFrame>,
     env_stack: Vec<EnvRef>,
     this_val: JsValue,
+    super_class: Option<usize>,
     result_promise: usize,
     pub(super) flow: ExecFlow,
     await_target: Option<String>,
@@ -97,12 +98,9 @@ pub fn start_async_func(
     args: &[JsValue],
     host: &mut HostContext<'_>,
 ) -> Result<JsValue, String> {
-    let mut scope = HashMap::with_capacity(func.params.len() + 4);
-    for (i, p) in func.params.iter().enumerate() {
-        scope.insert(p.clone(), args.get(i).cloned().unwrap_or(JsValue::Undefined));
-    }
+    let scope = make_func_scope(&func, args);
     let mut env_stack = func.captured_env;
-    env_stack.push(Rc::new(RefCell::new(scope)));
+    env_stack.push(scope);
 
     let lowered = lower_async_stmts(&func.body);
     let result_promise = alloc_pending_promise(vm);
@@ -116,6 +114,7 @@ pub fn start_async_func(
         }],
         env_stack,
         this_val,
+        super_class: func.super_class,
         result_promise,
         flow: ExecFlow::Normal,
         await_target: None,
@@ -159,11 +158,13 @@ fn drive_async_task(vm: &mut JsVm, task_id: usize, host: &mut HostContext<'_>) {
     let saved_depth = vm.call_depth;
     vm.call_depth = task.base_call_depth.min(MAX_JS_CALL_DEPTH);
     vm.this_stack.push(task.this_val.clone());
+    vm.super_class_stack.push(task.super_class);
     std::mem::swap(&mut vm.env_stack, &mut task.env_stack);
 
     let suspended_on_pid = step_frames(vm, &mut task, host);
 
     std::mem::swap(&mut vm.env_stack, &mut task.env_stack);
+    vm.super_class_stack.pop();
     vm.this_stack.pop();
     vm.call_depth = saved_depth;
 
@@ -278,8 +279,22 @@ fn step_top_frame(
             if !*hoisted {
                 *hoisted = true;
                 for s in stmts.iter() {
-                    if let Stmt::FuncDecl { name, params, body, is_async } = s {
-                        let fid = vm.alloc_func_with_async(params.clone(), body.clone(), *is_async);
+                    if let Stmt::FuncDecl {
+                        name,
+                        params,
+                        rest_param,
+                        body,
+                        is_async,
+                    } = s
+                    {
+                        let fid = vm.alloc_func_full(
+                            params.clone(),
+                            rest_param.clone(),
+                            body.clone(),
+                            *is_async,
+                            None,
+                            None,
+                        );
                         vm.define_var(name.clone(), JsValue::Function(fid));
                     }
                 }
@@ -512,7 +527,7 @@ fn dispatch_block_stmt(
         }
         Stmt::ForOf { var_name, iterable, body, is_in } => {
             let iter_val = vm.eval_expr(&iterable, host)?;
-            let items = collect_iterable_items(&iter_val, is_in);
+            let items = super::es6::collect_iterable_items(&iter_val, is_in);
             Ok(StepAct::Push(
                 Box::new(AsyncFrame::ForOf { var_name, items, idx: 0, body, has_iter_scope: false }),
                 None,
@@ -532,20 +547,6 @@ fn dispatch_block_stmt(
             ))
         }
         _ => unreachable!(),
-    }
-}
-
-fn collect_iterable_items(iter_val: &JsValue, is_in: bool) -> Vec<JsValue> {
-    match (iter_val, is_in) {
-        (JsValue::Array(arr), false) => arr.borrow().clone(),
-        (JsValue::Array(arr), true) => (0..arr.borrow().len()).map(|i| JsValue::Str(i.to_string())).collect(),
-        (JsValue::Str(s), false) => s.chars().map(|c| JsValue::Str(c.to_string())).collect(),
-        (JsValue::Object(obj), _) => obj
-            .borrow()
-            .iter()
-            .map(|(k, v)| if is_in { JsValue::Str(k.clone()) } else { v.clone() })
-            .collect(),
-        _ => Vec::new(),
     }
 }
 

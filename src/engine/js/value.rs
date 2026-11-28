@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use super::ast::{BinOp, Stmt};
+use super::ast::{BinOp, Expr, Stmt};
 use super::fetch_api::JsResponseObj;
 use super::regex_lit::JsRegExpObj;
 use super::web_apis::JsUrlObj;
@@ -45,9 +45,35 @@ pub struct JsEventObj {
 #[derive(Debug, Clone)]
 pub struct JsFunc {
     pub params: Vec<String>,
+    pub rest_param: Option<String>,
     pub body: Vec<Stmt>,
     pub captured_env: Vec<EnvRef>,
     pub is_async: bool,
+    pub super_class: Option<usize>,
+    pub bound_this: Option<JsValue>,
+}
+
+#[derive(Debug, Clone)]
+pub struct JsClass {
+    pub name: String,
+    pub super_class: Option<usize>,
+    pub constructor_fid: Option<usize>,
+    pub methods: Vec<(String, usize)>,
+    pub getters: Vec<(String, usize)>,
+    pub setters: Vec<(String, usize)>,
+    pub static_methods: Vec<(String, usize)>,
+    pub static_getters: Vec<(String, usize)>,
+    pub static_setters: Vec<(String, usize)>,
+    pub static_fields: Vec<(String, JsValue)>,
+    pub instance_fields: Vec<(String, Option<Expr>)>,
+    pub captured_env: Vec<EnvRef>,
+}
+
+#[derive(Debug, Clone)]
+pub struct JsInstance {
+    pub class_id: Option<usize>,
+    pub ctor_fid: Option<usize>,
+    pub fields: Vec<(String, JsValue)>,
 }
 
 #[derive(Debug, Clone)]
@@ -60,6 +86,12 @@ pub enum JsValue {
     Array(Rc<RefCell<Vec<JsValue>>>),
     Object(Rc<RefCell<Vec<(String, JsValue)>>>),
     Function(usize),
+    Class(usize),
+    Instance(Rc<RefCell<JsInstance>>),
+    Map(Rc<RefCell<Vec<(JsValue, JsValue)>>>),
+    Set(Rc<RefCell<Vec<JsValue>>>),
+    MapNamespace,
+    SetNamespace,
     GlobalFn(&'static str),
     Document,
     Window,
@@ -171,13 +203,18 @@ impl JsValue {
                 seen.pop();
                 out
             }
-            Self::Object(_) => "[object Object]".to_owned(),
+            Self::Object(_) | Self::Instance(_) => "[object Object]".to_owned(),
+            Self::Map(_) => "[object Map]".to_owned(),
+            Self::Set(_) => "[object Set]".to_owned(),
             Self::Function(_)
+            | Self::Class(_)
             | Self::GlobalFn(_)
             | Self::PromiseResolver(_, _)
             | Self::PromiseNamespace
             | Self::ArrayNamespace
             | Self::ObjectNamespace
+            | Self::MapNamespace
+            | Self::SetNamespace
             | Self::Date => "function() { [code] }".to_owned(),
             Self::Document => "[object HTMLDocument]".to_owned(),
             Self::Window => "[object Window]".to_owned(),
@@ -211,11 +248,14 @@ impl JsValue {
             Self::Number(_) => "number",
             Self::Str(_) => "string",
             Self::Function(_)
+            | Self::Class(_)
             | Self::GlobalFn(_)
             | Self::PromiseResolver(_, _)
             | Self::PromiseNamespace
             | Self::ArrayNamespace
             | Self::ObjectNamespace
+            | Self::MapNamespace
+            | Self::SetNamespace
             | Self::Date => "function",
             _ => "object",
         }
@@ -230,10 +270,19 @@ impl JsValue {
             (Self::Element(a), Self::Element(b)) => a == b,
             (Self::Document, Self::Document) | (Self::Window, Self::Window) => true,
             (Self::Function(a), Self::Function(b)) => a == b,
+            (Self::Class(a), Self::Class(b)) => a == b,
+            (Self::MapNamespace, Self::MapNamespace)
+            | (Self::SetNamespace, Self::SetNamespace)
+            | (Self::ArrayNamespace, Self::ArrayNamespace)
+            | (Self::ObjectNamespace, Self::ObjectNamespace)
+            | (Self::PromiseNamespace, Self::PromiseNamespace) => true,
             (Self::Promise(a), Self::Promise(b)) => a == b,
             (Self::PromiseResolver(a1, b1), Self::PromiseResolver(a2, b2)) => a1 == a2 && b1 == b2,
             (Self::Array(a), Self::Array(b)) => Rc::ptr_eq(a, b),
             (Self::Object(a), Self::Object(b)) => Rc::ptr_eq(a, b),
+            (Self::Instance(a), Self::Instance(b)) => Rc::ptr_eq(a, b),
+            (Self::Map(a), Self::Map(b)) => Rc::ptr_eq(a, b),
+            (Self::Set(a), Self::Set(b)) => Rc::ptr_eq(a, b),
             (Self::Response(a), Self::Response(b)) => Rc::ptr_eq(a, b),
             (Self::Headers(a), Self::Headers(b)) => Rc::ptr_eq(a, b),
             (Self::RegExp(a), Self::RegExp(b)) => Rc::ptr_eq(a, b),

@@ -1,15 +1,24 @@
-use super::ast::{AssignOp, BinOp, Expr, Stmt, TemplateExprPart, UnaryOp};
-use super::async_lower::{bind_tmp, expr_contains_await, fresh_tmp};
+use super::ast::{
+    AssignOp, AssignTarget, BinOp, ClassDef, ClassField, Expr, ObjPatKey, ObjectProp, Stmt,
+    TemplateExprPart, UnaryOp,
+};
+use super::async_lower::{
+    assign_target_contains_await, bind_tmp, class_def_contains_await, expr_contains_await,
+    fresh_tmp,
+};
 
 pub(super) fn lower_expr_list(exprs: &[Expr], out: &mut Vec<Stmt>, seq: &mut usize) -> Vec<Expr> {
     let last_await = exprs.iter().rposition(expr_contains_await);
     let mut lowered = Vec::with_capacity(exprs.len());
     for (i, e) in exprs.iter().enumerate() {
-        let ce = lower_expr_into(e, out, seq);
-        if last_await.is_some_and(|la| i < la) {
-            lowered.push(bind_tmp(out, ce, seq));
+        let needs_tmp = last_await.is_some_and(|la| i < la);
+        if let Expr::Spread(inner) = e {
+            let ce = lower_expr_into(inner, out, seq);
+            let inner_expr = if needs_tmp { bind_tmp(out, ce, seq) } else { ce };
+            lowered.push(Expr::Spread(Box::new(inner_expr)));
         } else {
-            lowered.push(ce);
+            let ce = lower_expr_into(e, out, seq);
+            lowered.push(if needs_tmp { bind_tmp(out, ce, seq) } else { ce });
         }
     }
     lowered
@@ -47,16 +56,19 @@ pub(super) fn lower_expr_into(expr: &Expr, out: &mut Vec<Stmt>, seq: &mut usize)
             Expr::Template(new_parts)
         }
         Expr::Array(items) => Expr::Array(lower_expr_list(items, out, seq)),
-        Expr::Object(props) => {
-            let exprs: Vec<Expr> = props.iter().map(|(_, v)| v.clone()).collect();
-            let lowered = lower_expr_list(&exprs, out, seq);
-            Expr::Object(
-                props
-                    .iter()
-                    .map(|(k, _)| k.clone())
-                    .zip(lowered)
-                    .collect(),
-            )
+        Expr::Object(props) => lower_object_props(props, out, seq),
+        Expr::Spread(inner) => Expr::Spread(Box::new(lower_expr_into(inner, out, seq))),
+        Expr::Class(def) => Expr::Class(Box::new(lower_class_def_into(def, out, seq))),
+        Expr::SuperCall(args) => Expr::SuperCall(lower_expr_list(args, out, seq)),
+        Expr::DestructAssign { target, value } => {
+            if !assign_target_contains_await(target) {
+                Expr::DestructAssign {
+                    target: target.clone(),
+                    value: Box::new(lower_expr_into(value, out, seq)),
+                }
+            } else {
+                lower_destruct_assign_into(target, value, out, seq)
+            }
         }
         Expr::Member { obj, prop, optional } => Expr::Member {
             obj: Box::new(lower_expr_into(obj, out, seq)),
@@ -110,8 +122,219 @@ pub(super) fn lower_expr_into(expr: &Expr, out: &mut Vec<Stmt>, seq: &mut usize)
         | Expr::This
         | Expr::Ident(_)
         | Expr::Regex { .. }
-        | Expr::Func { .. } => expr.clone(),
+        | Expr::Func { .. }
+        | Expr::SuperMember(_) => expr.clone(),
     }
+}
+
+fn lower_object_props(props: &[ObjectProp], out: &mut Vec<Stmt>, seq: &mut usize) -> Expr {
+    let mut flat = Vec::with_capacity(props.len());
+    for p in props {
+        match p {
+            ObjectProp::KeyVal(_, v) | ObjectProp::Spread(v) => flat.push(v.clone()),
+            ObjectProp::Computed(k, v) => {
+                flat.push(k.clone());
+                flat.push(v.clone());
+            }
+        }
+    }
+    let mut it = lower_expr_list(&flat, out, seq).into_iter();
+    let rebuilt = props
+        .iter()
+        .map(|p| match p {
+            ObjectProp::KeyVal(k, _) => ObjectProp::KeyVal(k.clone(), it.next().unwrap()),
+            ObjectProp::Spread(_) => ObjectProp::Spread(it.next().unwrap()),
+            ObjectProp::Computed(_, _) => ObjectProp::Computed(it.next().unwrap(), it.next().unwrap()),
+        })
+        .collect();
+    Expr::Object(rebuilt)
+}
+
+pub(super) fn lower_class_def_into(
+    def: &ClassDef,
+    out: &mut Vec<Stmt>,
+    seq: &mut usize,
+) -> ClassDef {
+    if !class_def_contains_await(def) {
+        return def.clone();
+    }
+    let has_static_await = def
+        .fields
+        .iter()
+        .any(|f| f.is_static && f.init.as_ref().is_some_and(expr_contains_await));
+    let super_class = def.super_class.as_ref().map(|sc| {
+        let ce = lower_expr_into(sc, out, seq);
+        Box::new(if has_static_await {
+            bind_tmp(out, ce, seq)
+        } else {
+            ce
+        })
+    });
+    let last_static = def
+        .fields
+        .iter()
+        .rposition(|f| f.is_static && f.init.as_ref().is_some_and(expr_contains_await));
+    let fields = def
+        .fields
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            if !f.is_static {
+                return f.clone();
+            }
+            let init = f.init.as_ref().map(|e| {
+                let ce = lower_expr_into(e, out, seq);
+                if last_static.is_some_and(|la| i < la) {
+                    bind_tmp(out, ce, seq)
+                } else {
+                    ce
+                }
+            });
+            ClassField {
+                name: f.name.clone(),
+                init,
+                is_static: true,
+            }
+        })
+        .collect();
+    ClassDef {
+        name: def.name.clone(),
+        super_class,
+        constructor: def.constructor.clone(),
+        methods: def.methods.clone(),
+        fields,
+    }
+}
+
+fn lower_destruct_assign_into(
+    target: &AssignTarget,
+    value: &Expr,
+    out: &mut Vec<Stmt>,
+    seq: &mut usize,
+) -> Expr {
+    let clean_val = lower_expr_into(value, out, seq);
+    let rhs_tmp = bind_tmp(out, clean_val, seq);
+    emit_assign_target_stmts(target, rhs_tmp.clone(), out, seq);
+    rhs_tmp
+}
+
+fn emit_assign_target_stmts(
+    target: &AssignTarget,
+    val_expr: Expr,
+    out: &mut Vec<Stmt>,
+    seq: &mut usize,
+) {
+    match target {
+        AssignTarget::Expr(lhs) => {
+            let clean_assign = lower_assign_expr(AssignOp::Assign, lhs, &val_expr, out, seq);
+            out.push(Stmt::Expr(clean_assign));
+        }
+        AssignTarget::Array { items, rest } => {
+            let arr_tmp = bind_tmp(out, Expr::Array(vec![Expr::Spread(Box::new(val_expr))]), seq);
+            for (idx, entry) in items.iter().enumerate() {
+                let Some((sub, def_opt)) = entry else {
+                    continue;
+                };
+                let elem = Expr::Index {
+                    obj: Box::new(arr_tmp.clone()),
+                    index: Box::new(Expr::Number(idx as f64)),
+                    optional: false,
+                };
+                let v = lower_target_default(elem, def_opt.as_ref(), out, seq);
+                emit_assign_target_stmts(sub, v, out, seq);
+            }
+            if let Some(rest_t) = rest {
+                let slice_call = Expr::Call {
+                    callee: Box::new(Expr::Member {
+                        obj: Box::new(arr_tmp),
+                        prop: "slice".to_owned(),
+                        optional: false,
+                    }),
+                    args: vec![Expr::Number(items.len() as f64)],
+                };
+                emit_assign_target_stmts(rest_t, slice_call, out, seq);
+            }
+        }
+        AssignTarget::Object { props, rest } => {
+            let obj_tmp = bind_tmp(out, val_expr, seq);
+            let mut excluded = Vec::with_capacity(props.len());
+            for (key, sub, def_opt) in props {
+                let access = match key {
+                    ObjPatKey::Named(k) => {
+                        excluded.push(Expr::Str(k.clone()));
+                        Expr::Member {
+                            obj: Box::new(obj_tmp.clone()),
+                            prop: k.clone(),
+                            optional: false,
+                        }
+                    }
+                    ObjPatKey::Computed(ke) => {
+                        let ck = lower_expr_into(ke, out, seq);
+                        let kt = bind_tmp(out, ck, seq);
+                        excluded.push(kt.clone());
+                        Expr::Index {
+                            obj: Box::new(obj_tmp.clone()),
+                            index: Box::new(kt),
+                            optional: false,
+                        }
+                    }
+                };
+                let v = lower_target_default(access, def_opt.as_ref(), out, seq);
+                emit_assign_target_stmts(sub, v, out, seq);
+            }
+            if let Some(rest_t) = rest {
+                let mut r_args = Vec::with_capacity(1 + excluded.len());
+                r_args.push(obj_tmp);
+                r_args.extend(excluded);
+                let rest_call = Expr::Call {
+                    callee: Box::new(Expr::Ident("__twfwb_obj_rest".to_owned())),
+                    args: r_args,
+                };
+                emit_assign_target_stmts(rest_t, rest_call, out, seq);
+            }
+        }
+    }
+}
+
+fn lower_target_default(
+    access: Expr,
+    def_opt: Option<&Expr>,
+    out: &mut Vec<Stmt>,
+    seq: &mut usize,
+) -> Expr {
+    let Some(def) = def_opt else {
+        return access;
+    };
+    if !expr_contains_await(def) {
+        let vt = bind_tmp(out, access, seq);
+        return Expr::Ternary {
+            cond: Box::new(Expr::Binary {
+                op: BinOp::StrictEq,
+                left: Box::new(vt.clone()),
+                right: Box::new(Expr::Undefined),
+            }),
+            then_expr: Box::new(def.clone()),
+            else_expr: Box::new(vt),
+        };
+    }
+    let vt = bind_tmp(out, access, seq);
+    let mut def_stmts = Vec::new();
+    let cd = lower_expr_into(def, &mut def_stmts, seq);
+    def_stmts.push(Stmt::Expr(Expr::Assign {
+        op: AssignOp::Assign,
+        target: Box::new(vt.clone()),
+        value: Box::new(cd),
+    }));
+    out.push(Stmt::If {
+        cond: Expr::Binary {
+            op: BinOp::StrictEq,
+            left: Box::new(vt.clone()),
+            right: Box::new(Expr::Undefined),
+        },
+        then_branch: Box::new(Stmt::Block(def_stmts)),
+        else_branch: None,
+    });
+    vt
 }
 
 fn lower_binary_expr(

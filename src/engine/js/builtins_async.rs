@@ -3,8 +3,9 @@ use std::rc::Rc;
 
 use super::builtins::call_builtin_global;
 use super::dom_viewport::{call_window_method, filter_callable_arg};
+use super::es6;
 use super::fetch_api::{call_response_method, eval_fetch_call};
-use super::promise::{call_promise_method, call_promise_static};
+use super::promise::{call_promise_method, call_promise_static, is_callable};
 use super::value::JsValue;
 use super::vm::{HostContext, JsVm};
 use super::web_apis::eval_url_new;
@@ -29,6 +30,7 @@ pub fn global_fn_token(name: &str) -> Option<&'static str> {
         "CustomEvent" => "CustomEvent",
         "matchMedia" => "matchMedia",
         "__twfwb_noop" => "__twfwb_noop",
+        "__twfwb_obj_rest" => "__twfwb_obj_rest",
         "setTimeout" => "setTimeout",
         "clearTimeout" => "clearTimeout",
         "setInterval" => "setInterval",
@@ -92,6 +94,7 @@ pub fn call_builtin_global_with_vm(
         }
         "URL" => eval_url_new(args, host.document_url),
         "__twfwb_noop" => Ok(JsValue::Undefined),
+        "__twfwb_obj_rest" => es6::object_rest(args),
         other => call_builtin_global(other, args),
     }
 }
@@ -101,6 +104,7 @@ pub fn call_async_or_static_method(
     receiver: &JsValue,
     method: &str,
     args: &[JsValue],
+    host: &mut HostContext<'_>,
 ) -> Result<Option<JsValue>, String> {
     match receiver {
         JsValue::Performance if method == "now" => {
@@ -118,31 +122,45 @@ pub fn call_async_or_static_method(
             "isArray" => Ok(Some(JsValue::Bool(
                 args.first().is_some_and(|v| matches!(v, JsValue::Array(_))),
             ))),
-            "from" => Ok(Some(match args.first() {
-                Some(JsValue::Array(a)) => JsValue::Array(Rc::new(RefCell::new(a.borrow().clone()))),
-                Some(JsValue::Str(s)) => JsValue::Array(Rc::new(RefCell::new(
-                    s.chars().map(|c| JsValue::Str(c.to_string())).collect(),
-                ))),
-                _ => JsValue::Array(Rc::new(RefCell::new(Vec::new()))),
-            })),
+            "from" => {
+                let mut items = match args.first() {
+                    Some(v) => es6::collect_spread_items(v).unwrap_or_default(),
+                    None => Vec::new(),
+                };
+                if let Some(map_fn) = args.get(1).cloned().filter(is_callable) {
+                    let this_arg = args.get(2).cloned().unwrap_or(JsValue::Undefined);
+                    for (i, item) in items.iter_mut().enumerate() {
+                        *item = vm.invoke_callable(
+                            &map_fn,
+                            this_arg.clone(),
+                            &[item.clone(), JsValue::Number(i as f64)],
+                            host,
+                        )?;
+                    }
+                }
+                Ok(Some(JsValue::Array(Rc::new(RefCell::new(items)))))
+            }
             _ => Ok(None),
         },
-        JsValue::ObjectNamespace => match (method, args.first()) {
-            ("keys", Some(JsValue::Object(obj))) => Ok(Some(JsValue::Array(Rc::new(RefCell::new(
-                obj.borrow().iter().map(|(k, _)| JsValue::Str(k.clone())).collect(),
-            ))))),
-            ("values", Some(JsValue::Object(obj))) => Ok(Some(JsValue::Array(Rc::new(RefCell::new(
-                obj.borrow().iter().map(|(_, v)| v.clone()).collect(),
-            ))))),
-            ("entries", Some(JsValue::Object(obj))) => Ok(Some(JsValue::Array(Rc::new(RefCell::new(
-                obj.borrow()
-                    .iter()
-                    .map(|(k, v)| JsValue::Array(Rc::new(RefCell::new(vec![JsValue::Str(k.clone()), v.clone()]))))
-                    .collect(),
-            ))))),
-            ("keys" | "values" | "entries", _) => {
-                Ok(Some(JsValue::Array(Rc::new(RefCell::new(Vec::new())))))
+        JsValue::ObjectNamespace => match method {
+            "keys" | "values" | "entries" => {
+                let pairs = args
+                    .first()
+                    .filter(|v| matches!(v, JsValue::Object(_) | JsValue::Instance(_)))
+                    .map(es6::own_enumerable_entries)
+                    .unwrap_or_default();
+                let list = pairs
+                    .into_iter()
+                    .map(|(k, v)| match method {
+                        "keys" => JsValue::Str(k),
+                        "values" => v,
+                        _ => JsValue::Array(Rc::new(RefCell::new(vec![JsValue::Str(k), v]))),
+                    })
+                    .collect();
+                Ok(Some(JsValue::Array(Rc::new(RefCell::new(list)))))
             }
+            "assign" => Ok(Some(es6::object_assign(vm, args, host)?)),
+            "fromEntries" => Ok(Some(es6::object_from_entries(args)?)),
             _ => Ok(None),
         },
         JsValue::Number(n) => match method {

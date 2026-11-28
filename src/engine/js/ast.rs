@@ -4,6 +4,66 @@ pub struct SwitchCase {
     pub body: Vec<Stmt>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClassMethodKind {
+    Method,
+    Getter,
+    Setter,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClassMethod {
+    pub name: String,
+    pub kind: ClassMethodKind,
+    pub is_static: bool,
+    pub is_async: bool,
+    pub params: Vec<String>,
+    pub rest_param: Option<String>,
+    pub body: Vec<Stmt>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClassField {
+    pub name: String,
+    pub init: Option<Expr>,
+    pub is_static: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClassDef {
+    pub name: Option<String>,
+    pub super_class: Option<Box<Expr>>,
+    pub constructor: Option<ClassMethod>,
+    pub methods: Vec<ClassMethod>,
+    pub fields: Vec<ClassField>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ObjectProp {
+    KeyVal(String, Expr),
+    Computed(Expr, Expr),
+    Spread(Expr),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ObjPatKey {
+    Named(String),
+    Computed(Expr),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AssignTarget {
+    Expr(Expr),
+    Array {
+        items: Vec<Option<(AssignTarget, Option<Expr>)>>,
+        rest: Option<Box<AssignTarget>>,
+    },
+    Object {
+        props: Vec<(ObjPatKey, AssignTarget, Option<Expr>)>,
+        rest: Option<Box<AssignTarget>>,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stmt {
     Block(Vec<Stmt>),
@@ -13,9 +73,11 @@ pub enum Stmt {
     FuncDecl {
         name: String,
         params: Vec<String>,
+        rest_param: Option<String>,
         body: Vec<Stmt>,
         is_async: bool,
     },
+    ClassDecl(Box<ClassDef>),
     If {
         cond: Expr,
         then_branch: Box<Stmt>,
@@ -141,12 +203,22 @@ pub enum Expr {
     Ident(String),
     Template(Vec<TemplateExprPart>),
     Array(Vec<Expr>),
-    Object(Vec<(String, Expr)>),
+    Object(Vec<ObjectProp>),
+    Spread(Box<Expr>),
     Func {
         name: Option<String>,
         params: Vec<String>,
+        rest_param: Option<String>,
         body: Vec<Stmt>,
         is_async: bool,
+        is_arrow: bool,
+    },
+    Class(Box<ClassDef>),
+    SuperCall(Vec<Expr>),
+    SuperMember(String),
+    DestructAssign {
+        target: Box<AssignTarget>,
+        value: Box<Expr>,
     },
     Await(Box<Expr>),
     Member {
