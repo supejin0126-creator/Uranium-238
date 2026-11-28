@@ -1,8 +1,11 @@
+use super::float_ctx::{
+    advance_band_to_fit, commit_float_box, current_band, layout_float_candidate, FloatContext,
+};
 use super::geometry::resolve_len;
 use super::text::{collect_inline_pieces_range, InlinePiece};
 use super::{layout_node, InlineFragment, LayoutBox, LayoutContext};
 use crate::engine::arena::NodeId;
-use crate::engine::css::{Length, TextAlign, WhiteSpace};
+use crate::engine::css::{FloatMode, Length, TextAlign, WhiteSpace};
 use crate::engine::{Color, Rect};
 
 enum LineItem {
@@ -126,6 +129,122 @@ fn emit_pending_space(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn flush_line_fragments(
+    ctx: &LayoutContext,
+    origin_x: f32,
+    line_left: f32,
+    line_avail_w: f32,
+    y: &mut f32,
+    cur_items: &mut Vec<LineItem>,
+    cur_x: &mut f32,
+    cur_h: &mut f32,
+    pending_space: &mut Option<PendingSpace>,
+    text_align: TextAlign,
+    ellipsis: bool,
+    max_used_w: &mut f32,
+    fragments: &mut Vec<InlineFragment>,
+) {
+    let mut items = std::mem::take(cur_items);
+    let mut line_w = *cur_x;
+    let line_h = *cur_h;
+    *cur_x = 0.0;
+    *cur_h = 0.0;
+    *pending_space = None;
+
+    let avail = line_avail_w.max(1.0);
+    if ellipsis && line_w > avail + 0.01 {
+        truncate_line_with_ellipsis(ctx, &mut items, &mut line_w, avail);
+    }
+    if line_w > 0.0 {
+        *max_used_w = (*max_used_w).max((line_left - origin_x) + line_w);
+    }
+    let align_dx = match text_align {
+        TextAlign::Center => ((avail - line_w) * 0.5).max(0.0),
+        TextAlign::Right => (avail - line_w).max(0.0),
+        _ => 0.0,
+    };
+
+    let mut active_bg: Option<(NodeId, f32, f32)> = None;
+    for item in &items {
+        if let LineItem::Text {
+            inline_elem: Some(eid),
+            x_rel,
+            width,
+            ..
+        } = item
+        {
+            let estyle = &ctx.styles[eid.0];
+            let has_bg = estyle.is_focused
+                || estyle.background_color.a > 0
+                || estyle.border_top_width != Length::Px(0.0)
+                || estyle.border_bottom_width != Length::Px(0.0);
+            if has_bg {
+                let x0 = line_left + align_dx + *x_rel;
+                let x1 = x0 + *width;
+                match active_bg {
+                    Some((prev_id, start_x, _)) if prev_id == *eid => {
+                        active_bg = Some((prev_id, start_x, x1));
+                    }
+                    Some((prev_id, start_x, end_x)) => {
+                        push_inline_bg(ctx, prev_id, start_x, end_x, *y, line_h, fragments);
+                        active_bg = Some((*eid, x0, x1));
+                    }
+                    None => active_bg = Some((*eid, x0, x1)),
+                }
+            } else if let Some((prev_id, start_x, end_x)) = active_bg.take() {
+                push_inline_bg(ctx, prev_id, start_x, end_x, *y, line_h, fragments);
+            }
+        } else if let Some((prev_id, start_x, end_x)) = active_bg.take() {
+            push_inline_bg(ctx, prev_id, start_x, end_x, *y, line_h, fragments);
+        }
+    }
+    if let Some((prev_id, start_x, end_x)) = active_bg.take() {
+        push_inline_bg(ctx, prev_id, start_x, end_x, *y, line_h, fragments);
+    }
+
+    for item in items {
+        match item {
+            LineItem::Text {
+                node_id,
+                x_rel,
+                width,
+                font_size,
+                bold,
+                line_height,
+                text,
+                color,
+                underline,
+                line_through,
+                ..
+            } => {
+                let item_y = *y + ((line_h - line_height) * 0.5).max(0.0);
+                fragments.push(InlineFragment::Text {
+                    node_id,
+                    rect: Rect::new(line_left + align_dx + x_rel, item_y, width, line_height),
+                    text,
+                    color,
+                    font_size,
+                    bold,
+                    underline,
+                    line_through,
+                });
+            }
+            LineItem::Box {
+                x_rel,
+                height,
+                mut layout_box,
+                ..
+            } => {
+                let item_y = *y + ((line_h - height) * 0.5).max(0.0);
+                layout_box.translate(line_left + align_dx + x_rel, item_y);
+                fragments.push(InlineFragment::InlineBox(layout_box));
+            }
+        }
+    }
+    *y += line_h;
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn layout_inline_range(
     ctx: &LayoutContext,
     first: NodeId,
@@ -137,6 +256,7 @@ pub(super) fn layout_inline_range(
     text_align: TextAlign,
     white_space: WhiteSpace,
     ellipsis: bool,
+    floats: &mut Option<FloatContext>,
 ) -> (Vec<InlineFragment>, f32, f32) {
     let mut pieces = Vec::new();
     collect_inline_pieces_range(ctx, first, stop_before, None, white_space, &mut pieces);
@@ -145,39 +265,28 @@ pub(super) fn layout_inline_range(
     }
 
     let allow_wrap = !matches!(white_space, WhiteSpace::Nowrap | WhiteSpace::Pre);
-    let effective_max = max_width.max(1.0);
-
-    let mut lines: Vec<(Vec<LineItem>, f32, f32)> = Vec::new();
+    let full_w = max_width.max(1.0);
+    let mut fragments = Vec::new();
+    let mut y = origin_y;
+    let mut max_used_w = 0.0_f32;
     let mut cur_items: Vec<LineItem> = Vec::new();
     let mut cur_x = 0.0_f32;
     let mut cur_h = 0.0_f32;
     let mut pending_space: Option<PendingSpace> = None;
-
-    let flush_line =
-        |lines: &mut Vec<(Vec<LineItem>, f32, f32)>,
-         items: &mut Vec<LineItem>,
-         cur_x: &mut f32,
-         cur_h: &mut f32,
-         pending: &mut Option<PendingSpace>| {
-            let line_w = *cur_x;
-            let line_h = *cur_h;
-            lines.push((std::mem::take(items), line_w, line_h));
-            *cur_x = 0.0;
-            *cur_h = 0.0;
-            *pending = None;
-        };
+    let (mut line_left, mut line_avail_w) =
+        current_band(floats.as_ref(), y, 1.0, origin_x, full_w);
 
     for piece in pieces {
         match piece {
             InlinePiece::Newline { line_height } => {
                 cur_h = cur_h.max(line_height);
-                flush_line(
-                    &mut lines,
-                    &mut cur_items,
-                    &mut cur_x,
-                    &mut cur_h,
-                    &mut pending_space,
+                flush_line_fragments(
+                    ctx, origin_x, line_left, line_avail_w, &mut y, &mut cur_items,
+                    &mut cur_x, &mut cur_h, &mut pending_space, text_align, ellipsis,
+                    &mut max_used_w, &mut fragments,
                 );
+                (line_left, line_avail_w) =
+                    current_band(floats.as_ref(), y, 1.0, origin_x, full_w);
             }
             InlinePiece::Space {
                 node_id,
@@ -204,47 +313,64 @@ pub(super) fn layout_inline_range(
                     });
                 }
             }
+            InlinePiece::Float {
+                node_id,
+                elem_index,
+            } => {
+                let lb = layout_float_candidate(ctx, node_id, elem_index, full_w, None, positioned_cb);
+                let outer_w = (lb.rect.width + lb.margin.horizontal()).max(0.0);
+                let min_y = if cur_items.is_empty() || cur_x + outer_w <= line_avail_w + 0.5 {
+                    y
+                } else {
+                    y + cur_h.max(1.0)
+                };
+                let fctx = floats.get_or_insert_with(FloatContext::default);
+                let (placed_lb, placed_x, _) = commit_float_box(
+                    ctx, fctx, lb, full_w, min_y, origin_x, origin_x + full_w,
+                );
+                if ctx.styles[node_id.0].float_mode == FloatMode::Left {
+                    max_used_w = max_used_w.max((placed_x + outer_w - origin_x).max(0.0));
+                }
+                fragments.push(InlineFragment::InlineBox(placed_lb));
+                (line_left, line_avail_w) =
+                    current_band(Some(fctx), y, cur_h.max(1.0), origin_x, full_w);
+            }
             InlinePiece::InlineBox {
                 node_id,
                 elem_index,
             } => {
                 let mut lb = layout_node(
-                    ctx,
-                    node_id,
-                    elem_index,
-                    0.0,
-                    0.0,
-                    effective_max,
-                    None,
-                    positioned_cb,
-                    None,
-                    None,
+                    ctx, node_id, elem_index, 0.0, 0.0, full_w, None, positioned_cb, None, None,
                     true,
                 );
                 let space_w = pending_space.map(|p| p.width).unwrap_or(0.0);
                 let box_outer_w = lb.rect.width + lb.margin.horizontal();
                 let box_outer_h = lb.rect.height + lb.margin.vertical();
 
-                if allow_wrap
-                    && !cur_items.is_empty()
-                    && cur_x + space_w + box_outer_w > effective_max + 0.5
-                {
-                    flush_line(
-                        &mut lines,
-                        &mut cur_items,
-                        &mut cur_x,
-                        &mut cur_h,
-                        &mut pending_space,
+                if !cur_items.is_empty() {
+                    if floats.is_some() && box_outer_h > cur_h {
+                        (line_left, line_avail_w) =
+                            current_band(floats.as_ref(), y, box_outer_h, origin_x, full_w);
+                    }
+                    if allow_wrap && cur_x + space_w + box_outer_w > line_avail_w + 0.5 {
+                        flush_line_fragments(
+                            ctx, origin_x, line_left, line_avail_w, &mut y, &mut cur_items,
+                            &mut cur_x, &mut cur_h, &mut pending_space, text_align, ellipsis,
+                            &mut max_used_w, &mut fragments,
+                        );
+                    } else if pending_space.is_some() {
+                        cur_x += space_w;
+                        pending_space = None;
+                    }
+                }
+                if cur_items.is_empty() {
+                    (line_left, line_avail_w) = advance_band_to_fit(
+                        floats.as_ref(), &mut y, box_outer_w, box_outer_h, origin_x, full_w,
                     );
-                } else if pending_space.is_some() {
-                    cur_x += space_w;
-                    pending_space = None;
                 }
 
-                let m_left = lb.margin.left;
-                let m_top = lb.margin.top;
-                let dx = m_left - lb.rect.x;
-                let dy = m_top - lb.rect.y;
+                let dx = lb.margin.left - lb.rect.x;
+                let dy = lb.margin.top - lb.rect.y;
                 lb.translate(dx, dy);
 
                 cur_items.push(LineItem::Box {
@@ -273,43 +399,39 @@ pub(super) fn layout_inline_range(
                 } else {
                     space_info.map(|s| s.width).unwrap_or(0.0)
                 };
+                if cur_items.is_empty() {
+                    (line_left, line_avail_w) = advance_band_to_fit(
+                        floats.as_ref(), &mut y, width, line_height, origin_x, full_w,
+                    );
+                } else if floats.is_some() && line_height > cur_h {
+                    (line_left, line_avail_w) =
+                        current_band(floats.as_ref(), y, line_height, origin_x, full_w);
+                }
 
-                if allow_wrap && cur_x + space_w + width > effective_max + 0.5 {
-                    if !cur_items.is_empty() && width <= effective_max {
-                        flush_line(
-                            &mut lines,
-                            &mut cur_items,
-                            &mut cur_x,
-                            &mut cur_h,
-                            &mut pending_space,
+                if allow_wrap && cur_x + space_w + width > line_avail_w + 0.5 {
+                    let narrowed = line_avail_w + 0.01 < full_w;
+                    if !cur_items.is_empty()
+                        && (width <= line_avail_w
+                            || (narrowed && width <= full_w)
+                            || cur_x + space_w >= line_avail_w - font_size)
+                    {
+                        flush_line_fragments(
+                            ctx, origin_x, line_left, line_avail_w, &mut y, &mut cur_items,
+                            &mut cur_x, &mut cur_h, &mut pending_space, text_align, ellipsis,
+                            &mut max_used_w, &mut fragments,
                         );
-                        push_or_merge_text(
-                            &mut cur_items,
-                            node_id,
-                            inline_elem,
-                            0.0,
-                            width,
-                            font_size,
-                            bold,
-                            line_height,
-                            text,
-                            color,
-                            underline,
-                            line_through,
+                        (line_left, line_avail_w) = advance_band_to_fit(
+                            floats.as_ref(), &mut y, width, line_height, origin_x, full_w,
                         );
-                        cur_x = width;
-                        cur_h = cur_h.max(line_height);
-                        continue;
-                    }
-
-                    if !cur_items.is_empty() && cur_x + space_w >= effective_max - font_size {
-                        flush_line(
-                            &mut lines,
-                            &mut cur_items,
-                            &mut cur_x,
-                            &mut cur_h,
-                            &mut pending_space,
-                        );
+                        if width <= line_avail_w + 0.5 {
+                            push_or_merge_text(
+                                &mut cur_items, node_id, inline_elem, 0.0, width, font_size, bold,
+                                line_height, text, color, underline, line_through,
+                            );
+                            cur_x = width;
+                            cur_h = cur_h.max(line_height);
+                            continue;
+                        }
                     } else if space_w > 0.0 {
                         emit_pending_space(space_info, &mut cur_items, &mut cur_x);
                     }
@@ -319,28 +441,20 @@ pub(super) fn layout_inline_range(
                     let fam = ctx.styles[node_id.0].font_family.as_deref();
                     for ch in text.chars() {
                         let cw = ctx.char_advance_family(ch, font_size, bold, fam);
-                        if !chunk.is_empty() && cur_x + chunk_w + cw > effective_max + 0.5 {
+                        if !chunk.is_empty() && cur_x + chunk_w + cw > line_avail_w + 0.5 {
                             push_or_merge_text(
-                                &mut cur_items,
-                                node_id,
-                                inline_elem,
-                                cur_x,
-                                chunk_w,
-                                font_size,
-                                bold,
-                                line_height,
-                                std::mem::take(&mut chunk),
-                                color,
-                                underline,
+                                &mut cur_items, node_id, inline_elem, cur_x, chunk_w, font_size,
+                                bold, line_height, std::mem::take(&mut chunk), color, underline,
                                 line_through,
                             );
                             cur_h = cur_h.max(line_height);
-                            flush_line(
-                                &mut lines,
-                                &mut cur_items,
-                                &mut cur_x,
-                                &mut cur_h,
-                                &mut pending_space,
+                            flush_line_fragments(
+                                ctx, origin_x, line_left, line_avail_w, &mut y, &mut cur_items,
+                                &mut cur_x, &mut cur_h, &mut pending_space, text_align, ellipsis,
+                                &mut max_used_w, &mut fragments,
+                            );
+                            (line_left, line_avail_w) = advance_band_to_fit(
+                                floats.as_ref(), &mut y, cw, line_height, origin_x, full_w,
                             );
                             chunk_w = 0.0;
                         }
@@ -349,18 +463,8 @@ pub(super) fn layout_inline_range(
                     }
                     if !chunk.is_empty() {
                         push_or_merge_text(
-                            &mut cur_items,
-                            node_id,
-                            inline_elem,
-                            cur_x,
-                            chunk_w,
-                            font_size,
-                            bold,
-                            line_height,
-                            chunk,
-                            color,
-                            underline,
-                            line_through,
+                            &mut cur_items, node_id, inline_elem, cur_x, chunk_w, font_size, bold,
+                            line_height, chunk, color, underline, line_through,
                         );
                         cur_x += chunk_w;
                         cur_h = cur_h.max(line_height);
@@ -373,18 +477,8 @@ pub(super) fn layout_inline_range(
                 }
 
                 push_or_merge_text(
-                    &mut cur_items,
-                    node_id,
-                    inline_elem,
-                    cur_x,
-                    width,
-                    font_size,
-                    bold,
-                    line_height,
-                    text,
-                    color,
-                    underline,
-                    line_through,
+                    &mut cur_items, node_id, inline_elem, cur_x, width, font_size, bold,
+                    line_height, text, color, underline, line_through,
                 );
                 cur_x += width;
                 cur_h = cur_h.max(line_height);
@@ -393,111 +487,11 @@ pub(super) fn layout_inline_range(
     }
 
     if !cur_items.is_empty() {
-        flush_line(
-            &mut lines,
-            &mut cur_items,
-            &mut cur_x,
-            &mut cur_h,
-            &mut pending_space,
+        flush_line_fragments(
+            ctx, origin_x, line_left, line_avail_w, &mut y, &mut cur_items, &mut cur_x,
+            &mut cur_h, &mut pending_space, text_align, ellipsis, &mut max_used_w,
+            &mut fragments,
         );
-    }
-
-    let mut fragments = Vec::new();
-    let mut y = origin_y;
-    let mut max_used_w = 0.0_f32;
-
-    for (mut items, mut line_w, line_h) in lines {
-        if ellipsis && line_w > effective_max + 0.01 {
-            truncate_line_with_ellipsis(ctx, &mut items, &mut line_w, effective_max);
-        }
-        max_used_w = max_used_w.max(line_w);
-        let align_dx = match text_align {
-            TextAlign::Center => ((effective_max - line_w) * 0.5).max(0.0),
-            TextAlign::Right => (effective_max - line_w).max(0.0),
-            _ => 0.0,
-        };
-
-        let mut active_bg: Option<(NodeId, f32, f32)> = None;
-        for item in &items {
-            if let LineItem::Text {
-                inline_elem: Some(eid),
-                x_rel,
-                width,
-                ..
-            } = item
-            {
-                let estyle = &ctx.styles[eid.0];
-                let has_bg = estyle.is_focused
-                    || estyle.background_color.a > 0
-                    || estyle.border_top_width != Length::Px(0.0)
-                    || estyle.border_bottom_width != Length::Px(0.0);
-                if has_bg {
-                    let x0 = origin_x + align_dx + *x_rel;
-                    let x1 = x0 + *width;
-                    match active_bg {
-                        Some((prev_id, start_x, _)) if prev_id == *eid => {
-                            active_bg = Some((prev_id, start_x, x1));
-                        }
-                        Some((prev_id, start_x, end_x)) => {
-                            push_inline_bg(ctx, prev_id, start_x, end_x, y, line_h, &mut fragments);
-                            active_bg = Some((*eid, x0, x1));
-                        }
-                        None => {
-                            active_bg = Some((*eid, x0, x1));
-                        }
-                    }
-                } else if let Some((prev_id, start_x, end_x)) = active_bg.take() {
-                    push_inline_bg(ctx, prev_id, start_x, end_x, y, line_h, &mut fragments);
-                }
-            } else if let Some((prev_id, start_x, end_x)) = active_bg.take() {
-                push_inline_bg(ctx, prev_id, start_x, end_x, y, line_h, &mut fragments);
-            }
-        }
-        if let Some((prev_id, start_x, end_x)) = active_bg.take() {
-            push_inline_bg(ctx, prev_id, start_x, end_x, y, line_h, &mut fragments);
-        }
-
-        for item in items {
-            match item {
-                LineItem::Text {
-                    node_id,
-                    x_rel,
-                    width,
-                    font_size,
-                    bold,
-                    line_height,
-                    text,
-                    color,
-                    underline,
-                    line_through,
-                    ..
-                } => {
-                    let item_y = y + ((line_h - line_height) * 0.5).max(0.0);
-                    fragments.push(InlineFragment::Text {
-                        node_id,
-                        rect: Rect::new(origin_x + align_dx + x_rel, item_y, width, line_height),
-                        text,
-                        color,
-                        font_size,
-                        bold,
-                        underline,
-                        line_through,
-                    });
-                }
-                LineItem::Box {
-                    x_rel,
-                    height,
-                    mut layout_box,
-                    ..
-                } => {
-                    let item_y = y + ((line_h - height) * 0.5).max(0.0);
-                    layout_box.translate(origin_x + align_dx + x_rel, item_y);
-                    fragments.push(InlineFragment::InlineBox(layout_box));
-                }
-            }
-        }
-
-        y += line_h;
     }
 
     (fragments, (y - origin_y).max(0.0), max_used_w)

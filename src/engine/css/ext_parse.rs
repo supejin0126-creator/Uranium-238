@@ -1,7 +1,10 @@
 use super::calc::{parse_calc, CalcLength};
 use super::parser::parse_selector_list;
 use super::values::{parse_length, split_top_level, starts_with_ci, strip_suffix_ci};
-use super::{Combinator, CompoundSelector, Length, PseudoClass, Selector, Specificity};
+use super::{
+    ClearMode, Combinator, CompoundSelector, Declaration, FloatMode, Length, Property,
+    PseudoClass, Selector, Specificity,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StyleMathSlot {
@@ -537,4 +540,44 @@ pub fn compound_hover_focus(comp: &CompoundSelector) -> (bool, bool) {
         }
     }
     (h, f)
+}
+
+/// Parses CSS `float` and `clear` properties, returning `true` when `name` matched.
+pub(super) fn expand_float_clear_property(
+    name: &str,
+    val: &str,
+    important: bool,
+    out: &mut Vec<Declaration>,
+) -> bool {
+    let prop = match name {
+        "float" => {
+            if val.eq_ignore_ascii_case("none") {
+                Some(Property::Float(FloatMode::None))
+            } else if val.eq_ignore_ascii_case("left") {
+                Some(Property::Float(FloatMode::Left))
+            } else if val.eq_ignore_ascii_case("right") {
+                Some(Property::Float(FloatMode::Right))
+            } else {
+                None
+            }
+        }
+        "clear" => {
+            if val.eq_ignore_ascii_case("none") {
+                Some(Property::Clear(ClearMode::None))
+            } else if val.eq_ignore_ascii_case("left") {
+                Some(Property::Clear(ClearMode::Left))
+            } else if val.eq_ignore_ascii_case("right") {
+                Some(Property::Clear(ClearMode::Right))
+            } else if val.eq_ignore_ascii_case("both") {
+                Some(Property::Clear(ClearMode::Both))
+            } else {
+                None
+            }
+        }
+        _ => return false,
+    };
+    if let Some(property) = prop {
+        out.push(Declaration { property, important });
+    }
+    true
 }

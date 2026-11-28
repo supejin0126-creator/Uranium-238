@@ -12,9 +12,10 @@ fn vars_map(opt: &Option<Arc<HashMap<String, String>>>) -> &HashMap<String, Stri
 }
 use crate::engine::css::ext_parse::{MathLenExpr, StyleMathSlot};
 use crate::engine::css::{
-    expand_property_resolved, resolve_css_vars_fast, AlignItems, AlignSelf, BoxSizing, Declaration,
-    Display, FlexDirection, FlexWrap, GridAutoRepeat, GridTemplate, GridTrack, GridTrackBound,
-    JustifyContent, Length, LengthOrAuto, Overflow, Position, Property, TextOverflow, ZIndex,
+    expand_property_resolved, resolve_css_vars_fast, AlignItems, AlignSelf, BoxSizing, ClearMode,
+    Declaration, Display, FlexDirection, FlexWrap, FloatMode, GridAutoRepeat, GridTemplate,
+    GridTrack, GridTrackBound, JustifyContent, Length, LengthOrAuto, Overflow, Position, Property,
+    TextOverflow, ZIndex,
 };
 use crate::engine::dom::DomTree;
 use crate::engine::Color;
@@ -75,6 +76,8 @@ impl ComputedStyle {
             clip_empty: false,
             white_space: parent.white_space,
             overflow: Overflow::Visible,
+            float_mode: FloatMode::None,
+            clear_mode: ClearMode::None,
             visibility: parent.visibility,
             list_style_type: parent.list_style_type,
             flex_direction: FlexDirection::Row,
@@ -475,6 +478,8 @@ fn apply_declaration(
         }
         Property::WhiteSpace(ws) => style.white_space = ws,
         Property::Overflow(ov) => style.overflow = ov,
+        Property::Float(f) => style.float_mode = f,
+        Property::Clear(c) => style.clear_mode = c,
         Property::Visibility(v) => style.visibility = v,
         Property::ListStyleType(lst) => style.list_style_type = lst,
         Property::FlexDirection(fd) => style.flex_direction = fd,
@@ -563,6 +568,8 @@ pub(crate) fn layout_affecting_props_equal(a: &ComputedStyle, b: &ComputedStyle)
         && a.math_lengths == b.math_lengths
         && a.white_space == b.white_space
         && a.overflow == b.overflow
+        && a.float_mode == b.float_mode
+        && a.clear_mode == b.clear_mode
         && a.list_style_type == b.list_style_type
         && a.flex_direction == b.flex_direction
         && a.flex_wrap == b.flex_wrap

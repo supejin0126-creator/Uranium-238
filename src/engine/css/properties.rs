@@ -633,7 +633,9 @@ pub fn expand_property_resolved(
             }
         }
         other => {
-            let _ = super::motion_parse::expand_motion_property(other, val, important, out);
+            if !super::ext_parse::expand_float_clear_property(other, val, important, out) {
+                let _ = super::motion_parse::expand_motion_property(other, val, important, out);
+            }
         }
     }
 }

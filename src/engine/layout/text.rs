@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use super::geometry::is_out_of_flow;
 use super::LayoutContext;
 use crate::engine::arena::NodeId;
-use crate::engine::css::{Display, TextDecoration, TextTransform, WhiteSpace};
+use crate::engine::css::{Display, FloatMode, TextDecoration, TextTransform, WhiteSpace};
 use crate::engine::dom::NodeKind;
 use crate::engine::style::ComputedStyle;
 use crate::engine::{Color, TextMeasurer};
@@ -98,6 +98,10 @@ pub(super) enum InlinePiece {
         node_id: NodeId,
         elem_index: usize,
     },
+    Float {
+        node_id: NodeId,
+        elem_index: usize,
+    },
 }
 
 pub(super) fn collect_inline_pieces_range(
@@ -132,6 +136,11 @@ pub(super) fn collect_inline_pieces_range(
                     if el.tag == "br" {
                         out.push(InlinePiece::Newline {
                             line_height: style.line_height_px,
+                        });
+                    } else if style.float_mode != FloatMode::None {
+                        out.push(InlinePiece::Float {
+                            node_id: id,
+                            elem_index: elem_idx,
                         });
                     } else if matches!(
                         style.display,

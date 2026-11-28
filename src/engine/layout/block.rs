@@ -1,3 +1,6 @@
+use super::float_ctx::{
+    commit_float_box, is_bfc_root, layout_bfc_beside_floats, layout_float_candidate, FloatContext,
+};
 use super::geometry::{
     clamp_border_width, compute_box_geometry, compute_relative_offset, finalize_scroll_extent,
     is_out_of_flow, resolve_definite_content_height, resolve_edges, resolve_explicit_height,
@@ -12,7 +15,8 @@ use super::{
 };
 use crate::engine::arena::NodeId;
 use crate::engine::css::{
-    Display, LengthOrAuto, ListStyleType, Overflow, Position, TextOverflow, WhiteSpace,
+    ClearMode, Display, FloatMode, LengthOrAuto, ListStyleType, Overflow, Position, TextOverflow,
+    WhiteSpace,
 };
 use crate::engine::dom::NodeKind;
 use crate::engine::Rect;
@@ -108,7 +112,42 @@ pub(super) fn layout_block_node(
     forced_border_width: Option<f32>,
     shrink_to_fit: bool,
 ) -> LayoutBox {
+    layout_block_node_in_bfc(
+        ctx,
+        node_id,
+        elem_index,
+        origin_x,
+        origin_y,
+        containing_width,
+        containing_height,
+        positioned_cb,
+        forced_border_width,
+        shrink_to_fit,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn layout_block_node_in_bfc(
+    ctx: &LayoutContext,
+    node_id: NodeId,
+    elem_index: usize,
+    origin_x: f32,
+    origin_y: f32,
+    containing_width: f32,
+    containing_height: Option<f32>,
+    positioned_cb: Rect,
+    forced_border_width: Option<f32>,
+    shrink_to_fit: bool,
+    inherited_floats: Option<&mut Option<FloatContext>>,
+) -> LayoutBox {
     let style = &ctx.styles[node_id.0];
+    let is_bfc = is_bfc_root(style) || inherited_floats.is_none();
+    let mut local_floats: Option<FloatContext> = None;
+    let active_floats: &mut Option<FloatContext> = match inherited_floats {
+        Some(parent_floats) if !is_bfc => parent_floats,
+        _ => &mut local_floats,
+    };
     let geom = compute_box_geometry(
         style,
         origin_x,
@@ -219,6 +258,7 @@ pub(super) fn layout_block_node(
                 style.text_align,
                 style.white_space,
                 ellipsis,
+                active_floats,
             );
             inline_items.extend(frags);
             cursor_y += used_h;
@@ -244,7 +284,36 @@ pub(super) fn layout_block_node(
             }
 
             if is_in_flow_block_level(ctx, cid) {
-                let can_parallel = ctx.allow_parallel
+                if cstyle.float_mode != FloatMode::None {
+                    child_elem_idx += 1;
+                    let lb = layout_float_candidate(
+                        ctx,
+                        cid,
+                        child_elem_idx,
+                        available_cw,
+                        definite_ch,
+                        child_pos_cb,
+                    );
+                    let fctx = active_floats.get_or_insert_with(FloatContext::default);
+                    let (placed_lb, placed_x, outer_w) = commit_float_box(
+                        ctx,
+                        fctx,
+                        lb,
+                        available_cw,
+                        cursor_y + prev_margin_bottom,
+                        geom.content_x,
+                        geom.content_x + available_cw,
+                    );
+                    if cstyle.float_mode == FloatMode::Left {
+                        max_child_right = max_child_right.max(placed_x + outer_w);
+                    }
+                    children_boxes.push(placed_lb);
+                    cur = ctx.dom.node(cid).next_sibling;
+                    continue;
+                }
+
+                let can_parallel = active_floats.is_none()
+                    && ctx.allow_parallel
                     && ctx.dom.node_count() >= PARALLEL_LAYOUT_THRESHOLD
                     && std::thread::available_parallelism()
                         .map(|n| n.get())
@@ -263,7 +332,10 @@ pub(super) fn layout_block_node(
                             scan = ctx.dom.node(sid).next_sibling;
                             continue;
                         }
-                        if is_in_flow_block_level(ctx, sid) {
+                        if is_in_flow_block_level(ctx, sid)
+                            && sstyle.float_mode == FloatMode::None
+                            && sstyle.clear_mode == ClearMode::None
+                        {
                             next_elem_idx += 1;
                             run.push((sid, next_elem_idx));
                             scan = ctx.dom.node(sid).next_sibling;
@@ -299,24 +371,63 @@ pub(super) fn layout_block_node(
                 child_elem_idx += 1;
                 let child_mt =
                     resolve_len_auto(cstyle.margin_top, available_cw, ctx).unwrap_or(0.0);
-                let collapsed_gap = collapse_margins(prev_margin_bottom, child_mt) - child_mt;
+                let hyp_border_y = cursor_y + collapse_margins(prev_margin_bottom, child_mt);
+                let mut start_border_y = hyp_border_y;
+                if cstyle.clear_mode != ClearMode::None {
+                    if let Some(ref fctx) = *active_floats {
+                        start_border_y = fctx.clearance_y(cstyle.clear_mode, hyp_border_y);
+                    }
+                }
                 let child_shrink = shrink_to_fit
                     && geom.explicit_cw.is_none()
                     && forced_border_width.is_none()
                     && matches!(cstyle.width, LengthOrAuto::Auto);
-                let child_box = layout_node(
-                    ctx,
-                    cid,
-                    child_elem_idx,
-                    geom.content_x,
-                    cursor_y + collapsed_gap,
-                    available_cw,
-                    definite_ch,
-                    child_pos_cb,
-                    None,
-                    None,
-                    child_shrink,
-                );
+                let child_is_bfc = is_bfc_root(cstyle) || is_replaced_elem(ctx, cid);
+                let child_box = if child_is_bfc
+                    && active_floats.as_ref().is_some_and(|f| !f.is_empty())
+                {
+                    let fctx = active_floats.as_ref().expect("checked is_some");
+                    layout_bfc_beside_floats(
+                        ctx,
+                        fctx,
+                        cid,
+                        child_elem_idx,
+                        geom.content_x,
+                        available_cw,
+                        definite_ch,
+                        child_pos_cb,
+                        child_shrink,
+                        start_border_y,
+                    )
+                } else if !child_is_bfc && cstyle.display == Display::Block {
+                    layout_block_node_in_bfc(
+                        ctx,
+                        cid,
+                        child_elem_idx,
+                        geom.content_x,
+                        start_border_y - child_mt,
+                        available_cw,
+                        definite_ch,
+                        child_pos_cb,
+                        None,
+                        child_shrink,
+                        Some(active_floats),
+                    )
+                } else {
+                    layout_node(
+                        ctx,
+                        cid,
+                        child_elem_idx,
+                        geom.content_x,
+                        start_border_y - child_mt,
+                        available_cw,
+                        definite_ch,
+                        child_pos_cb,
+                        None,
+                        None,
+                        child_shrink,
+                    )
+                };
                 cursor_y = child_box.rect.y + child_box.rect.height;
                 prev_margin_bottom = child_box.margin.bottom;
                 max_child_right = max_child_right.max(child_box.rect.x + child_box.rect.width);
@@ -354,8 +465,7 @@ pub(super) fn layout_block_node(
                 cur = stop;
 
                 if !only_ws {
-                    cursor_y += prev_margin_bottom;
-                    prev_margin_bottom = 0.0;
+                    let inline_y = cursor_y + prev_margin_bottom;
                     let ellipsis = matches!(style.white_space, WhiteSpace::Nowrap)
                         && style.overflow != Overflow::Visible
                         && style.text_overflow == TextOverflow::Ellipsis;
@@ -364,20 +474,25 @@ pub(super) fn layout_block_node(
                         start,
                         stop,
                         geom.content_x,
-                        cursor_y,
+                        inline_y,
                         available_cw,
                         child_pos_cb,
                         style.text_align,
                         style.white_space,
                         ellipsis,
+                        active_floats,
                     );
+                    if used_h > 0.0 {
+                        cursor_y = inline_y + used_h;
+                        prev_margin_bottom = 0.0;
+                    }
                     if !frags.is_empty() || used_h > 0.0 {
                         let anon = LayoutBox {
                             node_id: None,
                             box_type: BoxType::AnonymousBlock,
-                            rect: Rect::new(geom.content_x, cursor_y, available_cw, used_h),
-                            padding_rect: Rect::new(geom.content_x, cursor_y, available_cw, used_h),
-                            content_rect: Rect::new(geom.content_x, cursor_y, available_cw, used_h),
+                            rect: Rect::new(geom.content_x, inline_y, available_cw, used_h),
+                            padding_rect: Rect::new(geom.content_x, inline_y, available_cw, used_h),
+                            content_rect: Rect::new(geom.content_x, inline_y, available_cw, used_h),
                             margin: EdgeOffsets::default(),
                             padding: EdgeOffsets::default(),
                             border: EdgeOffsets::default(),
@@ -390,7 +505,6 @@ pub(super) fn layout_block_node(
                             inline_items: frags,
                             cull: CullBounds::default(),
                         };
-                        cursor_y += used_h;
                         max_inline_used_width = max_inline_used_width.max(used_w);
                         children_boxes.push(anon);
                     }
@@ -419,7 +533,14 @@ pub(super) fn layout_block_node(
         available_cw
     };
 
-    let auto_ch = (cursor_y - geom.content_y).max(0.0);
+    let mut auto_ch = (cursor_y - geom.content_y).max(0.0);
+    if is_bfc {
+        if let Some(ref fctx) = *active_floats {
+            if !fctx.is_empty() {
+                auto_ch = auto_ch.max(fctx.max_bottom() - geom.content_y);
+            }
+        }
+    }
     let final_ch = resolve_explicit_height(
         style,
         &geom.padding,
@@ -476,6 +597,16 @@ pub(super) fn layout_block_node(
     let (dx, dy) = compute_relative_offset(style, containing_width, border_h, ctx);
     lb.translate(dx, dy);
     lb
+}
+
+#[inline]
+fn is_replaced_elem(ctx: &LayoutContext, id: NodeId) -> bool {
+    ctx.dom.node(id).as_element().is_some_and(|el| {
+        matches!(
+            el.tag.as_str(),
+            "img" | "svg" | "input" | "textarea" | "select"
+        )
+    })
 }
 
 #[inline]

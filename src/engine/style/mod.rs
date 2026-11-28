@@ -26,11 +26,11 @@ use ua::apply_ua_defaults;
 use crate::engine::arena::NodeId;
 use crate::engine::css::{
     ext_parse::{MathLenExpr, StyleMathSlot},
-    parse_inline_declarations, AlignItems, AlignSelf, BoxShadowSpec, BoxSizing, Cursor,
-    Declaration, Display, FlexDirection, FlexWrap, GridPlacement, GridTemplate, JustifyContent,
-    Length, LengthOrAuto, LineHeightValue, LinearGradient, ListStyleType, Overflow, Position,
-    Specificity, Stylesheet, TextAlign, TextDecoration, TextOverflow, TextTransform, Visibility,
-    WhiteSpace, ZIndex,
+    parse_inline_declarations, AlignItems, AlignSelf, BoxShadowSpec, BoxSizing, ClearMode, Cursor,
+    Declaration, Display, FlexDirection, FlexWrap, FloatMode, GridPlacement, GridTemplate,
+    JustifyContent, Length, LengthOrAuto, LineHeightValue, LinearGradient, ListStyleType, Overflow,
+    Position, Specificity, Stylesheet, TextAlign, TextDecoration, TextOverflow, TextTransform,
+    Visibility, WhiteSpace, ZIndex,
 };
 use crate::engine::dom::{DomTree, NodeKind};
 use crate::engine::Color;
@@ -91,6 +91,8 @@ pub struct ComputedStyle {
     pub clip_empty: bool,
     pub white_space: WhiteSpace,
     pub overflow: Overflow,
+    pub float_mode: FloatMode,
+    pub clear_mode: ClearMode,
     pub visibility: Visibility,
     pub list_style_type: ListStyleType,
     pub flex_direction: FlexDirection,
@@ -165,6 +167,8 @@ impl Default for ComputedStyle {
             clip_empty: false,
             white_space: WhiteSpace::Normal,
             overflow: Overflow::Visible,
+            float_mode: FloatMode::None,
+            clear_mode: ClearMode::None,
             visibility: Visibility::Visible,
             list_style_type: ListStyleType::Disc,
             flex_direction: FlexDirection::Row,

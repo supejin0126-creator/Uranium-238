@@ -276,6 +276,21 @@ pub enum Cursor {
     Text,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FloatMode {
+    None,
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClearMode {
+    None,
+    Left,
+    Right,
+    Both,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Property {
     CustomVar { name: String, value: String },
@@ -334,6 +349,8 @@ pub enum Property {
     },
     WhiteSpace(WhiteSpace),
     Overflow(Overflow),
+    Float(FloatMode),
+    Clear(ClearMode),
     Visibility(Visibility),
     ListStyleType(ListStyleType),
     FlexDirection(FlexDirection),
