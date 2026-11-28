@@ -69,6 +69,8 @@ impl JsVm {
         }
         for gfn in [
             "parseInt", "parseFloat", "isNaN", "isFinite", "String", "Number", "Boolean",
+            "encodeURIComponent", "decodeURIComponent", "encodeURI", "decodeURI",
+            "URL", "URLSearchParams", "RegExp", "Event", "CustomEvent", "matchMedia",
             "setTimeout", "clearTimeout", "setInterval", "clearInterval",
             "requestAnimationFrame", "cancelAnimationFrame", "queueMicrotask",
             "fetch", "scrollTo", "scroll", "scrollBy",
@@ -301,6 +303,56 @@ impl JsVm {
                     }
                 }
                 Ok(FlowSignal::None(last))
+            }
+            Stmt::DoWhile { body, cond } => {
+                let mut last = JsValue::Undefined;
+                loop {
+                    self.tick()?;
+                    match self.exec_stmt(body, host)? {
+                        FlowSignal::None(v) => last = v,
+                        FlowSignal::Continue => {}
+                        FlowSignal::Break => break,
+                        FlowSignal::Return(v) => return Ok(FlowSignal::Return(v)),
+                    }
+                    if !self.eval_expr(cond, host)?.is_truthy() {
+                        break;
+                    }
+                }
+                Ok(FlowSignal::None(last))
+            }
+            Stmt::Switch { disc, cases } => {
+                let dval = self.eval_expr(disc, host)?;
+                let mut matched = None;
+                let mut default_idx = None;
+                for (i, c) in cases.iter().enumerate() {
+                    match &c.test {
+                        Some(t) if self.eval_expr(t, host)?.strict_eq(&dval) => {
+                            matched = Some(i);
+                            break;
+                        }
+                        None if default_idx.is_none() => default_idx = Some(i),
+                        _ => {}
+                    }
+                }
+                let Some(start) = matched.or(default_idx) else {
+                    return Ok(FlowSignal::None(JsValue::Undefined));
+                };
+                let mut last = JsValue::Undefined;
+                self.env_stack.push(Rc::new(RefCell::new(HashMap::new())));
+                let res = (|| {
+                    for c in cases.iter().skip(start) {
+                        for s in &c.body {
+                            match self.exec_stmt(s, host)? {
+                                FlowSignal::None(v) => last = v,
+                                FlowSignal::Break => return Ok(FlowSignal::None(last)),
+                                other => return Ok(other),
+                            }
+                        }
+                    }
+                    Ok(FlowSignal::None(last))
+                })();
+                self.env_stack.pop();
+                res
             }
             Stmt::For { init, cond, step, body } => self.exec_for(init.as_deref(), cond.as_ref(), step.as_ref(), body, host),
             Stmt::ForOf { var_name, iterable, body, is_in } => {

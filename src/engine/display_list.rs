@@ -222,7 +222,7 @@ fn paint_box(
     let own_opacity = ov
         .and_then(|o| o.opacity)
         .unwrap_or_else(|| style.map(|s| s.own_opacity).unwrap_or(1.0));
-    if own_opacity <= 0.001 {
+    if own_opacity <= 0.001 || style.is_some_and(|s| s.clip_empty) {
         return;
     }
     let pushed_opacity = own_opacity < 0.999;

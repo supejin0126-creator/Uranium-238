@@ -192,6 +192,7 @@ impl PageDocument {
                 viewport_height: self.viewport_height,
                 page_scroll_y: self.page_scroll_y,
                 pending_scroll_y: None,
+                document_url: &self.document_url,
             };
             let changed = f(&mut rt, &mut host);
             (

@@ -271,17 +271,19 @@ pub fn run_dump_layout(raw_url: &str) -> i32 {
         }
     };
 
-    let css_hrefs = PageDocument::extract_external_stylesheets(&html);
-    let extra_css = net::fetch_external_stylesheets(&url, &css_hrefs);
+    let base_href = net::validated_base_href(&url, &html);
+    let base_ref = base_href.as_deref().unwrap_or(&url);
+    let (extra_css, _) = net::fetch_page_stylesheets_logged(0, &url, base_ref, &html, None);
     let script_srcs = PageDocument::extract_external_scripts(&html);
     let (external_scripts, _script_logs) = if script_srcs.is_empty() {
         (HashMap::new(), Vec::new())
     } else {
-        net::fetch_external_scripts_logged(0, &url, &script_srcs, None)
+        net::fetch_external_scripts_with_base_logged(0, &url, base_ref, &script_srcs, None)
     };
-    let mut doc = PageDocument::render_page_with_resources(
+    let mut doc = PageDocument::render_page_with_resources_for_url(
         &html,
         &extra_css,
+        &url,
         &external_scripts,
         1280.0,
         800.0,

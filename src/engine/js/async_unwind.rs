@@ -57,6 +57,15 @@ pub(super) fn unwind_abrupt_flow(
             }
             task.frames.pop();
         }
+        AsyncFrame::SwitchBlock { has_scope, .. } => {
+            if *has_scope {
+                vm.env_stack.pop();
+            }
+            if matches!(task.flow, ExecFlow::Break) {
+                task.flow = ExecFlow::Normal;
+            }
+            task.frames.pop();
+        }
         AsyncFrame::While { .. } => match &task.flow {
             ExecFlow::Continue => task.flow = ExecFlow::Normal,
             ExecFlow::Break => {

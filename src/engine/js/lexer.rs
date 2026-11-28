@@ -8,6 +8,7 @@ pub enum RawTemplatePart {
 pub enum Token {
     Number(f64),
     Str(String),
+    Regex(String, String),
     Template(Vec<RawTemplatePart>),
     Ident(String),
     // Keywords
@@ -21,6 +22,10 @@ pub enum Token {
     If,
     Else,
     While,
+    Do,
+    Switch,
+    Case,
+    Default,
     For,
     Of,
     In,
@@ -79,6 +84,19 @@ pub enum Token {
     GtEq,
     AmpAmp,
     PipePipe,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Tilde,
+    Shl,
+    Shr,
+    UShr,
+    BitAndEq,
+    BitOrEq,
+    BitXorEq,
+    ShlEq,
+    ShrEq,
+    UShrEq,
     Eof,
 }
 
@@ -136,6 +154,11 @@ impl Lexer {
                     }
                     self.pos += 1;
                 }
+                continue;
+            }
+            if ch == '/' && !prev_tok_ends_expr(tokens.last()) {
+                let (pat, flags) = self.read_regex_literal()?;
+                tokens.push(Token::Regex(pat, flags));
                 continue;
             }
             if ch == '\'' || ch == '"' {
@@ -285,18 +308,28 @@ impl Lexer {
 
     fn read_number(&mut self) -> Result<f64, String> {
         let mut s = String::new();
-        if self.peek() == Some('0') && matches!(self.peek_at(1), Some('x' | 'X')) {
-            self.pos += 2;
-            while let Some(ch) = self.peek() {
-                if ch.is_ascii_hexdigit() {
-                    s.push(ch);
-                    self.pos += 1;
-                } else {
-                    break;
+        if self.peek() == Some('0') {
+            let radix = match self.peek_at(1) {
+                Some('x' | 'X') => Some(16),
+                Some('b' | 'B') => Some(2),
+                Some('o' | 'O') => Some(8),
+                _ => None,
+            };
+            if let Some(r) = radix {
+                self.pos += 2;
+                while let Some(ch) = self.peek() {
+                    if ch == '_' {
+                        self.pos += 1;
+                    } else if ch.is_digit(r) {
+                        s.push(ch);
+                        self.pos += 1;
+                    } else {
+                        break;
+                    }
                 }
+                let val = u64::from_str_radix(&s, r).map_err(|e| e.to_string())?;
+                return Ok(val as f64);
             }
-            let val = u64::from_str_radix(&s, 16).map_err(|e| e.to_string())?;
-            return Ok(val as f64);
         }
         while let Some(ch) = self.peek() {
             if ch.is_ascii_digit() || ch == '.' || ch == '_' {
@@ -339,6 +372,10 @@ impl Lexer {
             "if" => Token::If,
             "else" => Token::Else,
             "while" => Token::While,
+            "do" => Token::Do,
+            "switch" => Token::Switch,
+            "case" => Token::Case,
+            "default" => Token::Default,
             "for" => Token::For,
             "of" => Token::Of,
             "in" => Token::In,
@@ -444,11 +481,36 @@ impl Lexer {
                 Token::PercentEq
             }
             ('%', _, _) => Token::Percent,
+            ('<', Some('<'), Some('=')) => {
+                self.pos += 2;
+                Token::ShlEq
+            }
+            ('<', Some('<'), _) => {
+                self.pos += 1;
+                Token::Shl
+            }
             ('<', Some('='), _) => {
                 self.pos += 1;
                 Token::LtEq
             }
             ('<', _, _) => Token::Lt,
+            ('>', Some('>'), Some('>')) => {
+                self.pos += 2;
+                if self.peek() == Some('=') {
+                    self.pos += 1;
+                    Token::UShrEq
+                } else {
+                    Token::UShr
+                }
+            }
+            ('>', Some('>'), Some('=')) => {
+                self.pos += 2;
+                Token::ShrEq
+            }
+            ('>', Some('>'), _) => {
+                self.pos += 1;
+                Token::Shr
+            }
             ('>', Some('='), _) => {
                 self.pos += 1;
                 Token::GtEq
@@ -458,14 +520,88 @@ impl Lexer {
                 self.pos += 1;
                 Token::AmpAmp
             }
+            ('&', Some('='), _) => {
+                self.pos += 1;
+                Token::BitAndEq
+            }
+            ('&', _, _) => Token::BitAnd,
             ('|', Some('|'), _) => {
                 self.pos += 1;
                 Token::PipePipe
             }
+            ('|', Some('='), _) => {
+                self.pos += 1;
+                Token::BitOrEq
+            }
+            ('|', _, _) => Token::BitOr,
+            ('^', Some('='), _) => {
+                self.pos += 1;
+                Token::BitXorEq
+            }
+            ('^', _, _) => Token::BitXor,
+            ('~', _, _) => Token::Tilde,
             (other, _, _) => return Err(format!("Unexpected character in JS: '{other}'")),
         };
         Ok(tok)
     }
+
+    fn read_regex_literal(&mut self) -> Result<(String, String), String> {
+        self.pos += 1; // skip opening '/'
+        let mut pat = String::new();
+        let mut in_class = false;
+        while let Some(ch) = self.next_ch() {
+            if ch == '\\' {
+                pat.push('\\');
+                let esc = self
+                    .next_ch()
+                    .ok_or_else(|| "Unterminated regex escape".to_owned())?;
+                pat.push(esc);
+                continue;
+            }
+            if ch == '[' {
+                in_class = true;
+            } else if ch == ']' {
+                in_class = false;
+            } else if ch == '/' && !in_class {
+                let mut flags = String::new();
+                while let Some(fc) = self.peek() {
+                    if fc.is_ascii_alphabetic() {
+                        flags.push(fc);
+                        self.pos += 1;
+                    } else {
+                        break;
+                    }
+                }
+                return Ok((pat, flags));
+            } else if ch == '\n' || ch == '\r' {
+                return Err("Unterminated regular expression literal".to_owned());
+            }
+            pat.push(ch);
+        }
+        Err("Unterminated regular expression literal".to_owned())
+    }
+}
+
+fn prev_tok_ends_expr(tok: Option<&Token>) -> bool {
+    matches!(
+        tok,
+        Some(
+            Token::Number(_)
+                | Token::Str(_)
+                | Token::Template(_)
+                | Token::Regex(_, _)
+                | Token::Ident(_)
+                | Token::This
+                | Token::True
+                | Token::False
+                | Token::Null
+                | Token::Undefined
+                | Token::RParen
+                | Token::RBracket
+                | Token::PlusPlus
+                | Token::MinusMinus
+        )
+    )
 }
 
 #[inline]

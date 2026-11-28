@@ -107,6 +107,9 @@ impl BrowserShell {
                 .unwrap_or(0);
             min_ms = Some(min_ms.map_or(rem, |m| m.min(rem)));
         }
+        if let Some(toast_ms) = self.remaining_toast_ms() {
+            min_ms = Some(min_ms.map_or(toast_ms, |m| m.min(toast_ms)));
+        }
         min_ms
     }
 
@@ -125,8 +128,9 @@ impl BrowserShell {
                 scroll_changed = self.tick_smooth_scroll(dt_ms);
             }
         }
+        let toast_expired = self.expire_toast_if_elapsed();
         let frame_action = self.poll_tabs_with_mode(true);
-        if scroll_changed || frame_action == ShellAction::Redraw {
+        if scroll_changed || toast_expired || frame_action == ShellAction::Redraw {
             ShellAction::Redraw
         } else {
             ShellAction::None

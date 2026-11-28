@@ -9,9 +9,10 @@ use crate::storage::{
 };
 
 use super::fetch::{
-    execute_http_with_redirects, fetch_bytes_with_cookies, fetch_url_with_cookies, is_http_url,
-    read_bounded_http_body_limit, read_http_html_response, HttpMethod,
+    fetch_bytes_with_cookies, fetch_url_with_cookies, is_http_url, read_bounded_http_body_limit,
+    read_http_html_response, HttpMethod,
 };
+use super::http_client::{execute_http_request, ACCEPT_DOCUMENT};
 use super::url::normalize_url;
 use super::{FetchResponse, NetError};
 
@@ -72,14 +73,23 @@ pub fn fetch_navigation_with_cookies(
     let url = normalize_url(raw_url);
 
     if is_http_url(&url) {
-        let (final_url, response) =
-            execute_http_with_redirects(HttpMethod::Get, &url, None, cookies, false)?;
+        let (final_url, response) = execute_http_request(
+            HttpMethod::Get,
+            &url,
+            None,
+            cookies,
+            false,
+            ACCEPT_DOCUMENT,
+            None,
+            !force_download,
+        )?;
+        let status = response.status();
         let content_type = response
             .header("Content-Type")
             .unwrap_or("text/html; charset=utf-8")
             .to_string();
         let content_disp = response.header("Content-Disposition").map(str::to_string);
-        if force_download || looks_like_download(&content_type, content_disp.as_deref()) {
+        if force_download || (status < 400 && looks_like_download(&content_type, content_disp.as_deref())) {
             let buf = read_bounded_http_body_limit(
                 &final_url,
                 response,

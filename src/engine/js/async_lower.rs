@@ -21,7 +21,15 @@ pub fn stmt_contains_await(stmt: &Stmt) -> bool {
                 || stmt_contains_await(then_branch)
                 || else_branch.as_deref().is_some_and(stmt_contains_await)
         }
-        Stmt::While { cond, body } => expr_contains_await(cond) || stmt_contains_await(body),
+        Stmt::While { cond, body } | Stmt::DoWhile { cond, body } => {
+            expr_contains_await(cond) || stmt_contains_await(body)
+        }
+        Stmt::Switch { disc, cases } => {
+            expr_contains_await(disc)
+                || cases.iter().any(|c| {
+                    c.test.as_ref().is_some_and(expr_contains_await) || stmts_contain_await(&c.body)
+                })
+        }
         Stmt::For {
             init,
             cond,
@@ -61,6 +69,7 @@ pub fn expr_contains_await(expr: &Expr) -> bool {
         | Expr::Undefined
         | Expr::This
         | Expr::Ident(_)
+        | Expr::Regex { .. }
         | Expr::Func { .. } => false,
         Expr::Template(parts) => parts.iter().any(|p| match p {
             TemplateExprPart::Lit(_) => false,
@@ -108,7 +117,16 @@ pub fn stmt_has_closure(stmt: &Stmt) -> bool {
                 || stmt_has_closure(then_branch)
                 || else_branch.as_deref().is_some_and(stmt_has_closure)
         }
-        Stmt::While { cond, body } => expr_has_closure(cond) || stmt_has_closure(body),
+        Stmt::While { cond, body } | Stmt::DoWhile { cond, body } => {
+            expr_has_closure(cond) || stmt_has_closure(body)
+        }
+        Stmt::Switch { disc, cases } => {
+            expr_has_closure(disc)
+                || cases.iter().any(|c| {
+                    c.test.as_ref().is_some_and(expr_has_closure)
+                        || c.body.iter().any(stmt_has_closure)
+                })
+        }
         Stmt::For {
             init,
             cond,
@@ -147,7 +165,8 @@ fn expr_has_closure(expr: &Expr) -> bool {
         | Expr::Null
         | Expr::Undefined
         | Expr::This
-        | Expr::Ident(_) => false,
+        | Expr::Ident(_)
+        | Expr::Regex { .. } => false,
         Expr::Await(e) | Expr::Unary { expr: e, .. } | Expr::Member { obj: e, .. } => {
             expr_has_closure(e)
         }
@@ -279,6 +298,62 @@ fn lower_one_stmt(stmt: &Stmt, out: &mut Vec<Stmt>, seq: &mut usize) {
                     body: lower_stmt_boxed(body, seq),
                 });
             }
+        }
+        Stmt::DoWhile { body, cond } => {
+            if expr_contains_await(cond) {
+                let first_flag = fresh_tmp(seq);
+                out.push(Stmt::VarDecl {
+                    decls: vec![(first_flag.clone(), Some(Expr::Bool(true)))],
+                });
+                let mut loop_stmts = Vec::new();
+                let mut cond_stmts = Vec::new();
+                let clean_cond = lower_expr_into(cond, &mut cond_stmts, seq);
+                cond_stmts.push(Stmt::If {
+                    cond: Expr::Unary {
+                        op: UnaryOp::Not,
+                        expr: Box::new(clean_cond),
+                    },
+                    then_branch: Box::new(Stmt::Break),
+                    else_branch: None,
+                });
+                loop_stmts.push(Stmt::If {
+                    cond: Expr::Unary {
+                        op: UnaryOp::Not,
+                        expr: Box::new(Expr::Ident(first_flag.clone())),
+                    },
+                    then_branch: Box::new(Stmt::Block(cond_stmts)),
+                    else_branch: None,
+                });
+                loop_stmts.push(Stmt::Expr(Expr::Assign {
+                    op: AssignOp::Assign,
+                    target: Box::new(Expr::Ident(first_flag)),
+                    value: Box::new(Expr::Bool(false)),
+                }));
+                lower_one_stmt(body, &mut loop_stmts, seq);
+                out.push(Stmt::While {
+                    cond: Expr::Bool(true),
+                    body: Box::new(Stmt::Block(loop_stmts)),
+                });
+            } else {
+                out.push(Stmt::DoWhile {
+                    body: lower_stmt_boxed(body, seq),
+                    cond: cond.clone(),
+                });
+            }
+        }
+        Stmt::Switch { disc, cases } => {
+            let clean_disc = lower_expr_into(disc, out, seq);
+            let lowered_cases = cases
+                .iter()
+                .map(|c| super::ast::SwitchCase {
+                    test: c.test.clone(),
+                    body: lower_stmt_list(&c.body, seq),
+                })
+                .collect();
+            out.push(Stmt::Switch {
+                disc: clean_disc,
+                cases: lowered_cases,
+            });
         }
         Stmt::For {
             init,

@@ -15,9 +15,11 @@ pub mod lexer;
 pub mod parser;
 pub mod parser_helpers;
 pub mod promise;
+pub mod regex_lit;
 pub mod value;
 pub mod vm;
 pub mod vm_expr;
+pub mod web_apis;
 
 #[cfg(test)]
 mod async_tests;
@@ -282,6 +284,9 @@ pub fn extract_external_scripts_from_html(html: &str) -> Vec<String> {
     let mut stack = vec![dom.root];
     while let Some(id) = stack.pop() {
         if let Some(el) = dom.node(id).as_element() {
+            if el.tag == "template" {
+                continue;
+            }
             if el.tag == "script" {
                 if is_executable_script_type(el.attr("type")) {
                     if let Some(raw_src) = el.attr("src").filter(|s| !s.trim().is_empty()) {
@@ -311,6 +316,9 @@ pub fn collect_script_entries(
     let mut stack = vec![dom.root];
     while let Some(id) = stack.pop() {
         if let Some(el) = dom.node(id).as_element() {
+            if el.tag == "template" {
+                continue;
+            }
             if el.tag == "script" {
                 if is_executable_script_type(el.attr("type")) {
                     if let Some(raw_src) = el.attr("src") {

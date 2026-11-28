@@ -6,10 +6,12 @@ use super::builtins::{call_builtin_method, eval_builtin_member};
 use super::dom_bindings::{call_dom_method, eval_dom_member, set_dom_member};
 use super::fetch_api::new_headers_value;
 use super::promise::new_promise;
+use super::regex_lit::JsRegExpObj;
 use super::value::{
-    add_js_values, eval_binary_eager, HostContext, JsValue, MAX_JS_ARRAY_LEN, MAX_JS_STRING_BYTES,
+    eval_binary_eager, js_to_i32, HostContext, JsValue, MAX_JS_ARRAY_LEN, MAX_JS_STRING_BYTES,
 };
 use super::vm::JsVm;
+use super::web_apis::{eval_event_new, eval_search_params_new, eval_url_new, eval_web_api_member};
 
 impl JsVm {
     pub fn eval_expr(&mut self, expr: &Expr, host: &mut HostContext<'_>) -> Result<JsValue, String> {
@@ -17,6 +19,9 @@ impl JsVm {
         match expr {
             Expr::Number(n) => Ok(JsValue::Number(*n)),
             Expr::Str(s) => Ok(JsValue::Str(s.clone())),
+            Expr::Regex { pattern, flags } => Ok(JsValue::RegExp(Rc::new(RefCell::new(
+                JsRegExpObj::new(pattern.clone(), flags.clone()),
+            )))),
             Expr::Bool(b) => Ok(JsValue::Bool(*b)),
             Expr::Null => Ok(JsValue::Null),
             Expr::Undefined => Ok(JsValue::Undefined),
@@ -102,6 +107,7 @@ impl JsVm {
                     UnaryOp::Neg => JsValue::Number(-v.to_number()),
                     UnaryOp::Pos => JsValue::Number(v.to_number()),
                     UnaryOp::Not => JsValue::Bool(!v.is_truthy()),
+                    UnaryOp::BitNot => JsValue::Number(!js_to_i32(v.to_number()) as f64),
                     UnaryOp::Typeof => JsValue::Str(v.typeof_str().to_owned()),
                     UnaryOp::Void => JsValue::Undefined,
                 })
@@ -133,6 +139,9 @@ impl JsVm {
             return Ok(v);
         }
         if let Some(v) = eval_builtin_member(target, prop, host)? {
+            return Ok(v);
+        }
+        if let Some(v) = eval_web_api_member(target, prop, host) {
             return Ok(v);
         }
         if let JsValue::Object(map) = target {
@@ -240,6 +249,15 @@ impl JsVm {
         match ctor_name {
             Some("Promise") => Ok(new_promise(self, &args, host)),
             Some("Headers") => Ok(new_headers_value(&args)),
+            Some("URL") => eval_url_new(&args, host.document_url),
+            Some("URLSearchParams") => Ok(eval_search_params_new(&args)),
+            Some("Event") => Ok(eval_event_new(&args, false)),
+            Some("CustomEvent") => Ok(eval_event_new(&args, true)),
+            Some("RegExp") => {
+                let pat = args.first().map(JsValue::to_js_string).unwrap_or_default();
+                let flags = args.get(1).map(JsValue::to_js_string).unwrap_or_default();
+                Ok(JsValue::RegExp(Rc::new(RefCell::new(JsRegExpObj::new(pat, flags)))))
+            }
             Some(err @ ("Error" | "TypeError" | "RangeError" | "SyntaxError")) => {
                 let msg = args.first().map(JsValue::to_js_string).unwrap_or_default();
                 Ok(JsValue::Object(Rc::new(RefCell::new(vec![
@@ -319,14 +337,21 @@ impl JsVm {
             rhs
         } else {
             let lhs = self.eval_expr(target, host)?;
-            match op {
-                AssignOp::AddAssign => add_js_values(&lhs, &rhs)?,
-                AssignOp::SubAssign => JsValue::Number(lhs.to_number() - rhs.to_number()),
-                AssignOp::MulAssign => JsValue::Number(lhs.to_number() * rhs.to_number()),
-                AssignOp::DivAssign => JsValue::Number(lhs.to_number() / rhs.to_number()),
-                AssignOp::RemAssign => JsValue::Number(lhs.to_number() % rhs.to_number()),
-                AssignOp::Assign => rhs,
-            }
+            let bin = match op {
+                AssignOp::AddAssign => BinOp::Add,
+                AssignOp::SubAssign => BinOp::Sub,
+                AssignOp::MulAssign => BinOp::Mul,
+                AssignOp::DivAssign => BinOp::Div,
+                AssignOp::RemAssign => BinOp::Rem,
+                AssignOp::BitAndAssign => BinOp::BitAnd,
+                AssignOp::BitOrAssign => BinOp::BitOr,
+                AssignOp::BitXorAssign => BinOp::BitXor,
+                AssignOp::ShlAssign => BinOp::Shl,
+                AssignOp::ShrAssign => BinOp::Shr,
+                AssignOp::UShrAssign => BinOp::UShr,
+                AssignOp::Assign => unreachable!(),
+            };
+            eval_binary_eager(bin, &lhs, &rhs)?
         };
         self.write_target(target, final_val, host)
     }

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use crate::engine::{FormSubmission, PageDocument};
+use crate::engine::FormSubmission;
 use crate::net::{self, DecodedImage, FetchResponse, NetError, NetEvent, NetworkLogEntry};
 use crate::storage::CookieJar;
 
@@ -103,7 +103,8 @@ impl BrowserShell {
                     if self.tabs[idx].load_generation != generation {
                         continue;
                     }
-                    let expected_resolved = net::resolve_url(&self.tabs[idx].url, &src);
+                    let expected_resolved =
+                        net::resolve_url(self.tabs[idx].effective_base_url(), &src);
                     if expected_resolved != resolved_url {
                         continue;
                     }
@@ -395,6 +396,7 @@ impl BrowserShell {
 
     fn load_local_images_sync(&mut self, tab_idx: usize, cw: f32, ch: f32) {
         let page_url = self.tabs[tab_idx].url.clone();
+        let base_url = self.tabs[tab_idx].effective_base_url().to_string();
         let sources = self.tabs[tab_idx].doc.extract_image_sources();
         if sources.is_empty() {
             return;
@@ -402,7 +404,7 @@ impl BrowserShell {
         let mut sizes = self.tabs[tab_idx].image_sizes.clone();
         let mut any_new = false;
         for src in sources {
-            let resolved = net::resolve_url(&page_url, &src);
+            let resolved = net::resolve_url(&base_url, &src);
             if !net::is_subresource_allowed(&page_url, &resolved) {
                 continue;
             }
@@ -412,8 +414,18 @@ impl BrowserShell {
                 }
                 continue;
             }
-            if resolved.starts_with("twfwb://") || resolved.starts_with("file://") {
-                if let Ok((_, img, _)) = net::fetch_image_for_page(&page_url, &src) {
+            let resolved_b = resolved.as_bytes();
+            let is_local_or_data = resolved_b
+                .get(..8)
+                .is_some_and(|p| p.eq_ignore_ascii_case(b"twfwb://"))
+                || resolved_b
+                    .get(..7)
+                    .is_some_and(|p| p.eq_ignore_ascii_case(b"file://"))
+                || resolved_b
+                    .get(..5)
+                    .is_some_and(|p| p.eq_ignore_ascii_case(b"data:"));
+            if is_local_or_data {
+                if let Ok((_, img, _)) = net::fetch_image_for_page(&page_url, &resolved) {
                     let dims = (img.width, img.height);
                     sizes.insert(src, dims);
                     self.record_image_dims(&resolved, dims);
@@ -436,8 +448,9 @@ impl BrowserShell {
         let tab_id = tab.id;
         let generation = tab.load_generation;
         let page_url = tab.url.clone();
+        let base_url = tab.effective_base_url().to_string();
         for src in tab.doc.extract_image_sources() {
-            let resolved = net::resolve_url(&page_url, &src);
+            let resolved = net::resolve_url(&base_url, &src);
             if !net::is_subresource_allowed(&page_url, &resolved) {
                 continue;
             }
@@ -452,14 +465,20 @@ impl BrowserShell {
     }
 
     pub(super) fn submit_form(&mut self, sub: FormSubmission) {
-        let base = self.active().url.clone();
-        let action_url = if sub.action.trim().is_empty() {
-            base.split(['?', '#']).next().unwrap_or(&base).to_string()
+        let page_url = self.active().url.clone();
+        let eff_base = self.active().effective_base_url().to_string();
+        let action_base = if sub.action.trim().is_empty() {
+            page_url.as_str()
         } else {
-            net::resolve_url(&base, &sub.action)
+            eff_base.as_str()
+        };
+        let action_url = if sub.action.trim().is_empty() {
+            page_url.split(['?', '#']).next().unwrap_or(&page_url).to_string()
+        } else {
+            net::resolve_url(action_base, &sub.action)
         };
 
-        if !net::is_link_navigation_allowed(&base, &action_url) {
+        if !net::is_link_navigation_allowed(&page_url, &action_url) {
             return;
         }
 
@@ -538,8 +557,8 @@ impl BrowserShell {
             return;
         }
 
-        let target_url = net::build_form_get_url(&base, &sub.action, &sub.params);
-        if net::is_link_navigation_allowed(&base, &target_url) {
+        let target_url = net::build_form_get_url(action_base, &sub.action, &sub.params);
+        if net::is_link_navigation_allowed(&page_url, &target_url) {
             self.navigate_or_async(&target_url);
         }
     }
@@ -574,9 +593,10 @@ impl BrowserShell {
                     fetch_us,
                     error: None,
                 });
-                let hrefs = PageDocument::extract_external_stylesheets(&html);
+                let base_href = net::validated_base_href(&url, &html);
+                let base_ref = base_href.as_deref().unwrap_or(&url);
                 let (css, css_logs) =
-                    net::fetch_external_stylesheets_logged(tab_id, &url, &hrefs, Some(cookies));
+                    net::fetch_page_stylesheets_logged(tab_id, &url, base_ref, &html, Some(cookies));
                 for log in css_logs {
                     self.push_network_log(log);
                 }

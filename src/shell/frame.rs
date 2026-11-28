@@ -26,6 +26,7 @@ impl BrowserShell {
         cmds.push(DisplayCommand::PushClip { rect: content_rect });
 
         let flow_offset_y = -tab.scroll_y;
+        let base_url = tab.effective_base_url();
         let mut fixed_depth = 0usize;
         let mut transform_depth = 0usize;
 
@@ -42,7 +43,7 @@ impl BrowserShell {
                 DisplayCommand::PushTransform { .. } => {
                     transform_depth += 1;
                     let dy = if fixed_depth > 0 { 0.0 } else { flow_offset_y };
-                    cmds.push(transform_command(cmd, content_rect, dy, z, &tab.url));
+                    cmds.push(transform_command(cmd, content_rect, dy, z, base_url));
                     continue;
                 }
                 DisplayCommand::PopTransform => {
@@ -57,7 +58,7 @@ impl BrowserShell {
                 || transform_depth > 0
                 || should_emit_page_command(cmd, content_rect, dy, z)
             {
-                cmds.push(transform_command(cmd, content_rect, dy, z, &tab.url));
+                cmds.push(transform_command(cmd, content_rect, dy, z, base_url));
             }
         }
 
@@ -129,10 +130,12 @@ impl BrowserShell {
             self.append_find_bar_commands(&mut cmds);
         }
 
-        // 5. Bottom Microsecond Perf HUD & Hover Status Bar
+        // 5. Bottom Microsecond Perf HUD & Hover Status Bar + HUD Toast
         self.append_status_hud(&mut cmds);
+        self.append_toast_commands(&mut cmds);
 
-        // 6. Floating right-click Context Menu overlay
+        // 6. Floating Omnibox Autocomplete & right-click Context Menu overlays
+        self.append_autocomplete_commands(&mut cmds);
         self.append_context_menu_commands(&mut cmds);
 
         cmds

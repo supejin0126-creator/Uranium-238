@@ -1,4 +1,10 @@
 #[derive(Debug, Clone, PartialEq)]
+pub struct SwitchCase {
+    pub test: Option<Expr>,
+    pub body: Vec<Stmt>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Stmt {
     Block(Vec<Stmt>),
     VarDecl {
@@ -18,6 +24,14 @@ pub enum Stmt {
     While {
         cond: Expr,
         body: Box<Stmt>,
+    },
+    DoWhile {
+        body: Box<Stmt>,
+        cond: Expr,
+    },
+    Switch {
+        disc: Expr,
+        cases: Vec<SwitchCase>,
     },
     For {
         init: Option<Box<Stmt>>,
@@ -56,6 +70,7 @@ pub enum UnaryOp {
     Neg,
     Pos,
     Not,
+    BitNot,
     Typeof,
     Void,
 }
@@ -74,6 +89,12 @@ pub enum BinOp {
     Div,
     Rem,
     Pow,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+    UShr,
     Eq,
     StrictEq,
     Ne,
@@ -97,12 +118,22 @@ pub enum AssignOp {
     MulAssign,
     DivAssign,
     RemAssign,
+    BitAndAssign,
+    BitOrAssign,
+    BitXorAssign,
+    ShlAssign,
+    ShrAssign,
+    UShrAssign,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
     Number(f64),
     Str(String),
+    Regex {
+        pattern: String,
+        flags: String,
+    },
     Bool(bool),
     Null,
     Undefined,

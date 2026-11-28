@@ -309,6 +309,11 @@ pub fn parse_length(val: &str) -> Option<Length> {
             return Some(Length::Calc(c));
         }
     }
+    if starts_with_ci(t, "min(") || starts_with_ci(t, "max(") || starts_with_ci(t, "clamp(") {
+        if let Some(len) = super::ext_parse::eval_math_length_standalone(t) {
+            return Some(len);
+        }
+    }
     if let Some(num) = strip_suffix_ci(t, "px") {
         return num.trim().parse::<f32>().ok().map(Length::Px);
     }

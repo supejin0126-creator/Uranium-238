@@ -7,6 +7,7 @@ impl BrowserShell {
     pub(super) fn handle_tab_focus(&mut self, backwards: bool) -> ShellAction {
         self.address_focused = false;
         self.address_selected_all = false;
+        self.dismiss_autocomplete();
         self.find_focused = false;
         self.devtools.console_focused = false;
         self.context_menu = None;
@@ -95,9 +96,10 @@ impl BrowserShell {
         raw_href: &str,
         download_override: Option<Option<String>>,
     ) {
-        let base_url = self.active().url.clone();
+        let page_url = self.active().url.clone();
+        let base_url = self.active().effective_base_url().to_string();
         let resolved = net::resolve_url(&base_url, raw_href);
-        if !net::is_link_navigation_allowed(&base_url, &resolved) {
+        if !net::is_link_navigation_allowed(&page_url, &resolved) {
             return;
         }
         if let Some(override_name) = download_override {

@@ -1,6 +1,8 @@
+mod autocomplete;
 mod bookmarks_bar;
 mod chrome;
 mod context_menu;
+mod convenience;
 mod devtools;
 mod devtools_console;
 mod devtools_storage;
@@ -15,7 +17,9 @@ mod navigation;
 mod tests;
 mod view_source;
 
+pub use autocomplete::{AutocompleteState, OmniboxSuggestion, SuggestionSource};
 pub use context_menu::{ContextMenuAction, ContextMenuItem, ContextMenuState};
+pub use convenience::ClosedTabEntry;
 pub use devtools::{DevToolsState, DevToolsTab};
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -82,6 +86,16 @@ pub enum KeyAction {
     ZoomReset,
     Copy,
     Paste(String),
+    ReopenClosedTab,
+    DuplicateTab,
+    PrevTab,
+    JumpToTab(usize),
+    OpenHistory,
+    OpenBookmarks,
+    GoHome,
+    FindNext,
+    FindPrev,
+    ToggleReaderMode,
 }
 
 /// State for a single browser tab.
@@ -91,7 +105,11 @@ pub struct TabState {
     pub is_loading: bool,
     pub title: String,
     pub url: String,
+    pub base_url: Option<String>,
     pub raw_html: String,
+    pub(super) extra_css: String,
+    pub(super) external_scripts: HashMap<String, String>,
+    pub reader_mode: bool,
     pub history: Vec<String>,
     pub history_idx: usize,
     pub scroll_y: f32,
@@ -103,6 +121,7 @@ pub struct TabState {
     pub image_sizes: HashMap<String, (u32, u32)>,
     pub session_storage: BTreeMap<String, BTreeMap<String, String>>,
     pub(super) pending_restore_url: Option<(u64, String)>,
+    pub(super) pending_restore_scroll_y: Option<f32>,
     pub(super) smooth_scroll_target_y: Option<f32>,
     pub(super) last_smooth_scroll_at: Option<Instant>,
 }
@@ -115,7 +134,11 @@ impl TabState {
             is_loading: false,
             title: "Loading...".to_string(),
             url: url.to_string(),
+            base_url: None,
             raw_html: String::new(),
+            extra_css: String::new(),
+            external_scripts: HashMap::new(),
+            reader_mode: false,
             history: vec![url.to_string()],
             history_idx: 0,
             scroll_y: 0.0,
@@ -127,9 +150,15 @@ impl TabState {
             image_sizes: HashMap::new(),
             session_storage: BTreeMap::new(),
             pending_restore_url: None,
+            pending_restore_scroll_y: None,
             smooth_scroll_target_y: None,
             last_smooth_scroll_at: None,
         }
+    }
+
+    /// Returns `<base href>` URL when validated, otherwise falls back to the document URL.
+    pub fn effective_base_url(&self) -> &str {
+        self.base_url.as_deref().unwrap_or(&self.url)
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -167,6 +196,9 @@ pub struct BrowserShell {
     pub network_log: VecDeque<NetworkLogEntry>,
     pub show_bookmarks_bar: bool,
     pub last_download_banner: Option<String>,
+    pub closed_tabs: Vec<ClosedTabEntry>,
+    pub autocomplete: AutocompleteState,
+    pub toast_banner: Option<(String, Instant)>,
     pub(crate) pending_clipboard_text: Option<String>,
     dragging_selection: bool,
     drag_start_screen: (f32, f32),
@@ -192,25 +224,35 @@ impl BrowserShell {
         Self::with_storage(initial_url, viewport_w, viewport_h, BrowserStorage::in_memory())
     }
 
-    /// Construct a shell with persistent `BrowserStorage`.
+    /// Construct a shell with persistent `BrowserStorage` and synchronously load `initial_url`.
     pub fn with_storage(
         initial_url: &str,
         viewport_w: f32,
         viewport_h: f32,
         storage: BrowserStorage,
     ) -> Self {
+        let mut shell = Self::with_storage_deferred(viewport_w, viewport_h, storage);
+        shell.tabs[0].url = initial_url.to_string();
+        shell.tabs[0].history = vec![initial_url.to_string()];
+        shell.load_tab_sync(0, initial_url, false);
+        shell.sync_address_bar_to_active_tab();
+        shell
+    }
+
+    /// Construct an unloaded shell so GUI callers can attach `TextMeasurer` and `NetWorkerPool`
+    /// before triggering initial navigation or async session restore.
+    pub fn with_storage_deferred(viewport_w: f32, viewport_h: f32, storage: BrowserStorage) -> Self {
         let vw = viewport_w.max(320.0);
         let vh = viewport_h.max(240.0);
         let (cw, ch) = Self::content_dimensions(vw, vh);
-        let mut first_tab = TabState::new_empty(1, initial_url, cw, ch);
-        first_tab.load_generation = 1;
+        let first_tab = TabState::new_empty(1, "twfwb://welcome", cw, ch);
 
-        let mut shell = Self {
+        Self {
             tabs: vec![first_tab],
             active_tab: 0,
             viewport_w: vw,
             viewport_h: vh,
-            address_input: initial_url.to_string(),
+            address_input: "twfwb://welcome".to_string(),
             address_focused: false,
             address_selected_all: false,
             cursor_byte_idx: 0,
@@ -230,6 +272,9 @@ impl BrowserShell {
             network_log: VecDeque::new(),
             show_bookmarks_bar: false,
             last_download_banner: None,
+            closed_tabs: Vec::new(),
+            autocomplete: AutocompleteState::default(),
+            toast_banner: None,
             pending_clipboard_text: None,
             dragging_selection: false,
             drag_start_screen: (0.0, 0.0),
@@ -247,10 +292,7 @@ impl BrowserShell {
             failed_images_order: VecDeque::new(),
             text_measurer: None,
             sync_pending_js_fetches: Vec::new(),
-        };
-        shell.load_tab_sync(0, initial_url, false);
-        shell.sync_address_bar_to_active_tab();
-        shell
+        }
     }
 
     /// Attach a real `TextMeasurer` (e.g. from `FontAtlas::text_measurer()`) for layout text metrics.
@@ -446,9 +488,16 @@ impl BrowserShell {
             return;
         }
         if self.tabs.len() == 1 {
+            if !self.tabs[0].url.eq_ignore_ascii_case("twfwb://welcome") {
+                let snap = self.tabs[0].clone_snapshot();
+                self.push_closed_tab_snapshot_raw(snap);
+            }
             self.navigate_or_async("twfwb://welcome");
             return;
         }
+        let closing = &self.tabs[idx];
+        let snap = closing.clone_snapshot();
+        self.push_closed_tab_snapshot_raw(snap);
         self.tabs.remove(idx);
         if self.active_tab >= self.tabs.len() {
             self.active_tab = self.tabs.len() - 1;
@@ -484,7 +533,13 @@ impl BrowserShell {
     pub fn toggle_bookmark_active(&mut self) -> bool {
         let url = self.active().url.clone();
         let title = self.active().title.clone();
-        self.storage.toggle_bookmark(&url, &title)
+        let added = self.storage.toggle_bookmark(&url, &title);
+        self.show_toast(if added {
+            "★ Bookmarked"
+        } else {
+            "Bookmark removed"
+        });
+        added
     }
 
     pub fn handle_resize(&mut self, width: f32, height: f32) {
@@ -536,5 +591,6 @@ impl BrowserShell {
         self.cursor_byte_idx = self.address_input.len();
         self.address_focused = false;
         self.address_selected_all = false;
+        self.dismiss_autocomplete();
     }
 }

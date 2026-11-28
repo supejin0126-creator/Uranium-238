@@ -1,6 +1,35 @@
 use super::{EdgeOffsets, InlineFragment, LayoutBox, LayoutContext};
+use crate::engine::css::ext_parse::StyleMathSlot;
 use crate::engine::css::{BoxSizing, Length, LengthOrAuto, Overflow, Position, ZIndex};
 use crate::engine::style::ComputedStyle;
+
+#[inline]
+pub(super) fn resolve_slot_len(
+    style: &ComputedStyle,
+    slot: StyleMathSlot,
+    normal: Length,
+    pct_base: f32,
+    ctx: &LayoutContext,
+) -> f32 {
+    if let Some(v) = style.math_len(slot, pct_base, ctx.viewport_width, ctx.viewport_height) {
+        return v;
+    }
+    resolve_len(normal, pct_base, ctx)
+}
+
+#[inline]
+pub(super) fn resolve_slot_len_auto(
+    style: &ComputedStyle,
+    slot: StyleMathSlot,
+    normal: LengthOrAuto,
+    pct_base: f32,
+    ctx: &LayoutContext,
+) -> Option<f32> {
+    if let Some(v) = style.math_len(slot, pct_base, ctx.viewport_width, ctx.viewport_height) {
+        return Some(v);
+    }
+    resolve_len_auto(normal, pct_base, ctx)
+}
 
 #[inline]
 pub(super) fn resolve_len(len: Length, pct_base: f32, ctx: &LayoutContext) -> f32 {
@@ -71,19 +100,21 @@ pub(super) fn resolve_edges(
     pct_base: f32,
     ctx: &LayoutContext,
 ) -> (EdgeOffsets, EdgeOffsets, EdgeOffsets, bool, bool) {
-    let ml_auto = matches!(style.margin_left, LengthOrAuto::Auto);
-    let mr_auto = matches!(style.margin_right, LengthOrAuto::Auto);
+    let ml_auto = matches!(style.margin_left, LengthOrAuto::Auto)
+        && style.math_len(StyleMathSlot::MarginLeft, pct_base, ctx.viewport_width, ctx.viewport_height).is_none();
+    let mr_auto = matches!(style.margin_right, LengthOrAuto::Auto)
+        && style.math_len(StyleMathSlot::MarginRight, pct_base, ctx.viewport_width, ctx.viewport_height).is_none();
     let margin = EdgeOffsets {
-        top: resolve_len_auto(style.margin_top, pct_base, ctx).unwrap_or(0.0),
-        right: resolve_len_auto(style.margin_right, pct_base, ctx).unwrap_or(0.0),
-        bottom: resolve_len_auto(style.margin_bottom, pct_base, ctx).unwrap_or(0.0),
-        left: resolve_len_auto(style.margin_left, pct_base, ctx).unwrap_or(0.0),
+        top: resolve_slot_len_auto(style, StyleMathSlot::MarginTop, style.margin_top, pct_base, ctx).unwrap_or(0.0),
+        right: resolve_slot_len_auto(style, StyleMathSlot::MarginRight, style.margin_right, pct_base, ctx).unwrap_or(0.0),
+        bottom: resolve_slot_len_auto(style, StyleMathSlot::MarginBottom, style.margin_bottom, pct_base, ctx).unwrap_or(0.0),
+        left: resolve_slot_len_auto(style, StyleMathSlot::MarginLeft, style.margin_left, pct_base, ctx).unwrap_or(0.0),
     };
     let padding = EdgeOffsets {
-        top: resolve_len(style.padding_top, pct_base, ctx).max(0.0),
-        right: resolve_len(style.padding_right, pct_base, ctx).max(0.0),
-        bottom: resolve_len(style.padding_bottom, pct_base, ctx).max(0.0),
-        left: resolve_len(style.padding_left, pct_base, ctx).max(0.0),
+        top: resolve_slot_len(style, StyleMathSlot::PaddingTop, style.padding_top, pct_base, ctx).max(0.0),
+        right: resolve_slot_len(style, StyleMathSlot::PaddingRight, style.padding_right, pct_base, ctx).max(0.0),
+        bottom: resolve_slot_len(style, StyleMathSlot::PaddingBottom, style.padding_bottom, pct_base, ctx).max(0.0),
+        left: resolve_slot_len(style, StyleMathSlot::PaddingLeft, style.padding_left, pct_base, ctx).max(0.0),
     };
     let border = EdgeOffsets {
         top: resolve_len(style.border_top_width, pct_base, ctx).max(0.0),
@@ -103,16 +134,16 @@ pub(super) fn compute_relative_offset(
     if style.position != Position::Relative {
         return (0.0, 0.0);
     }
-    let dx = if let Some(l) = resolve_len_auto(style.left, cw, ctx) {
+    let dx = if let Some(l) = resolve_slot_len_auto(style, StyleMathSlot::Left, style.left, cw, ctx) {
         l
-    } else if let Some(r) = resolve_len_auto(style.right, cw, ctx) {
+    } else if let Some(r) = resolve_slot_len_auto(style, StyleMathSlot::Right, style.right, cw, ctx) {
         -r
     } else {
         0.0
     };
-    let dy = if let Some(t) = resolve_len_auto(style.top, ch, ctx) {
+    let dy = if let Some(t) = resolve_slot_len_auto(style, StyleMathSlot::Top, style.top, ch, ctx) {
         t
-    } else if let Some(b) = resolve_len_auto(style.bottom, ch, ctx) {
+    } else if let Some(b) = resolve_slot_len_auto(style, StyleMathSlot::Bottom, style.bottom, ch, ctx) {
         -b
     } else {
         0.0
@@ -201,12 +232,13 @@ fn resolve_box_width(
     if let Some(fw) = forced_border_width {
         return Some((fw - padding.horizontal() - border.horizontal()).max(0.0));
     }
-    let min_w = resolve_len(style.min_width, containing_width, ctx).max(0.0);
+    let min_w = resolve_slot_len(style, StyleMathSlot::MinWidth, style.min_width, containing_width, ctx).max(0.0);
     let max_w = style
-        .max_width
-        .map(|l| resolve_len(l, containing_width, ctx).max(0.0));
+        .math_len(StyleMathSlot::MaxWidth, containing_width, ctx.viewport_width, ctx.viewport_height)
+        .or_else(|| style.max_width.map(|l| resolve_len(l, containing_width, ctx)))
+        .map(|v| v.max(0.0));
 
-    let raw_content_w = match resolve_len_auto(style.width, containing_width, ctx) {
+    let raw_content_w = match resolve_slot_len_auto(style, StyleMathSlot::Width, style.width, containing_width, ctx) {
         Some(w) => {
             if style.box_sizing == BoxSizing::BorderBox {
                 Some((w - padding.horizontal() - border.horizontal()).max(0.0))
@@ -250,15 +282,18 @@ pub(super) fn clamp_border_width(
     ctx: &LayoutContext,
 ) -> f32 {
     let mut w = border_w;
-    let min_w = resolve_len(style.min_width, containing_width, ctx).max(0.0);
+    let min_w = resolve_slot_len(style, StyleMathSlot::MinWidth, style.min_width, containing_width, ctx).max(0.0);
     let min_bw = if style.box_sizing == BoxSizing::BorderBox {
         min_w
     } else {
         min_w + padding.horizontal() + border.horizontal()
     };
     w = w.max(min_bw);
-    if let Some(mx) = style.max_width {
-        let max_w = resolve_len(mx, containing_width, ctx).max(0.0);
+    let max_opt = style
+        .math_len(StyleMathSlot::MaxWidth, containing_width, ctx.viewport_width, ctx.viewport_height)
+        .or_else(|| style.max_width.map(|mx| resolve_len(mx, containing_width, ctx)));
+    if let Some(max_w_raw) = max_opt {
+        let max_w = max_w_raw.max(0.0);
         let max_bw = if style.box_sizing == BoxSizing::BorderBox {
             max_w
         } else {
@@ -267,6 +302,21 @@ pub(super) fn clamp_border_width(
         w = w.min(max_bw);
     }
     w
+}
+
+#[inline]
+fn resolve_height_slot(
+    style: &ComputedStyle,
+    slot: StyleMathSlot,
+    normal: Length,
+    containing_height: Option<f32>,
+    ctx: &LayoutContext,
+) -> Option<f32> {
+    if style.has_math_slot(slot) {
+        return containing_height
+            .and_then(|ch| style.math_len(slot, ch, ctx.viewport_width, ctx.viewport_height));
+    }
+    resolve_height_len(normal, containing_height, ctx)
 }
 
 #[inline]
@@ -299,16 +349,23 @@ pub(super) fn resolve_definite_content_height(
     if let Some(fh) = forced_border_height {
         return Some((fh - padding.vertical() - border.vertical()).max(0.0));
     }
-    match style.height {
-        LengthOrAuto::Auto => None,
-        LengthOrAuto::Length(l) => resolve_height_len(l, containing_height, ctx).map(|h| {
-            if style.box_sizing == BoxSizing::BorderBox {
-                (h - padding.vertical() - border.vertical()).max(0.0)
-            } else {
-                h.max(0.0)
-            }
-        }),
-    }
+    let h_opt = if style.has_math_slot(StyleMathSlot::Height) {
+        containing_height.and_then(|ch| {
+            style.math_len(StyleMathSlot::Height, ch, ctx.viewport_width, ctx.viewport_height)
+        })
+    } else {
+        match style.height {
+            LengthOrAuto::Auto => None,
+            LengthOrAuto::Length(l) => resolve_height_len(l, containing_height, ctx),
+        }
+    };
+    h_opt.map(|h| {
+        if style.box_sizing == BoxSizing::BorderBox {
+            (h - padding.vertical() - border.vertical()).max(0.0)
+        } else {
+            h.max(0.0)
+        }
+    })
 }
 
 pub(super) fn resolve_explicit_height(
@@ -330,7 +387,7 @@ pub(super) fn resolve_explicit_height(
     )
     .unwrap_or(auto_content_height);
 
-    let min_h = resolve_height_len(style.min_height, containing_height, ctx)
+    let min_h = resolve_height_slot(style, StyleMathSlot::MinHeight, style.min_height, containing_height, ctx)
         .unwrap_or(0.0)
         .max(0.0);
     let min_ch = if style.box_sizing == BoxSizing::BorderBox {
@@ -339,16 +396,51 @@ pub(super) fn resolve_explicit_height(
         min_h
     };
     let mut h = content_h.max(min_ch);
-    if let Some(mx) = style.max_height {
-        if let Some(max_h) = resolve_height_len(mx, containing_height, ctx) {
-            let max_h = max_h.max(0.0);
-            let max_ch = if style.box_sizing == BoxSizing::BorderBox {
-                (max_h - padding.vertical() - border.vertical()).max(0.0)
-            } else {
-                max_h
-            };
-            h = h.min(max_ch);
-        }
+    let max_opt = if style.has_math_slot(StyleMathSlot::MaxHeight) {
+        containing_height.and_then(|ch| {
+            style.math_len(StyleMathSlot::MaxHeight, ch, ctx.viewport_width, ctx.viewport_height)
+        })
+    } else {
+        style.max_height.and_then(|mx| resolve_height_len(mx, containing_height, ctx))
+    };
+    if let Some(max_h) = max_opt {
+        let max_h = max_h.max(0.0);
+        let max_ch = if style.box_sizing == BoxSizing::BorderBox {
+            (max_h - padding.vertical() - border.vertical()).max(0.0)
+        } else {
+            max_h
+        };
+        h = h.min(max_ch);
     }
     h
+}
+
+/// Computes Flex item cross-axis offset while respecting `margin-top/bottom: auto` (row) or
+/// `margin-left/right: auto` (column).
+#[inline]
+pub(super) fn flex_cross_offset(
+    align: crate::engine::css::AlignItems,
+    line_cross: f32,
+    item_cross: f32,
+    mc_s: f32,
+    mc_e: f32,
+    auto_s: bool,
+    auto_e: bool,
+) -> f32 {
+    use crate::engine::css::AlignItems;
+    if auto_s || auto_e {
+        let free = (line_cross - item_cross - mc_s - mc_e).max(0.0);
+        if auto_s && auto_e {
+            return mc_s + free * 0.5;
+        }
+        if auto_s {
+            return mc_s + free;
+        }
+        return mc_s;
+    }
+    match align {
+        AlignItems::Center => ((line_cross - item_cross - mc_s - mc_e).max(0.0)) * 0.5 + mc_s,
+        AlignItems::FlexEnd => (line_cross - item_cross - mc_e).max(0.0),
+        _ => mc_s,
+    }
 }

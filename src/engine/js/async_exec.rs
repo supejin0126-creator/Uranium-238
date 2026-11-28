@@ -47,6 +47,12 @@ pub(super) enum AsyncFrame {
         cond: Expr,
         body: Box<Stmt>,
         in_body: bool,
+        skip_first_cond: bool,
+    },
+    SwitchBlock {
+        stmts: Vec<Stmt>,
+        idx: usize,
+        has_scope: bool,
     },
     For {
         init: Option<Box<Stmt>>,
@@ -291,15 +297,40 @@ fn step_top_frame(
             }
             dispatch_block_stmt(vm, task, s, host)
         }
-        AsyncFrame::While { cond, body, in_body } => {
+        AsyncFrame::While {
+            cond,
+            body,
+            in_body,
+            skip_first_cond,
+        } => {
             *in_body = false;
-            if vm.eval_expr(cond, host)?.is_truthy() {
+            let enter = if *skip_first_cond {
+                *skip_first_cond = false;
+                true
+            } else {
+                vm.eval_expr(cond, host)?.is_truthy()
+            };
+            if enter {
                 *in_body = true;
                 let (fr, env) = make_body_block((**body).clone());
                 Ok(StepAct::Push(Box::new(fr), env))
             } else {
                 Ok(StepAct::Pop)
             }
+        }
+        AsyncFrame::SwitchBlock { stmts, idx, has_scope } => {
+            if *idx >= stmts.len() {
+                if *has_scope {
+                    vm.env_stack.pop();
+                }
+                return Ok(StepAct::Pop);
+            }
+            let s = stmts[*idx].clone();
+            *idx += 1;
+            if let Some((await_expr, target_var)) = extract_await_stmt(&s) {
+                return Ok(StepAct::SuspendAwait(await_expr, target_var));
+            }
+            dispatch_block_stmt(vm, task, s, host)
         }
         AsyncFrame::For {
             init,
@@ -389,8 +420,13 @@ fn dispatch_block_stmt(
 ) -> Result<StepAct, String> {
     let needs_frame = matches!(
         &stmt,
-        Stmt::Block(_) | Stmt::While { .. } | Stmt::For { .. } | Stmt::ForOf { .. } | Stmt::TryCatch { .. }
-    ) || (matches!(&stmt, Stmt::If { .. }) && stmt_contains_await(&stmt));
+        Stmt::Block(_)
+            | Stmt::While { .. }
+            | Stmt::DoWhile { .. }
+            | Stmt::For { .. }
+            | Stmt::ForOf { .. }
+            | Stmt::TryCatch { .. }
+    ) || (matches!(&stmt, Stmt::If { .. } | Stmt::Switch { .. }) && stmt_contains_await(&stmt));
 
     if !needs_frame {
         return Ok(StepAct::RunSync(stmt));
@@ -415,9 +451,45 @@ fn dispatch_block_stmt(
             }
         }
         Stmt::While { cond, body } => Ok(StepAct::Push(
-            Box::new(AsyncFrame::While { cond, body, in_body: false }),
+            Box::new(AsyncFrame::While { cond, body, in_body: false, skip_first_cond: false }),
             None,
         )),
+        Stmt::DoWhile { body, cond } => Ok(StepAct::Push(
+            Box::new(AsyncFrame::While { cond, body, in_body: false, skip_first_cond: true }),
+            None,
+        )),
+        Stmt::Switch { disc, cases } => {
+            let dval = vm.eval_expr(&disc, host)?;
+            let mut matched_idx: Option<usize> = None;
+            let mut default_idx: Option<usize> = None;
+            for (i, c) in cases.iter().enumerate() {
+                match &c.test {
+                    Some(t) => {
+                        if vm.eval_expr(t, host)?.strict_eq(&dval) {
+                            matched_idx = Some(i);
+                            break;
+                        }
+                    }
+                    None => {
+                        if default_idx.is_none() {
+                            default_idx = Some(i);
+                        }
+                    }
+                }
+            }
+            if let Some(start) = matched_idx.or(default_idx) {
+                let mut flat = Vec::new();
+                for c in cases.into_iter().skip(start) {
+                    flat.extend(c.body);
+                }
+                Ok(StepAct::Push(
+                    Box::new(AsyncFrame::SwitchBlock { stmts: flat, idx: 0, has_scope: true }),
+                    Some(Rc::new(RefCell::new(HashMap::new()))),
+                ))
+            } else {
+                Ok(StepAct::RunSync(Stmt::Empty))
+            }
+        }
         Stmt::For { init, cond, step, body } => {
             let loop_vars = match init.as_deref() {
                 Some(Stmt::VarDecl { decls }) if stmt_has_closure(&body) => {

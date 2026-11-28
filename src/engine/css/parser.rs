@@ -1,5 +1,8 @@
 use std::borrow::Cow;
 
+use super::ext_parse::{
+    compound_hover_focus, scan_paren_arg, selector_specificity, supports_condition_matches,
+};
 use super::media::MediaQuery;
 use super::motion::KeyframesRule;
 use super::motion_parse::parse_keyframes_rule;
@@ -9,10 +12,11 @@ use super::values::{
 };
 use super::{
     AttrOp, AttrSelector, Combinator, CompoundSelector, Declaration, Property, PseudoClass, Rule,
-    Selector, Specificity, Stylesheet,
+    Selector, Stylesheet,
 };
 
 const MAX_CSS_MEDIA_DEPTH: usize = 16;
+const MAX_SELECTOR_DEPTH: usize = 16;
 
 pub fn parse_stylesheet(input: &str) -> Stylesheet {
     let stripped = strip_comments(input);
@@ -34,15 +38,13 @@ pub fn parse_stylesheet(input: &str) -> Stylesheet {
     for (r_idx, r) in rules.iter().enumerate() {
         for (s_idx, sel) in r.selectors.iter().enumerate() {
             for (seg_idx, (_, comp)) in sel.segments.iter().enumerate() {
-                for p in &comp.pseudos {
-                    match p {
-                        PseudoClass::Hover => {
-                            has_hover = true;
-                            hover_segments.push((r_idx, s_idx, seg_idx));
-                        }
-                        PseudoClass::Focus => has_focus = true,
-                        _ => {}
-                    }
+                let (uses_hover, uses_focus) = compound_hover_focus(comp);
+                if uses_hover {
+                    has_hover = true;
+                    hover_segments.push((r_idx, s_idx, seg_idx));
+                }
+                if uses_focus {
+                    has_focus = true;
                 }
             }
         }
@@ -223,18 +225,17 @@ impl<'a, 'm> CssParser<'a, 'm> {
                     self.media_queries.push(mq);
                     let mut child_chain = self.media_chain.clone();
                     child_chain.push(mq_idx);
-                    let mut nested = CssParser {
-                        src: inner,
-                        pos: 0,
-                        order: self.order,
-                        media_depth: self.media_depth + 1,
-                        media_chain: child_chain,
-                        media_queries: self.media_queries,
-                        keyframes: self.keyframes,
-                    };
-                    let mut inner_rules = nested.parse_rules();
-                    self.order = nested.order;
-                    rules.append(&mut inner_rules);
+                    self.parse_nested(inner, child_chain, rules);
+                } else if self.media_depth < MAX_CSS_MEDIA_DEPTH && starts_with_ci(header, "@layer") {
+                    let chain = self.media_chain.clone();
+                    self.parse_nested(inner, chain, rules);
+                } else if self.media_depth < MAX_CSS_MEDIA_DEPTH
+                    && starts_with_ci(header, "@supports")
+                {
+                    if supports_condition_matches(header) {
+                        let chain = self.media_chain.clone();
+                        self.parse_nested(inner, chain, rules);
+                    }
                 } else if let Some(kf) =
                     parse_keyframes_rule(header, inner, parse_declaration_block)
                 {
@@ -248,6 +249,21 @@ impl<'a, 'm> CssParser<'a, 'm> {
             }
             self.pos += 1;
         }
+    }
+
+    fn parse_nested(&mut self, inner: &'a str, media_chain: Vec<usize>, rules: &mut Vec<Rule>) {
+        let mut nested = CssParser {
+            src: inner,
+            pos: 0,
+            order: self.order,
+            media_depth: self.media_depth + 1,
+            media_chain,
+            media_queries: self.media_queries,
+            keyframes: self.keyframes,
+        };
+        let mut inner_rules = nested.parse_rules();
+        self.order = nested.order;
+        rules.append(&mut inner_rules);
     }
 
     fn consume_block(&mut self) -> &'a str {
@@ -293,20 +309,27 @@ impl<'a, 'm> CssParser<'a, 'm> {
 }
 
 pub fn parse_selector_list(input: &str) -> Vec<Selector> {
+    parse_selector_list_depth(input, 0)
+}
+
+fn parse_selector_list_depth(input: &str, depth: usize) -> Vec<Selector> {
+    if depth > MAX_SELECTOR_DEPTH {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     for raw in split_top_level(input, ',') {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             continue;
         }
-        if let Some(sel) = parse_selector(trimmed) {
+        if let Some(sel) = parse_selector(trimmed, depth) {
             out.push(sel);
         }
     }
     out
 }
 
-fn parse_selector(input: &str) -> Option<Selector> {
+fn parse_selector(input: &str, depth: usize) -> Option<Selector> {
     let mut segments = Vec::new();
     let bytes = input.as_bytes();
     let mut pos = 0usize;
@@ -341,7 +364,7 @@ fn parse_selector(input: &str) -> Option<Selector> {
             _ => {}
         }
 
-        let (compound, next_pos) = parse_compound_selector(input, pos)?;
+        let (compound, next_pos) = parse_compound_selector(input, pos, depth)?;
         pos = next_pos;
         let comb = if segments.is_empty() {
             None
@@ -356,25 +379,18 @@ fn parse_selector(input: &str) -> Option<Selector> {
         return None;
     }
 
-    let mut specificity = Specificity::default();
-    for (_, comp) in &segments {
-        if comp.id.is_some() {
-            specificity.ids = specificity.ids.saturating_add(1);
-        }
-        let class_count = comp.classes.len() + comp.attrs.len() + comp.pseudos.len();
-        specificity.classes = specificity.classes.saturating_add(class_count as u16);
-        if comp.tag.is_some() {
-            specificity.tags = specificity.tags.saturating_add(1);
-        }
-    }
-
+    let specificity = selector_specificity(&segments);
     Some(Selector {
         segments,
         specificity,
     })
 }
 
-fn parse_compound_selector(input: &str, mut pos: usize) -> Option<(CompoundSelector, usize)> {
+fn parse_compound_selector(
+    input: &str,
+    mut pos: usize,
+    depth: usize,
+) -> Option<(CompoundSelector, usize)> {
     let bytes = input.as_bytes();
     let mut comp = CompoundSelector::default();
     let mut matched_any = false;
@@ -446,24 +462,9 @@ fn parse_compound_selector(input: &str, mut pos: usize) -> Option<(CompoundSelec
                 let pname = input[start..pos].to_ascii_lowercase();
                 let mut arg = None;
                 if pos < bytes.len() && bytes[pos] == b'(' {
-                    pos += 1;
-                    let astart = pos;
-                    let mut depth = 1usize;
-                    while pos < bytes.len() && depth > 0 {
-                        if bytes[pos] == b'(' {
-                            depth += 1;
-                        } else if bytes[pos] == b')' {
-                            depth -= 1;
-                            if depth == 0 {
-                                break;
-                            }
-                        }
-                        pos += 1;
-                    }
-                    arg = Some(input[astart..pos].trim());
-                    if pos < bytes.len() {
-                        pos += 1;
-                    }
+                    let (a, next) = scan_paren_arg(input, pos + 1);
+                    arg = Some(a);
+                    pos = next;
                 }
                 let pseudo = if is_pseudo_elem {
                     PseudoClass::NeverMatch
@@ -477,6 +478,14 @@ fn parse_compound_selector(input: &str, mut pos: usize) -> Option<(CompoundSelec
                         "focus" => PseudoClass::Focus,
                         "checked" => PseudoClass::Checked,
                         "nth-child" => parse_nth_child(arg.unwrap_or("")),
+                        "is" | "where" | "not" if depth >= MAX_SELECTOR_DEPTH => {
+                            PseudoClass::NeverMatch
+                        }
+                        "is" => PseudoClass::Is(parse_selector_list_depth(arg.unwrap_or(""), depth + 1)),
+                        "where" => {
+                            PseudoClass::Where(parse_selector_list_depth(arg.unwrap_or(""), depth + 1))
+                        }
+                        "not" => PseudoClass::Not(parse_selector_list_depth(arg.unwrap_or(""), depth + 1)),
                         _ => PseudoClass::NeverMatch,
                     }
                 };

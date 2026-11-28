@@ -11,6 +11,7 @@ pub(super) struct ChromeLayout {
     pub(super) back_rect: Rect,
     pub(super) fwd_rect: Rect,
     pub(super) reload_rect: Rect,
+    pub(super) home_rect: Rect,
     pub(super) address_rect: Rect,
     pub(super) bookmarks_bar_btn_rect: Rect,
     pub(super) zoom_rect: Rect,
@@ -56,6 +57,7 @@ impl BrowserShell {
         let back_rect = Rect::new(8.0, nav_y, 32.0, btn_h);
         let fwd_rect = Rect::new(44.0, nav_y, 32.0, btn_h);
         let reload_rect = Rect::new(80.0, nav_y, 34.0, btn_h);
+        let home_rect = Rect::new(118.0, nav_y, 32.0, btn_h);
 
         let go_w = 40.0;
         let go_rect = Rect::new(self.viewport_w - go_w - 8.0, nav_y, go_w, btn_h);
@@ -67,7 +69,7 @@ impl BrowserShell {
         let zoom_rect = Rect::new(bookmark_rect.x - zoom_w - 6.0, nav_y, zoom_w, btn_h);
         let bar_w = 34.0;
         let bookmarks_bar_btn_rect = Rect::new(zoom_rect.x - bar_w - 6.0, nav_y, bar_w, btn_h);
-        let addr_x = 122.0;
+        let addr_x = 156.0;
         let addr_w = (bookmarks_bar_btn_rect.x - addr_x - 6.0).max(60.0);
         let address_rect = Rect::new(addr_x, nav_y, addr_w, btn_h);
 
@@ -78,6 +80,7 @@ impl BrowserShell {
             back_rect,
             fwd_rect,
             reload_rect,
+            home_rect,
             address_rect,
             bookmarks_bar_btn_rect,
             zoom_rect,
@@ -258,6 +261,7 @@ impl BrowserShell {
         draw_nav_button(cmds, layout.back_rect, "<", active.can_go_back());
         draw_nav_button(cmds, layout.fwd_rect, ">", active.can_go_forward());
         draw_nav_button(cmds, layout.reload_rect, "R", true);
+        draw_nav_button(cmds, layout.home_rect, "H", true);
 
         // Address bar
         cmds.push(DisplayCommand::SolidRect {

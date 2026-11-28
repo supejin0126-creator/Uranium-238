@@ -4,6 +4,8 @@ use std::rc::Rc;
 
 use super::ast::{BinOp, Stmt};
 use super::fetch_api::JsResponseObj;
+use super::regex_lit::JsRegExpObj;
+use super::web_apis::JsUrlObj;
 use crate::engine::arena::NodeId;
 use crate::engine::dom::DomTree;
 use crate::engine::layout::{FormFieldState, LayoutBox};
@@ -79,6 +81,9 @@ pub enum JsValue {
     PromiseResolver(usize, bool),
     Response(Rc<RefCell<JsResponseObj>>),
     Headers(Rc<RefCell<Vec<(String, String)>>>),
+    RegExp(Rc<RefCell<JsRegExpObj>>),
+    Url(Rc<RefCell<JsUrlObj>>),
+    UrlSearchParams(Rc<RefCell<Vec<(String, String)>>>),
 }
 
 impl JsValue {
@@ -189,6 +194,12 @@ impl JsValue {
             Self::Promise(_) => "[object Promise]".to_owned(),
             Self::Response(_) => "[object Response]".to_owned(),
             Self::Headers(_) => "[object Headers]".to_owned(),
+            Self::RegExp(r) => {
+                let r = r.borrow();
+                format!("/{}/{}", r.pattern, r.flags)
+            }
+            Self::Url(_) => "[object URL]".to_owned(),
+            Self::UrlSearchParams(_) => "[object URLSearchParams]".to_owned(),
         }
     }
 
@@ -225,6 +236,9 @@ impl JsValue {
             (Self::Object(a), Self::Object(b)) => Rc::ptr_eq(a, b),
             (Self::Response(a), Self::Response(b)) => Rc::ptr_eq(a, b),
             (Self::Headers(a), Self::Headers(b)) => Rc::ptr_eq(a, b),
+            (Self::RegExp(a), Self::RegExp(b)) => Rc::ptr_eq(a, b),
+            (Self::Url(a), Self::Url(b)) => Rc::ptr_eq(a, b),
+            (Self::UrlSearchParams(a), Self::UrlSearchParams(b)) => Rc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -265,6 +279,7 @@ pub struct HostContext<'a> {
     pub viewport_height: f32,
     pub page_scroll_y: f32,
     pub pending_scroll_y: Option<f32>,
+    pub document_url: &'a str,
 }
 
 impl<'a> HostContext<'a> {
@@ -316,6 +331,21 @@ pub fn eval_binary_eager(op: BinOp, l: &JsValue, r: &JsValue) -> Result<JsValue,
         BinOp::Div => JsValue::Number(l.to_number() / r.to_number()),
         BinOp::Rem => JsValue::Number(l.to_number() % r.to_number()),
         BinOp::Pow => JsValue::Number(l.to_number().powf(r.to_number())),
+        BinOp::BitAnd => JsValue::Number((js_to_i32(l.to_number()) & js_to_i32(r.to_number())) as f64),
+        BinOp::BitOr => JsValue::Number((js_to_i32(l.to_number()) | js_to_i32(r.to_number())) as f64),
+        BinOp::BitXor => JsValue::Number((js_to_i32(l.to_number()) ^ js_to_i32(r.to_number())) as f64),
+        BinOp::Shl => {
+            let s = js_to_u32(r.to_number()) & 0x1f;
+            JsValue::Number(js_to_i32(l.to_number()).wrapping_shl(s) as f64)
+        }
+        BinOp::Shr => {
+            let s = js_to_u32(r.to_number()) & 0x1f;
+            JsValue::Number(js_to_i32(l.to_number()).wrapping_shr(s) as f64)
+        }
+        BinOp::UShr => {
+            let s = js_to_u32(r.to_number()) & 0x1f;
+            JsValue::Number(js_to_u32(l.to_number()).wrapping_shr(s) as f64)
+        }
         BinOp::Eq => JsValue::Bool(l.loose_eq(r)),
         BinOp::StrictEq => JsValue::Bool(l.strict_eq(r)),
         BinOp::Ne => JsValue::Bool(!l.loose_eq(r)),
@@ -350,4 +380,19 @@ fn cmp_le(a: &JsValue, b: &JsValue) -> bool {
         (JsValue::Str(sa), JsValue::Str(sb)) => sa <= sb,
         _ => a.to_number() <= b.to_number(),
     }
+}
+
+#[inline]
+pub fn js_to_i32(n: f64) -> i32 {
+    js_to_u32(n) as i32
+}
+
+#[inline]
+pub fn js_to_u32(n: f64) -> u32 {
+    if !n.is_finite() || n == 0.0 {
+        return 0;
+    }
+    let two32 = 4294967296.0_f64;
+    let t = n.trunc().rem_euclid(two32);
+    t as u32
 }

@@ -1,40 +1,29 @@
 use std::fs::File;
 use std::io::{Cursor, Read};
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use image::ImageReader;
 
 use crate::storage::CookieJar;
 
 use super::builtin::{builtin_page, embedded_logo_png_bytes};
+use super::data_svg::decode_data_uri;
 use super::encoding::{decode_css_bytes, decode_html_bytes, decode_plain_bytes};
+use super::http_client::{
+    execute_http_request, fetch_stylesheets_recursive, ACCEPT_ANY, ACCEPT_CSS, ACCEPT_DOCUMENT,
+    ACCEPT_IMAGE,
+};
+use super::svg_raster::{decode_svg_rgba, looks_like_svg};
 use super::url::{
-    decode_file_path, encode_form_urlencoded, escape_html, is_link_navigation_allowed,
-    is_subresource_allowed, normalize_url, resolve_url,
+    decode_file_path, encode_form_urlencoded, escape_html, is_subresource_allowed, normalize_url,
+    resolve_url,
 };
 use super::{
     DecodedImage, FetchBytesResponse, FetchResponse, NetError, NetworkLogEntry, MAX_BODY_BYTES,
     MAX_IMAGE_DIM,
 };
-
-const HTTP_TIMEOUT_SECS: u64 = 10;
-const MAX_STYLESHEETS: usize = 16;
-const MAX_REDIRECTS: usize = 5;
-
-static HTTP_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-
-pub(super) fn http_agent() -> &'static ureq::Agent {
-    HTTP_AGENT.get_or_init(|| {
-        ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
-            .redirects(0)
-            .user_agent("tWFWB/0.3 (Custom Rust Browser Engine)")
-            .build()
-    })
-}
 
 pub(super) fn is_http_url(url: &str) -> bool {
     url.as_bytes()
@@ -66,8 +55,16 @@ pub fn post_form_url_with_cookies(
         )));
     }
     let body = encode_form_urlencoded(params);
-    let (final_url, response) =
-        execute_http_with_redirects(HttpMethod::Post, &url, Some(&body), cookies, false)?;
+    let (final_url, response) = execute_http_request(
+        HttpMethod::Post,
+        &url,
+        Some(&body),
+        cookies,
+        false,
+        ACCEPT_DOCUMENT,
+        Some(&url),
+        true,
+    )?;
     read_http_html_response(&final_url, response, start)
 }
 
@@ -119,8 +116,32 @@ pub fn fetch_bytes_with_cookies(
     raw_url: &str,
     cookies: Option<&Arc<Mutex<CookieJar>>>,
 ) -> Result<FetchBytesResponse, NetError> {
+    fetch_bytes_with_options(raw_url, cookies, ACCEPT_ANY, None)
+}
+
+fn fetch_bytes_with_options(
+    raw_url: &str,
+    cookies: Option<&Arc<Mutex<CookieJar>>>,
+    accept: &str,
+    referer: Option<&str>,
+) -> Result<FetchBytesResponse, NetError> {
     let start = Instant::now();
-    let url = normalize_url(raw_url);
+    let trimmed = raw_url.trim();
+    if trimmed
+        .as_bytes()
+        .get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"data:"))
+    {
+        let (content_type, bytes) = decode_data_uri(trimmed)?;
+        return Ok(FetchBytesResponse {
+            url: trimmed.to_string(),
+            bytes,
+            status: 200,
+            content_type,
+            fetch_us: start.elapsed().as_micros() as u64,
+        });
+    }
+    let url = normalize_url(trimmed);
 
     if let Some(page) = url.strip_prefix("twfwb://") {
         let key = page.split(['#', '?']).next().unwrap_or(page).trim_end_matches('/');
@@ -164,8 +185,16 @@ pub fn fetch_bytes_with_cookies(
     }
 
     if is_http_url(&url) {
-        let (final_url, response) =
-            execute_http_with_redirects(HttpMethod::Get, &url, None, cookies, true)?;
+        let (final_url, response) = execute_http_request(
+            HttpMethod::Get,
+            &url,
+            None,
+            cookies,
+            true,
+            accept,
+            referer,
+            false,
+        )?;
         let status = response.status();
         let content_type = response
             .header("Content-Type")
@@ -193,6 +222,9 @@ pub fn decode_image_rgba(bytes: &[u8]) -> Result<DecodedImage, NetError> {
         return Err(NetError::Decode(format!(
             "Image payload exceeded {MAX_BODY_BYTES} bytes"
         )));
+    }
+    if looks_like_svg(bytes) {
+        return decode_svg_rgba(bytes);
     }
 
     let dim_reader = ImageReader::new(Cursor::new(bytes))
@@ -252,7 +284,7 @@ pub(super) fn fetch_image_for_page_logged(
         )));
     }
     let start = Instant::now();
-    let res = fetch_bytes_with_cookies(&resolved, cookies)?;
+    let res = fetch_bytes_with_options(&resolved, cookies, ACCEPT_IMAGE, Some(page_url))?;
     let bytes_len = res.bytes.len();
     let decoded = decode_image_rgba(&res.bytes)?;
     let elapsed = start.elapsed().as_micros() as u64;
@@ -283,50 +315,28 @@ pub fn fetch_external_stylesheets_logged(
     hrefs: &[String],
     cookies: Option<&Arc<Mutex<CookieJar>>>,
 ) -> (String, Vec<NetworkLogEntry>) {
-    let targets: Vec<String> = hrefs
-        .iter()
-        .take(MAX_STYLESHEETS)
-        .map(|h| resolve_url(page_url, h))
-        .filter(|resolved| is_subresource_allowed(page_url, resolved))
-        .collect();
-
-    if targets.is_empty() {
-        return (String::new(), Vec::new());
-    }
-    if targets.len() == 1 {
-        let (css, log) = fetch_css_text_logged(tab_id, &targets[0], cookies);
-        return (css, vec![log]);
-    }
-
-    let chunks: Vec<(String, NetworkLogEntry)> = thread::scope(|scope| {
-        let handles: Vec<_> = targets
-            .iter()
-            .map(|url| scope.spawn(move || fetch_css_text_logged(tab_id, url, cookies)))
-            .collect();
-        handles
-            .into_iter()
-            .filter_map(|h| h.join().ok())
-            .collect()
-    });
-
-    let mut combined = String::new();
-    let mut logs = Vec::with_capacity(chunks.len());
-    for (css, log) in chunks {
-        if !css.is_empty() {
-            combined.push_str(&css);
-            combined.push('\n');
-        }
-        logs.push(log);
-    }
-    (combined, logs)
+    fetch_external_stylesheets_with_base_logged(tab_id, page_url, page_url, hrefs, cookies)
 }
 
-fn fetch_css_text_logged(
+/// Cookie-aware external stylesheet fetch resolving relative stylesheet URLs against `base_url`
+/// and recursively expanding CSS `@import` rules.
+pub fn fetch_external_stylesheets_with_base_logged(
     tab_id: u64,
+    page_url: &str,
+    base_url: &str,
+    hrefs: &[String],
+    cookies: Option<&Arc<Mutex<CookieJar>>>,
+) -> (String, Vec<NetworkLogEntry>) {
+    fetch_stylesheets_recursive(tab_id, page_url, base_url, hrefs, cookies)
+}
+
+pub(super) fn fetch_css_text_logged(
+    tab_id: u64,
+    referer_url: &str,
     url: &str,
     cookies: Option<&Arc<Mutex<CookieJar>>>,
 ) -> (String, NetworkLogEntry) {
-    match fetch_bytes_with_cookies(url, cookies) {
+    match fetch_bytes_with_options(url, cookies, ACCEPT_CSS, Some(referer_url)) {
         Ok(res) => {
             let bytes = res.bytes.len();
             let css = decode_css_bytes(&res.bytes, &res.content_type);
@@ -444,69 +454,17 @@ fn fetch_http(
     cookies: Option<&Arc<Mutex<CookieJar>>>,
     start: Instant,
 ) -> Result<FetchResponse, NetError> {
-    let (final_url, response) =
-        execute_http_with_redirects(HttpMethod::Get, url, None, cookies, false)?;
+    let (final_url, response) = execute_http_request(
+        HttpMethod::Get,
+        url,
+        None,
+        cookies,
+        false,
+        ACCEPT_DOCUMENT,
+        None,
+        true,
+    )?;
     read_http_html_response(&final_url, response, start)
-}
-
-pub(super) fn execute_http_with_redirects(
-    mut method: HttpMethod,
-    initial_url: &str,
-    mut post_body: Option<&str>,
-    cookies: Option<&Arc<Mutex<CookieJar>>>,
-    is_subresource: bool,
-) -> Result<(String, ureq::Response), NetError> {
-    let mut current_url = initial_url.to_string();
-    for hop in 0..=MAX_REDIRECTS {
-        let req = match method {
-            HttpMethod::Get => apply_cookie_header(http_agent().get(&current_url), &current_url, cookies),
-            HttpMethod::Post => apply_cookie_header(
-                http_agent()
-                    .post(&current_url)
-                    .set("Content-Type", "application/x-www-form-urlencoded"),
-                &current_url,
-                cookies,
-            ),
-        };
-        let call_res = match (method, post_body) {
-            (HttpMethod::Post, Some(body)) => req.send_string(body),
-            _ => req.call(),
-        };
-        let response = call_res.map_err(|e| NetError::Http(format!("{current_url}: {e}")))?;
-        store_response_cookies(&current_url, &response, cookies);
-
-        let status = response.status();
-        if matches!(status, 301 | 302 | 303 | 307 | 308) {
-            if let Some(location) = response.header("Location") {
-                if hop == MAX_REDIRECTS {
-                    return Err(NetError::Http(format!(
-                        "Too many redirects (>{MAX_REDIRECTS}) at {current_url}"
-                    )));
-                }
-                let next_url = resolve_url(&current_url, location);
-                let policy_ok = if is_subresource {
-                    is_subresource_allowed(&current_url, &next_url)
-                } else {
-                    is_link_navigation_allowed(&current_url, &next_url)
-                };
-                if !is_http_url(&next_url) || !policy_ok {
-                    return Err(NetError::Blocked(format!(
-                        "Blocked redirect from {current_url} to {next_url}"
-                    )));
-                }
-                if matches!(status, 301..=303) && method == HttpMethod::Post {
-                    method = HttpMethod::Get;
-                    post_body = None;
-                }
-                current_url = next_url;
-                continue;
-            }
-        }
-        return Ok((current_url, response));
-    }
-    Err(NetError::Http(format!(
-        "Too many redirects (>{MAX_REDIRECTS}) at {current_url}"
-    )))
 }
 
 pub(super) fn apply_cookie_header(

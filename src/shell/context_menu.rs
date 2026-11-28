@@ -20,6 +20,11 @@ pub enum ContextMenuAction {
     ViewPageSource,
     ResetZoom,
     InspectElement(Option<usize>),
+    ReopenClosedTab,
+    DuplicateTab,
+    CopyPageUrl,
+    ToggleReaderMode,
+    ScrollToTop,
 }
 
 #[derive(Debug, Clone)]
@@ -61,6 +66,10 @@ impl BrowserShell {
         let can_back = active.can_go_back();
         let can_fwd = active.can_go_forward();
         let page_url = active.url.clone();
+        let base_url = active.effective_base_url().to_string();
+        let can_scroll_top = active.scroll_y > 0.5;
+        let reader_active = active.reader_mode;
+        let has_closed = !self.closed_tabs.is_empty();
         let is_bookmarked = self.storage.is_bookmarked(&page_url);
         let zoom_changed = (active.zoom - 1.0).abs() > 0.01;
         let hit = self.hit_test_at_screen(x, y);
@@ -83,14 +92,29 @@ impl BrowserShell {
                 action: ContextMenuAction::Reload,
             },
             ContextMenuItem {
+                label: "Reopen Closed Tab".to_string(),
+                enabled: has_closed,
+                action: ContextMenuAction::ReopenClosedTab,
+            },
+            ContextMenuItem {
+                label: "Duplicate Tab".to_string(),
+                enabled: true,
+                action: ContextMenuAction::DuplicateTab,
+            },
+            ContextMenuItem {
                 label: "Copy Text".to_string(),
                 enabled: !self.selected_text.is_empty(),
                 action: ContextMenuAction::CopyText(self.selected_text.clone()),
             },
+            ContextMenuItem {
+                label: "Copy Page URL".to_string(),
+                enabled: !page_url.is_empty(),
+                action: ContextMenuAction::CopyPageUrl,
+            },
         ];
 
         if let Some(href) = hit.and_then(|h| h.href) {
-            let resolved = net::resolve_url(&page_url, &href);
+            let resolved = net::resolve_url(&base_url, &href);
             let allowed = net::is_link_navigation_allowed(&page_url, &resolved);
             items.push(ContextMenuItem {
                 label: "Open Link in New Tab".to_string(),
@@ -127,6 +151,20 @@ impl BrowserShell {
             .to_string(),
             enabled: true,
             action: ContextMenuAction::ToggleBookmarksBar,
+        });
+        items.push(ContextMenuItem {
+            label: if reader_active {
+                "Exit Reader View".to_string()
+            } else {
+                "Toggle Reader View".to_string()
+            },
+            enabled: true,
+            action: ContextMenuAction::ToggleReaderMode,
+        });
+        items.push(ContextMenuItem {
+            label: "Scroll to Top".to_string(),
+            enabled: can_scroll_top,
+            action: ContextMenuAction::ScrollToTop,
         });
         items.push(ContextMenuItem {
             label: "View Page Source".to_string(),
@@ -183,6 +221,7 @@ impl BrowserShell {
             ContextMenuAction::CopyText(txt) | ContextMenuAction::CopyLink(txt) => {
                 if !txt.is_empty() {
                     self.pending_clipboard_text = Some(txt.clone());
+                    self.show_toast("Copied to clipboard");
                 }
             }
             ContextMenuAction::OpenLinkInNewTab(url) => {
@@ -205,6 +244,21 @@ impl BrowserShell {
             }
             ContextMenuAction::InspectElement(node_id) => {
                 self.open_devtools_on_node(*node_id);
+            }
+            ContextMenuAction::ReopenClosedTab => {
+                self.reopen_closed_tab();
+            }
+            ContextMenuAction::DuplicateTab => {
+                self.duplicate_current_tab();
+            }
+            ContextMenuAction::CopyPageUrl => {
+                self.copy_page_url();
+            }
+            ContextMenuAction::ToggleReaderMode => {
+                self.toggle_reader_mode();
+            }
+            ContextMenuAction::ScrollToTop => {
+                self.scroll_to_top();
             }
         }
         true

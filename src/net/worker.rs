@@ -14,11 +14,10 @@ use super::builtin::render_error_page;
 use super::download::{
     download_url_to_dir, fetch_navigation_with_cookies, save_download_to_dir, FetchOutcome,
 };
-use super::fetch::{
-    fetch_external_stylesheets_logged, fetch_image_for_page_logged, fetch_url_with_cookies,
-    post_form_url_with_cookies,
-};
-use super::js_fetch::{execute_js_fetch, fetch_external_scripts_logged};
+use super::fetch::{fetch_image_for_page_logged, fetch_url_with_cookies, post_form_url_with_cookies};
+use super::http_client::{fetch_page_stylesheets_logged, validated_base_href};
+use super::js_fetch::execute_js_fetch;
+use super::script_fetch::fetch_external_scripts_with_base_logged;
 use super::url::normalize_url;
 use super::{DecodedImage, FetchResponse, NetError, NetworkLogEntry};
 
@@ -445,7 +444,7 @@ fn worker_loop(
                 src,
                 resolved_url,
             } => {
-                let result = match fetch_image_for_page_logged(tab_id, &page_url, &src, jar_ref) {
+                let result = match fetch_image_for_page_logged(tab_id, &page_url, &resolved_url, jar_ref) {
                     Ok((_, img, mut log)) => {
                         log.seq = next_seq.fetch_add(1, Ordering::Relaxed);
                         logs.push(log);
@@ -536,9 +535,10 @@ fn finish_page_event(
                 fetch_us: res.fetch_us,
                 error: None,
             });
-            let css_hrefs = PageDocument::extract_external_stylesheets(&res.html);
+            let base_href = validated_base_href(&res.url, &res.html);
+            let base_ref = base_href.as_deref().unwrap_or(&res.url);
             let (extra_css, mut css_logs) =
-                fetch_external_stylesheets_logged(tab_id, &res.url, &css_hrefs, jar_ref);
+                fetch_page_stylesheets_logged(tab_id, &res.url, base_ref, &res.html, jar_ref);
             for log in &mut css_logs {
                 log.seq = next_seq.fetch_add(1, Ordering::Relaxed);
             }
@@ -547,8 +547,13 @@ fn finish_page_event(
             let external_scripts = if script_srcs.is_empty() {
                 HashMap::new()
             } else {
-                let (scripts, mut script_logs) =
-                    fetch_external_scripts_logged(tab_id, &res.url, &script_srcs, jar_ref);
+                let (scripts, mut script_logs) = fetch_external_scripts_with_base_logged(
+                    tab_id,
+                    &res.url,
+                    base_ref,
+                    &script_srcs,
+                    jar_ref,
+                );
                 for log in &mut script_logs {
                     log.seq = next_seq.fetch_add(1, Ordering::Relaxed);
                 }

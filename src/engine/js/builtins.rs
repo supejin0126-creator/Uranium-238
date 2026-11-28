@@ -5,8 +5,13 @@ use super::builtins_async::call_async_or_static_method;
 use super::fetch_api::eval_response_member;
 use super::json::{json_parse, json_stringify};
 use super::promise::is_callable;
+use super::regex_lit::{call_regexp_method, call_string_regex_method, eval_regexp_member, JsRegExpObj};
 use super::value::{MAX_JS_ARRAY_LEN, MAX_JS_CONSOLE_LOGS, MAX_JS_STRING_BYTES};
 use super::vm::{HostContext, JsEventObj, JsValue, JsVm, ListenerTarget};
+use super::web_apis::{
+    call_web_api_method, eval_event_new, eval_search_params_new, eval_url_new, percent_decode,
+    percent_encode,
+};
 use crate::engine::{ConsoleEntry, ConsoleLevel};
 
 pub fn call_builtin_global(name: &str, args: &[JsValue]) -> Result<JsValue, String> {
@@ -70,6 +75,19 @@ pub fn call_builtin_global(name: &str, args: &[JsValue]) -> Result<JsValue, Stri
         "String" => JsValue::Str(first.to_js_string()),
         "Number" => JsValue::Number(first.to_number()),
         "Boolean" => JsValue::Bool(first.is_truthy()),
+        "encodeURIComponent" => JsValue::Str(percent_encode(&first.to_js_string(), true)),
+        "decodeURIComponent" => JsValue::Str(percent_decode(&first.to_js_string(), false)),
+        "encodeURI" => JsValue::Str(percent_encode(&first.to_js_string(), false)),
+        "decodeURI" => JsValue::Str(percent_decode(&first.to_js_string(), false)),
+        "URL" => eval_url_new(args, "")?,
+        "URLSearchParams" => eval_search_params_new(args),
+        "Event" => eval_event_new(args, false),
+        "CustomEvent" => eval_event_new(args, true),
+        "RegExp" => {
+            let pattern = args.first().map(JsValue::to_js_string).unwrap_or_default();
+            let flags = args.get(1).map(JsValue::to_js_string).unwrap_or_default();
+            JsValue::RegExp(Rc::new(RefCell::new(JsRegExpObj::new(pattern, flags))))
+        }
         _ => JsValue::Undefined,
     })
 }
@@ -80,6 +98,7 @@ pub fn eval_builtin_member(
     host: &mut HostContext<'_>,
 ) -> Result<Option<JsValue>, String> {
     match target {
+        JsValue::RegExp(rx) => Ok(eval_regexp_member(rx, prop)),
         JsValue::Str(s) => match prop {
             "length" => Ok(Some(JsValue::Number(s.chars().count() as f64))),
             _ => Ok(None),
@@ -262,15 +281,37 @@ pub fn call_builtin_method(
             }
             _ => Ok(None),
         },
+        JsValue::RegExp(rx) => Ok(call_regexp_method(rx, method, args)),
         JsValue::Str(s) => call_string_method(s, method, args),
         JsValue::Array(arr) => call_array_method(vm, Rc::clone(arr), method, args, host),
-        _ => call_async_or_static_method(vm, receiver, method, args),
+        _ => {
+            if let Some(v) = call_web_api_method(receiver, method, args) {
+                return Ok(Some(v));
+            }
+            call_async_or_static_method(vm, receiver, method, args)
+        }
     }
 }
 
 fn call_string_method(s: &str, method: &str, args: &[JsValue]) -> Result<Option<JsValue>, String> {
+    if matches!(method, "match" | "search" | "replace" | "replaceAll" | "split")
+        && matches!(args.first(), Some(JsValue::RegExp(_)))
+    {
+        return call_string_regex_method(s, method, args);
+    }
     let arg0 = args.first().map(JsValue::to_js_string).unwrap_or_default();
     let res = match method {
+        "match" => match s.find(&arg0) {
+            Some(_) => JsValue::Array(Rc::new(RefCell::new(vec![JsValue::Str(arg0)]))),
+            None => JsValue::Null,
+        },
+        "search" => {
+            let idx = s
+                .find(&arg0)
+                .map(|b| s[..b].chars().count() as f64)
+                .unwrap_or(-1.0);
+            JsValue::Number(idx)
+        }
         "trim" => JsValue::Str(s.trim().to_owned()),
         "trimStart" => JsValue::Str(s.trim_start().to_owned()),
         "trimEnd" => JsValue::Str(s.trim_end().to_owned()),

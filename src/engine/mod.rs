@@ -11,6 +11,7 @@ pub mod js;
 pub mod layout;
 pub(crate) mod motion;
 mod motion_interp;
+pub(crate) mod real_web;
 pub mod style;
 mod types;
 
@@ -18,6 +19,8 @@ mod types;
 mod motion_tests;
 #[cfg(test)]
 mod perf_tests;
+#[cfg(test)]
+mod real_web_tests;
 #[cfg(test)]
 mod tests;
 
@@ -79,44 +82,17 @@ pub struct PageDocument {
     session_storage: HashMap<String, String>,
     storage_dirty: bool,
     console_logs: Vec<ConsoleEntry>,
+    pub(crate) document_url: String,
 }
 
 impl PageDocument {
-    pub fn render_page(
-        html: &str,
-        extra_css: &str,
-        viewport_width: f32,
-        viewport_height: f32,
-    ) -> Self {
-        Self::render_page_internal(
-            html,
-            extra_css,
-            None,
-            viewport_width,
-            viewport_height,
-            HashMap::new(),
-            HashMap::new(),
-            None,
-        )
+    pub fn render_page(html: &str, extra_css: &str, viewport_width: f32, viewport_height: f32) -> Self {
+        Self::render_page_internal(html, extra_css, "", None, viewport_width, viewport_height, HashMap::new(), HashMap::new(), None)
     }
 
     /// Render page using a real `TextMeasurer` (e.g. `FontAtlas::text_measurer()`).
-    pub fn render_page_with_measurer(
-        html: &str,
-        viewport_w: f32,
-        viewport_h: f32,
-        measurer: Option<Arc<dyn TextMeasurer>>,
-    ) -> Self {
-        Self::render_page_internal(
-            html,
-            "",
-            None,
-            viewport_w,
-            viewport_h,
-            HashMap::new(),
-            HashMap::new(),
-            measurer,
-        )
+    pub fn render_page_with_measurer(html: &str, viewport_w: f32, viewport_h: f32, measurer: Option<Arc<dyn TextMeasurer>>) -> Self {
+        Self::render_page_internal(html, "", "", None, viewport_w, viewport_h, HashMap::new(), HashMap::new(), measurer)
     }
 
     /// Render page providing initial origin-scoped `localStorage` and tab `sessionStorage` maps
@@ -129,16 +105,7 @@ impl PageDocument {
         local_storage: HashMap<String, String>,
         session_storage: HashMap<String, String>,
     ) -> Self {
-        Self::render_page_internal(
-            html,
-            extra_css,
-            None,
-            viewport_width,
-            viewport_height,
-            local_storage,
-            session_storage,
-            None,
-        )
+        Self::render_page_internal(html, extra_css, "", None, viewport_width, viewport_height, local_storage, session_storage, None)
     }
 
     /// Render page with preloaded external stylesheets, external `<script src>` sources,
@@ -154,9 +121,27 @@ impl PageDocument {
         session_storage: HashMap<String, String>,
         measurer: Option<Arc<dyn TextMeasurer>>,
     ) -> Self {
+        Self::render_page_internal(html, extra_css, "", Some(external_scripts), viewport_width, viewport_height, local_storage, session_storage, measurer)
+    }
+
+    /// Same as `render_page_with_resources` while initializing `document_url` before inline scripts
+    /// and `DOMContentLoaded` run.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_page_with_resources_for_url(
+        html: &str,
+        extra_css: &str,
+        document_url: &str,
+        external_scripts: &HashMap<String, String>,
+        viewport_width: f32,
+        viewport_height: f32,
+        local_storage: HashMap<String, String>,
+        session_storage: HashMap<String, String>,
+        measurer: Option<Arc<dyn TextMeasurer>>,
+    ) -> Self {
         Self::render_page_internal(
             html,
             extra_css,
+            document_url,
             Some(external_scripts),
             viewport_width,
             viewport_height,
@@ -170,6 +155,7 @@ impl PageDocument {
     fn render_page_internal(
         html: &str,
         extra_css: &str,
+        document_url: &str,
         external_scripts: Option<&HashMap<String, String>>,
         viewport_width: f32,
         viewport_height: f32,
@@ -191,7 +177,7 @@ impl PageDocument {
         let mut initial_scroll_y = 0.0f32;
         let mut initial_pending_scroll = None;
 
-        if contains_ci(html, "<script") {
+        if dom.has_script {
             let mut rt = js::JsRuntime::new();
             let mut host = js::vm::HostContext {
                 dom: &mut dom,
@@ -214,6 +200,7 @@ impl PageDocument {
                 viewport_height,
                 page_scroll_y: 0.0,
                 pending_scroll_y: None,
+                document_url,
             };
             if let Some(ext) = external_scripts {
                 rt.run_scripts_with_resources(ext, &mut host);
@@ -330,6 +317,7 @@ impl PageDocument {
             session_storage,
             storage_dirty,
             console_logs,
+            document_url: document_url.to_owned(),
         };
         doc.run_post_layout_dom_content_loaded();
         doc
@@ -485,6 +473,19 @@ impl PageDocument {
         (visual_changed, cursor_pointer, hover_href)
     }
 
+    /// Set document URL used by `window.location`, `document.URL`, and `new URL(rel)`.
+    pub fn set_document_url(&mut self, url: &str) {
+        self.document_url = url.to_owned();
+    }
+
+    pub fn extract_base_href(html: &str) -> Option<String> {
+        real_web::extract_base_href(html)
+    }
+
+    pub fn extract_css_imports(css: &str) -> Vec<String> {
+        real_web::extract_css_imports(css)
+    }
+
     /// Extract executable external `<script src="...">` URLs in document order.
     pub fn extract_external_scripts(html: &str) -> Vec<String> {
         js::extract_external_scripts_from_html(html)
@@ -499,6 +500,9 @@ impl PageDocument {
         let mut stack = vec![dom.root];
         while let Some(id) = stack.pop() {
             if let Some(el) = dom.node(id).as_element() {
+                if el.tag == "template" {
+                    continue;
+                }
                 if el.tag == "link" {
                     let is_stylesheet = el
                         .attr("rel")
@@ -524,26 +528,7 @@ impl PageDocument {
     }
 
     pub fn extract_image_sources(&self) -> Vec<String> {
-        let mut srcs = Vec::new();
-        let mut stack = vec![self.dom.root];
-        while let Some(id) = stack.pop() {
-            if let Some(el) = self.dom.node(id).as_element() {
-                if el.tag == "img" {
-                    if let Some(src) = el.attr("src").filter(|s| !s.trim().is_empty()) {
-                        let s = src.trim().to_owned();
-                        if !srcs.contains(&s) {
-                            srcs.push(s);
-                        }
-                    }
-                }
-            }
-            let mut c = self.dom.node(id).last_child;
-            while let Some(cid) = c {
-                stack.push(cid);
-                c = self.dom.node(cid).prev_sibling;
-            }
-        }
-        srcs
+        real_web::collect_all_image_sources(&self.dom)
     }
 
     pub fn update_image_sizes(

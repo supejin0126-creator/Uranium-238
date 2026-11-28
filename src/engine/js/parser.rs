@@ -155,6 +155,8 @@ impl Parser {
                 let body = Box::new(self.parse_stmt()?);
                 Ok(Stmt::While { cond, body })
             }
+            Token::Do => self.parse_do_while_stmt(),
+            Token::Switch => self.parse_switch_stmt(),
             Token::For => self.parse_for_stmt(),
             Token::Return => {
                 self.advance();
@@ -298,6 +300,12 @@ impl Parser {
             Token::StarEq => Some(AssignOp::MulAssign),
             Token::SlashEq => Some(AssignOp::DivAssign),
             Token::PercentEq => Some(AssignOp::RemAssign),
+            Token::BitAndEq => Some(AssignOp::BitAndAssign),
+            Token::BitOrEq => Some(AssignOp::BitOrAssign),
+            Token::BitXorEq => Some(AssignOp::BitXorAssign),
+            Token::ShlEq => Some(AssignOp::ShlAssign),
+            Token::ShrEq => Some(AssignOp::ShrAssign),
+            Token::UShrEq => Some(AssignOp::UShrAssign),
             _ => None,
         };
         if let Some(op) = op {
@@ -344,6 +352,7 @@ impl Parser {
         }
         let unary_op = match self.peek() {
             Token::Bang => Some(UnaryOp::Not),
+            Token::Tilde => Some(UnaryOp::BitNot),
             Token::Minus => Some(UnaryOp::Neg),
             Token::Plus => Some(UnaryOp::Pos),
             Token::Typeof => Some(UnaryOp::Typeof),
@@ -463,6 +472,10 @@ impl Parser {
             Token::Str(s) => {
                 self.advance();
                 Ok(Expr::Str(s))
+            }
+            Token::Regex(pattern, flags) => {
+                self.advance();
+                Ok(Expr::Regex { pattern, flags })
             }
             Token::Template(raw_parts) => {
                 self.advance();

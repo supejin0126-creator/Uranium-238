@@ -7,6 +7,7 @@ use super::fetch_api::{call_response_method, eval_fetch_call};
 use super::promise::{call_promise_method, call_promise_static};
 use super::value::JsValue;
 use super::vm::{HostContext, JsVm};
+use super::web_apis::eval_url_new;
 
 pub fn global_fn_token(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -17,6 +18,17 @@ pub fn global_fn_token(name: &str) -> Option<&'static str> {
         "String" => "String",
         "Number" => "Number",
         "Boolean" => "Boolean",
+        "encodeURIComponent" => "encodeURIComponent",
+        "decodeURIComponent" => "decodeURIComponent",
+        "encodeURI" => "encodeURI",
+        "decodeURI" => "decodeURI",
+        "URL" => "URL",
+        "URLSearchParams" => "URLSearchParams",
+        "RegExp" => "RegExp",
+        "Event" => "Event",
+        "CustomEvent" => "CustomEvent",
+        "matchMedia" => "matchMedia",
+        "__twfwb_noop" => "__twfwb_noop",
         "setTimeout" => "setTimeout",
         "clearTimeout" => "clearTimeout",
         "setInterval" => "setInterval",
@@ -75,9 +87,11 @@ pub fn call_builtin_global_with_vm(
             Ok(JsValue::Undefined)
         }
         "fetch" => Ok(eval_fetch_call(vm, args)),
-        "scrollTo" | "scroll" | "scrollBy" => {
+        "scrollTo" | "scroll" | "scrollBy" | "matchMedia" => {
             Ok(call_window_method(vm, name, args, host)?.unwrap_or(JsValue::Undefined))
         }
+        "URL" => eval_url_new(args, host.document_url),
+        "__twfwb_noop" => Ok(JsValue::Undefined),
         other => call_builtin_global(other, args),
     }
 }

@@ -1,6 +1,7 @@
 mod calc;
 mod colors;
 mod effects;
+pub(crate) mod ext_parse;
 mod media;
 pub mod motion;
 pub mod motion_parse;
@@ -13,6 +14,7 @@ mod tests;
 
 pub use calc::CalcLength;
 pub use colors::parse_color;
+pub use crate::engine::real_web::extract_css_imports;
 pub use effects::{
     BoxShadow, BoxShadowSpec, GridAutoRepeat, GridPlacement, GridTemplate, GridTrack,
     GridTrackBound, LinearGradient,
@@ -72,6 +74,9 @@ pub enum PseudoClass {
     Hover,
     Focus,
     Checked,
+    Is(Vec<Selector>),
+    Where(Vec<Selector>),
+    Not(Vec<Selector>),
     NeverMatch, // :active, :visited, ::before, ::after, etc.
 }
 
@@ -202,6 +207,14 @@ pub enum TextOverflow {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextTransform {
+    None,
+    Uppercase,
+    Lowercase,
+    Capitalize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WhiteSpace {
     Normal,
     Nowrap,
@@ -308,6 +321,12 @@ pub enum Property {
     TextAlign(TextAlign),
     TextDecoration(TextDecoration),
     TextOverflow(TextOverflow),
+    TextTransform(TextTransform),
+    ClipEmpty(bool),
+    DeferredMath {
+        slot: ext_parse::StyleMathSlot,
+        expr: ext_parse::MathLenExpr,
+    },
     WhiteSpace(WhiteSpace),
     Overflow(Overflow),
     Visibility(Visibility),

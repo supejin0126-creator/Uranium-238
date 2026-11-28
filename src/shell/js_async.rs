@@ -10,7 +10,7 @@ use super::{BrowserShell, ShellAction};
 const MAX_SYNC_PENDING_JS_FETCHES: usize = 256;
 
 impl BrowserShell {
-    fn render_doc_with_resources_and_storage(
+    pub(super) fn render_doc_with_resources_and_storage(
         &mut self,
         tab_idx: usize,
         final_url: &str,
@@ -40,9 +40,10 @@ impl BrowserShell {
             .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
             .unwrap_or_default();
 
-        PageDocument::render_page_with_resources(
+        PageDocument::render_page_with_resources_for_url(
             html,
             extra_css,
+            final_url,
             external_scripts,
             cw,
             ch,
@@ -63,8 +64,15 @@ impl BrowserShell {
         if srcs.is_empty() {
             return HashMap::new();
         }
-        let (scripts, logs) =
-            net::fetch_external_scripts_logged(tab_id, final_url, &srcs, Some(cookies));
+        let base_href = net::validated_base_href(final_url, html);
+        let base_ref = base_href.as_deref().unwrap_or(final_url);
+        let (scripts, logs) = net::fetch_external_scripts_with_base_logged(
+            tab_id,
+            final_url,
+            base_ref,
+            &srcs,
+            Some(cookies),
+        );
         for log in logs {
             self.push_network_log(log);
         }
@@ -141,9 +149,11 @@ impl BrowserShell {
             doc_title
         };
 
+        let computed_base = net::validated_base_href(&final_url, &html);
+        let base_ref = computed_base.as_deref().unwrap_or(&final_url);
         let mut cached_sizes = HashMap::new();
         for src in doc.extract_image_sources() {
-            let resolved = net::resolve_url(&final_url, &src);
+            let resolved = net::resolve_url(base_ref, &src);
             if let Some(&dims) = self.image_dims.get(&resolved) {
                 cached_sizes.insert(src, dims);
             }
@@ -154,16 +164,24 @@ impl BrowserShell {
 
         let cw = content_w.max(100.0);
         let ch = content_h.max(100.0);
-        doc.sync_viewport_scroll(0.0, cw, ch);
+        let restore_sy = self.tabs[tab_idx].pending_restore_scroll_y.take();
+        let initial_scroll = restore_sy
+            .map(|sy| sy.clamp(0.0, (doc.content_height() - ch).max(0.0)))
+            .unwrap_or(0.0);
+        doc.sync_viewport_scroll(initial_scroll, cw, ch);
 
         let tab = &mut self.tabs[tab_idx];
         tab.title = title.clone();
         tab.url = final_url.clone();
+        tab.base_url = computed_base;
         tab.raw_html = html;
+        tab.extra_css = extra_css;
+        tab.external_scripts = external_scripts.clone();
+        tab.reader_mode = false;
         tab.doc = doc;
         tab.fetch_us = fetch_us;
         tab.status_code = status_code;
-        tab.scroll_y = 0.0;
+        tab.scroll_y = initial_scroll;
         tab.clear_smooth_scroll();
         tab.layout_dirty = false;
         tab.is_loading = false;

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use super::{ComputedStyle, StyleContext};
+use super::{ComputedStyle, MathLengthList, StyleContext};
 
 static EMPTY_VARS: OnceLock<HashMap<String, String>> = OnceLock::new();
 
@@ -10,6 +10,7 @@ fn vars_map(opt: &Option<Arc<HashMap<String, String>>>) -> &HashMap<String, Stri
     opt.as_deref()
         .unwrap_or_else(|| EMPTY_VARS.get_or_init(HashMap::new))
 }
+use crate::engine::css::ext_parse::{MathLenExpr, StyleMathSlot};
 use crate::engine::css::{
     expand_property_resolved, resolve_css_vars_fast, AlignItems, AlignSelf, BoxSizing, Declaration,
     Display, FlexDirection, FlexWrap, GridAutoRepeat, GridTemplate, GridTrack, GridTrackBound,
@@ -69,6 +70,8 @@ impl ComputedStyle {
             text_align: parent.text_align,
             text_decoration: parent.text_decoration,
             text_overflow: TextOverflow::Clip,
+            text_transform: parent.text_transform,
+            clip_empty: false,
             white_space: parent.white_space,
             overflow: Overflow::Visible,
             visibility: parent.visibility,
@@ -89,6 +92,7 @@ impl ComputedStyle {
             grid_row: Default::default(),
             custom_vars: parent.custom_vars.as_ref().map(Arc::clone),
             motion: None,
+            math_lengths: None,
         }
     }
 
@@ -108,6 +112,8 @@ impl ComputedStyle {
             line_height_spec: parent.line_height_spec,
             text_align: parent.text_align,
             text_decoration: parent.text_decoration,
+            text_transform: parent.text_transform,
+            clip_empty: parent.clip_empty,
             white_space: parent.white_space,
             visibility: parent.visibility,
             list_style_type: parent.list_style_type,
@@ -459,6 +465,11 @@ fn apply_declaration(
         Property::TextAlign(ta) => style.text_align = ta,
         Property::TextDecoration(td) => style.text_decoration = td,
         Property::TextOverflow(to) => style.text_overflow = to,
+        Property::TextTransform(tt) => style.text_transform = tt,
+        Property::ClipEmpty(c) => style.clip_empty = c,
+        Property::DeferredMath { slot, ref expr } => {
+            apply_deferred_math(style, slot, expr, own_fs, root_fs, vw, vh);
+        }
         Property::WhiteSpace(ws) => style.white_space = ws,
         Property::Overflow(ov) => style.overflow = ov,
         Property::Visibility(v) => style.visibility = v,
@@ -543,6 +554,9 @@ pub(crate) fn layout_affecting_props_equal(a: &ComputedStyle, b: &ComputedStyle)
         && a.line_height_px == b.line_height_px
         && a.text_align == b.text_align
         && a.text_overflow == b.text_overflow
+        && a.text_transform == b.text_transform
+        && a.clip_empty == b.clip_empty
+        && a.math_lengths == b.math_lengths
         && a.white_space == b.white_space
         && a.overflow == b.overflow
         && a.list_style_type == b.list_style_type
@@ -566,4 +580,55 @@ pub(crate) fn layout_affecting_props_equal(a: &ComputedStyle, b: &ComputedStyle)
             || ((a.background_color.a > 0) == (b.background_color.a > 0)
                 && (a.border_color.a > 0) == (b.border_color.a > 0)
                 && a.border_radius == b.border_radius))
+}
+
+fn apply_deferred_math(
+    style: &mut ComputedStyle,
+    slot: StyleMathSlot,
+    expr: &MathLenExpr,
+    own_fs: f32,
+    root_fs: f32,
+    vw: f32,
+    vh: f32,
+) {
+    let resolved = expr.resolve_units(own_fs, root_fs, vw, vh);
+    if !resolved.has_percent() {
+        let len = Length::Px(resolved.eval(0.0, vw, vh));
+        if let Some(list) = style.math_lengths.as_deref_mut() {
+            list.0.retain(|(s, _)| *s != slot);
+        }
+        match slot {
+            StyleMathSlot::Width => style.width = LengthOrAuto::Length(len),
+            StyleMathSlot::Height => style.height = LengthOrAuto::Length(len),
+            StyleMathSlot::MinWidth => style.min_width = len,
+            StyleMathSlot::MaxWidth => style.max_width = Some(len),
+            StyleMathSlot::MinHeight => style.min_height = len,
+            StyleMathSlot::MaxHeight => style.max_height = Some(len),
+            StyleMathSlot::PaddingTop => style.padding_top = len,
+            StyleMathSlot::PaddingRight => style.padding_right = len,
+            StyleMathSlot::PaddingBottom => style.padding_bottom = len,
+            StyleMathSlot::PaddingLeft => style.padding_left = len,
+            StyleMathSlot::MarginTop => style.margin_top = LengthOrAuto::Length(len),
+            StyleMathSlot::MarginRight => style.margin_right = LengthOrAuto::Length(len),
+            StyleMathSlot::MarginBottom => style.margin_bottom = LengthOrAuto::Length(len),
+            StyleMathSlot::MarginLeft => style.margin_left = LengthOrAuto::Length(len),
+            StyleMathSlot::Top => style.top = LengthOrAuto::Length(len),
+            StyleMathSlot::Right => style.right = LengthOrAuto::Length(len),
+            StyleMathSlot::Bottom => style.bottom = LengthOrAuto::Length(len),
+            StyleMathSlot::Left => style.left = LengthOrAuto::Length(len),
+            StyleMathSlot::BorderRadius => style.border_radius = len,
+            StyleMathSlot::FlexBasis => style.flex_basis = LengthOrAuto::Length(len),
+            StyleMathSlot::RowGap => style.row_gap = len,
+            StyleMathSlot::ColumnGap => style.column_gap = len,
+        }
+        return;
+    }
+    let list = style
+        .math_lengths
+        .get_or_insert_with(|| Box::new(MathLengthList(Vec::new())));
+    if let Some((_, slot_expr)) = list.0.iter_mut().find(|(s, _)| *s == slot) {
+        *slot_expr = resolved;
+    } else {
+        list.0.push((slot, resolved));
+    }
 }

@@ -414,6 +414,9 @@ fn hit_test_box_motion(
     }
 
     let style = lb.node_id.map(|nid| &styles[nid.0]);
+    if style.is_some_and(|s| s.clip_empty) {
+        return None;
+    }
     let pre_rect = shift_rect(lb.rect, acc_dx, acc_dy);
     let (sdx, sdy) = style
         .map(|st| compute_sticky_offset(st, pre_rect, cb_rect, scrollport, vp.viewport_w, vp.viewport_h))

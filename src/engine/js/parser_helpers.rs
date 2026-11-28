@@ -1,4 +1,4 @@
-use super::ast::{BinOp, Expr, Stmt};
+use super::ast::{BinOp, Expr, Stmt, SwitchCase};
 use super::lexer::Token;
 use super::parser::{Parser, MAX_PARSE_DEPTH};
 
@@ -26,6 +26,10 @@ impl Parser {
             Token::Else => "else".into(),
             Token::For => "for".into(),
             Token::While => "while".into(),
+            Token::Do => "do".into(),
+            Token::Switch => "switch".into(),
+            Token::Case => "case".into(),
+            Token::Default => "default".into(),
             Token::Of => "of".into(),
             Token::In => "in".into(),
             Token::Break => "break".into(),
@@ -236,6 +240,46 @@ impl Parser {
         self.expect(&Token::RBrace)?;
         Ok(Expr::Object(props))
     }
+
+    pub(super) fn parse_do_while_stmt(&mut self) -> Result<Stmt, String> {
+        self.advance(); // 'do'
+        let body = Box::new(self.parse_stmt()?);
+        self.expect(&Token::While)?;
+        self.expect(&Token::LParen)?;
+        let cond = self.parse_expr()?;
+        self.expect(&Token::RParen)?;
+        while self.eat(&Token::Semi) {}
+        Ok(Stmt::DoWhile { body, cond })
+    }
+
+    pub(super) fn parse_switch_stmt(&mut self) -> Result<Stmt, String> {
+        self.advance(); // 'switch'
+        self.expect(&Token::LParen)?;
+        let disc = self.parse_expr()?;
+        self.expect(&Token::RParen)?;
+        self.expect(&Token::LBrace)?;
+        let mut cases = Vec::new();
+        while !matches!(self.peek(), Token::RBrace | Token::Eof) {
+            let test = if self.eat(&Token::Case) {
+                Some(self.parse_expr()?)
+            } else if self.eat(&Token::Default) {
+                None
+            } else {
+                return Err(format!("Expected case/default in switch, found {:?}", self.peek()));
+            };
+            self.expect(&Token::Colon)?;
+            let mut body = Vec::new();
+            while !matches!(
+                self.peek(),
+                Token::Case | Token::Default | Token::RBrace | Token::Eof
+            ) {
+                body.push(self.parse_stmt()?);
+            }
+            cases.push(SwitchCase { test, body });
+        }
+        self.expect(&Token::RBrace)?;
+        Ok(Stmt::Switch { disc, cases })
+    }
 }
 
 pub(super) fn bin_op_info(tok: &Token) -> Option<(BinOp, u8, bool)> {
@@ -243,22 +287,28 @@ pub(super) fn bin_op_info(tok: &Token) -> Option<(BinOp, u8, bool)> {
         Token::QuestionQuestion => (BinOp::Nullish, 1, false),
         Token::PipePipe => (BinOp::Or, 2, false),
         Token::AmpAmp => (BinOp::And, 3, false),
-        Token::EqEq => (BinOp::Eq, 4, false),
-        Token::EqEqEq => (BinOp::StrictEq, 4, false),
-        Token::BangEq => (BinOp::Ne, 4, false),
-        Token::BangEqEq => (BinOp::StrictNe, 4, false),
-        Token::Lt => (BinOp::Lt, 5, false),
-        Token::LtEq => (BinOp::Le, 5, false),
-        Token::Gt => (BinOp::Gt, 5, false),
-        Token::GtEq => (BinOp::Ge, 5, false),
-        Token::In => (BinOp::In, 5, false),
-        Token::Instanceof => (BinOp::Instanceof, 5, false),
-        Token::Plus => (BinOp::Add, 6, false),
-        Token::Minus => (BinOp::Sub, 6, false),
-        Token::Star => (BinOp::Mul, 7, false),
-        Token::Slash => (BinOp::Div, 7, false),
-        Token::Percent => (BinOp::Rem, 7, false),
-        Token::StarStar => (BinOp::Pow, 8, true),
+        Token::BitOr => (BinOp::BitOr, 4, false),
+        Token::BitXor => (BinOp::BitXor, 5, false),
+        Token::BitAnd => (BinOp::BitAnd, 6, false),
+        Token::EqEq => (BinOp::Eq, 7, false),
+        Token::EqEqEq => (BinOp::StrictEq, 7, false),
+        Token::BangEq => (BinOp::Ne, 7, false),
+        Token::BangEqEq => (BinOp::StrictNe, 7, false),
+        Token::Lt => (BinOp::Lt, 8, false),
+        Token::LtEq => (BinOp::Le, 8, false),
+        Token::Gt => (BinOp::Gt, 8, false),
+        Token::GtEq => (BinOp::Ge, 8, false),
+        Token::In => (BinOp::In, 8, false),
+        Token::Instanceof => (BinOp::Instanceof, 8, false),
+        Token::Shl => (BinOp::Shl, 9, false),
+        Token::Shr => (BinOp::Shr, 9, false),
+        Token::UShr => (BinOp::UShr, 9, false),
+        Token::Plus => (BinOp::Add, 10, false),
+        Token::Minus => (BinOp::Sub, 10, false),
+        Token::Star => (BinOp::Mul, 11, false),
+        Token::Slash => (BinOp::Div, 11, false),
+        Token::Percent => (BinOp::Rem, 11, false),
+        Token::StarStar => (BinOp::Pow, 12, true),
         _ => return None,
     })
 }

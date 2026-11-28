@@ -203,10 +203,20 @@ pub(super) fn selector_matches(
     elem_index: usize,
     sel: &Selector,
 ) -> bool {
+    selector_matches_opt(ctx, elem_indices, node_id, Some(elem_index), sel)
+}
+
+fn selector_matches_opt(
+    ctx: &StyleContext<'_>,
+    elem_indices: &[u32],
+    node_id: NodeId,
+    known_elem_index: Option<usize>,
+    sel: &Selector,
+) -> bool {
     let Some(last) = sel.segments.last() else {
         return false;
     };
-    if !matches_compound(ctx, elem_indices, node_id, Some(elem_index), &last.1) {
+    if !matches_compound(ctx, elem_indices, node_id, known_elem_index, &last.1) {
         return false;
     }
     match_segments_back(
@@ -398,6 +408,22 @@ fn matches_compound(
                     if diff % *a != 0 || diff / *a < 0 {
                         return false;
                     }
+                }
+            }
+            PseudoClass::Is(sels) | PseudoClass::Where(sels) => {
+                if !sels
+                    .iter()
+                    .any(|s| selector_matches_opt(ctx, elem_indices, id, known_elem_index, s))
+                {
+                    return false;
+                }
+            }
+            PseudoClass::Not(sels) => {
+                if sels
+                    .iter()
+                    .any(|s| selector_matches_opt(ctx, elem_indices, id, known_elem_index, s))
+                {
+                    return false;
                 }
             }
         }

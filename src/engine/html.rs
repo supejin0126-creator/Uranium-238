@@ -465,7 +465,7 @@ fn decode_entity(entity: &str) -> Option<char> {
         "rsquo" => '’',
         "ldquo" => '“',
         "rdquo" => '”',
-        _ => return None,
+        _ => return crate::engine::real_web::decode_extra_entity(entity),
     })
 }
 

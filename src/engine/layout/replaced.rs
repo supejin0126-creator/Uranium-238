@@ -30,7 +30,7 @@ pub(super) fn layout_image_node(
         forced_border_width,
         ctx,
     );
-    let src = el.attr("src").unwrap_or("").to_owned();
+    let src = crate::engine::real_web::resolve_image_src_attr(ctx.dom, node_id, el).unwrap_or_default();
     let html_w = el.attr("width").and_then(|s| s.trim().parse::<f32>().ok());
     let html_h = el.attr("height").and_then(|s| s.trim().parse::<f32>().ok());
 

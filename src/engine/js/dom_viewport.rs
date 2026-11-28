@@ -30,10 +30,11 @@ pub fn eval_window_member(vm: &JsVm, prop: &str, host: &HostContext<'_>) -> JsVa
         "fetch" => JsValue::GlobalFn("fetch"),
         "scrollTo" | "scroll" => JsValue::GlobalFn("scrollTo"),
         "scrollBy" => JsValue::GlobalFn("scrollBy"),
-        "location" => {
-            let pairs = vec![("href".to_owned(), JsValue::Str(String::new()))];
-            JsValue::Object(Rc::new(RefCell::new(pairs)))
-        }
+        "matchMedia" => JsValue::GlobalFn("matchMedia"),
+        "devicePixelRatio" => JsValue::Number(1.0),
+        "location" => super::web_apis::make_location_object(host.document_url),
+        "navigator" => super::web_apis::make_navigator_object(),
+        "history" => super::web_apis::make_history_object(),
         other => vm.lookup_var(other).unwrap_or(JsValue::Undefined),
     }
 }
@@ -76,6 +77,14 @@ pub fn call_window_method(
                 }
             }
             Ok(Some(JsValue::Undefined))
+        }
+        "matchMedia" => {
+            let q = args.first().map(JsValue::to_js_string).unwrap_or_default();
+            Ok(Some(super::web_apis::make_match_media(
+                &q,
+                host.viewport_width,
+                host.viewport_height,
+            )))
         }
         "removeEventListener" => {
             let ev = args.first().map(JsValue::to_js_string).unwrap_or_default();

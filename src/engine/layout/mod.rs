@@ -449,14 +449,20 @@ pub(crate) fn layout_document_with_measurer_id(
         false,
     );
 
-    let natural_height = (root.rect.y + root.rect.height + root.margin.bottom).max(0.0);
+    parallel::finalize_cull_bounds(&mut root, styles);
+    let mut natural_height = (root.rect.y + root.rect.height + root.margin.bottom)
+        .max(root.cull.max_y)
+        .max(0.0);
+    if dom.node_count() < 50_000 || natural_height <= ctx.viewport_height + 1.0 {
+        natural_height = natural_height
+            .max(crate::engine::real_web::max_flow_content_bottom(&root, styles));
+    }
     if root.rect.height < ctx.viewport_height {
         root.rect.height = ctx.viewport_height;
         root.padding_rect.height = ctx.viewport_height - root.border.vertical();
         root.content_rect.height = root.padding_rect.height - root.padding.vertical();
     }
 
-    parallel::finalize_cull_bounds(&mut root, styles);
     let box_count = root.count_boxes();
     LayoutResult {
         root,

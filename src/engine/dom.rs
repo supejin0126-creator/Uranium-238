@@ -228,54 +228,42 @@ pub struct DomTree {
     arena: Arena<DomNode>,
     pub root: NodeId,
     style_nodes: Vec<NodeId>,
+    pub(crate) has_script: bool,
+    pub(crate) has_template: bool,
 }
 
 impl Default for DomTree {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 impl DomTree {
-    pub fn new() -> Self {
-        Self::with_capacity(64)
-    }
+    pub fn new() -> Self { Self::with_capacity(64) }
 
     pub fn with_capacity(capacity: usize) -> Self {
         let mut arena = Arena::with_capacity(capacity);
         let root = arena.alloc(DomNode::new(NodeKind::Document));
-        Self { arena, root, style_nodes: Vec::new() }
+        Self { arena, root, style_nodes: Vec::new(), has_script: false, has_template: false }
     }
 
     #[inline]
-    pub fn node(&self, id: NodeId) -> &DomNode {
-        &self.arena[id]
-    }
+    pub fn node(&self, id: NodeId) -> &DomNode { &self.arena[id] }
 
     #[inline]
-    pub fn node_mut(&mut self, id: NodeId) -> &mut DomNode {
-        &mut self.arena[id]
-    }
+    pub fn node_mut(&mut self, id: NodeId) -> &mut DomNode { &mut self.arena[id] }
 
     #[inline]
-    pub fn get(&self, id: NodeId) -> Option<&DomNode> {
-        self.arena.get(id)
-    }
+    pub fn get(&self, id: NodeId) -> Option<&DomNode> { self.arena.get(id) }
 
     #[inline]
-    pub fn node_count(&self) -> usize {
-        self.arena.len()
-    }
+    pub fn node_count(&self) -> usize { self.arena.len() }
 
     #[inline]
     pub fn create_element(&mut self, tag: String, attrs: Vec<(String, String)>) -> NodeId {
-        let is_style = tag == "style";
-        let id = self
-            .arena
-            .alloc(DomNode::new(NodeKind::Element(ElementData::new(tag, attrs))));
-        if is_style {
-            self.style_nodes.push(id);
-        }
+        let (is_style, is_script, is_tpl) = (tag == "style", tag == "script", tag == "template");
+        let id = self.arena.alloc(DomNode::new(NodeKind::Element(ElementData::new(tag, attrs))));
+        if is_style { self.style_nodes.push(id); }
+        if is_script { self.has_script = true; }
+        if is_tpl { self.has_template = true; }
         id
     }
 
@@ -383,7 +371,9 @@ impl DomTree {
         }
         let mut css = String::new();
         for &sid in &self.style_nodes {
-            if self.is_ancestor_or_self(self.root, sid) {
+            if self.is_ancestor_or_self(self.root, sid)
+                && (!self.has_template || !crate::engine::real_web::has_template_ancestor(self, sid))
+            {
                 css.push_str(&self.collect_text(sid));
                 css.push('\n');
             }

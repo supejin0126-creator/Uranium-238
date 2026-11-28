@@ -118,8 +118,11 @@ impl BrowserShell {
             let _ = self.handle_context_menu_click(x, y);
             return ShellAction::Redraw;
         }
+        let over_ac = self
+            .autocomplete_dropdown_rect()
+            .is_some_and(|r| r.contains(x, y));
         let in_page = self.screen_to_page_coords(x, y).is_some();
-        if !in_page || (self.find_bar_open && self.find_bar_rect().contains(x, y)) {
+        if !in_page || over_ac || (self.find_bar_open && self.find_bar_rect().contains(x, y)) {
             return self.handle_click(x, y);
         }
         self.clear_selection();
@@ -172,10 +175,14 @@ impl BrowserShell {
             let _ = self.handle_context_menu_click(x, y);
             return ShellAction::Redraw;
         }
+        if let Some(act) = self.handle_autocomplete_click(x, y) {
+            return act;
+        }
         // 1. Tab bar clicks
         if (0.0..TAB_BAR_HEIGHT).contains(&y) {
             self.address_focused = false;
             self.address_selected_all = false;
+            self.dismiss_autocomplete();
             self.find_focused = false;
             let layout = self.compute_chrome_layout();
             for (idx, tab_rect) in layout.tab_rects.iter().enumerate() {
@@ -214,6 +221,11 @@ impl BrowserShell {
                 self.reload();
                 return ShellAction::Redraw;
             }
+            if layout.home_rect.contains(x, y) {
+                self.dismiss_autocomplete();
+                self.navigate_or_async("twfwb://welcome");
+                return ShellAction::Redraw;
+            }
             if layout.zoom_rect.contains(x, y) {
                 return self.reset_zoom();
             }
@@ -228,6 +240,7 @@ impl BrowserShell {
                 return self.toggle_devtools();
             }
             if layout.go_rect.contains(x, y) {
+                self.dismiss_autocomplete();
                 let target = self.address_input.clone();
                 self.navigate_or_async(&target);
                 return ShellAction::Redraw;
@@ -242,10 +255,12 @@ impl BrowserShell {
                     self.address_selected_all = false;
                     self.cursor_byte_idx = self.address_input.len();
                 }
+                self.refresh_autocomplete();
                 return ShellAction::Redraw;
             }
             self.address_focused = false;
             self.address_selected_all = false;
+            self.dismiss_autocomplete();
             return ShellAction::Redraw;
         }
 
@@ -253,6 +268,7 @@ impl BrowserShell {
         if self.bookmarks_bar_rect().is_some_and(|r| r.contains(x, y)) {
             self.address_focused = false;
             self.address_selected_all = false;
+            self.dismiss_autocomplete();
             self.find_focused = false;
             self.devtools.console_focused = false;
             return self.handle_bookmarks_bar_click(x, y);
@@ -262,6 +278,7 @@ impl BrowserShell {
         if self.find_bar_open && self.find_bar_rect().contains(x, y) {
             self.address_focused = false;
             self.address_selected_all = false;
+            self.dismiss_autocomplete();
             self.devtools.console_focused = false;
             let fb = self.find_bar_layout();
             if fb.prev_rect.contains(x, y) {
@@ -284,11 +301,13 @@ impl BrowserShell {
         {
             self.address_focused = false;
             self.address_selected_all = false;
+            self.dismiss_autocomplete();
             self.find_focused = false;
             return self.handle_devtools_click(x, y);
         }
 
         // 5. Page content clicks (JS click/change/submit events, links, form controls, focus)
+        self.dismiss_autocomplete();
         self.handle_page_click(x, y)
     }
 
@@ -310,6 +329,7 @@ impl BrowserShell {
             let idx = self.clamp_char_boundary(self.cursor_byte_idx);
             self.address_input.insert_str(idx, &clean);
             self.cursor_byte_idx = idx + clean.len();
+            self.refresh_autocomplete();
             return ShellAction::Redraw;
         }
 
@@ -360,6 +380,7 @@ impl BrowserShell {
                 self.address_focused = true;
                 self.address_selected_all = true;
                 self.cursor_byte_idx = self.address_input.len();
+                self.refresh_autocomplete();
                 ShellAction::Redraw
             }
             KeyAction::FindInPage => {
@@ -434,6 +455,7 @@ impl BrowserShell {
             }
             KeyAction::Enter => {
                 if self.address_focused {
+                    self.dismiss_autocomplete();
                     let target = self.address_input.clone();
                     self.navigate_or_async(&target);
                     return ShellAction::Redraw;
@@ -474,6 +496,7 @@ impl BrowserShell {
                     return ShellAction::Redraw;
                 }
                 if self.address_focused {
+                    self.dismiss_autocomplete();
                     self.sync_address_bar_to_active_tab();
                     return ShellAction::Redraw;
                 }
@@ -502,8 +525,20 @@ impl BrowserShell {
             KeyAction::Right => self.handle_right(),
             KeyAction::Home => self.handle_home(),
             KeyAction::End => self.handle_end(),
-            KeyAction::Up => self.handle_scroll(48.0),
-            KeyAction::Down => self.handle_scroll(-48.0),
+            KeyAction::Up => {
+                if self.address_focused && self.autocomplete.visible {
+                    self.move_autocomplete_selection(-1)
+                } else {
+                    self.handle_scroll(48.0)
+                }
+            }
+            KeyAction::Down => {
+                if self.address_focused {
+                    self.move_autocomplete_selection(1)
+                } else {
+                    self.handle_scroll(-48.0)
+                }
+            }
             KeyAction::PageUp => {
                 let (_, ch) = self.layout_dimensions_for(self.active().zoom);
                 self.handle_scroll((ch * 0.85 * self.active().zoom).max(120.0))
@@ -512,10 +547,11 @@ impl BrowserShell {
                 let (_, ch) = self.layout_dimensions_for(self.active().zoom);
                 self.handle_scroll(-(ch * 0.85 * self.active().zoom).max(120.0))
             }
+            other => self.handle_extra_key_action(other),
         }
     }
 
-    fn forward_focused_input_key(&mut self, key: InputKey) -> ShellAction {
+    pub(super) fn forward_focused_input_key(&mut self, key: InputKey) -> ShellAction {
         if self.active().doc.focused_is_text_input() {
             let _ = self.tabs[self.active_tab].doc.handle_focused_key(key);
             if matches!(key, InputKey::Backspace | InputKey::Delete) {
@@ -525,123 +561,5 @@ impl BrowserShell {
         } else {
             ShellAction::None
         }
-    }
-
-    fn handle_backspace(&mut self) -> ShellAction {
-        if self.address_focused {
-            if self.address_selected_all {
-                self.address_input.clear();
-                self.cursor_byte_idx = 0;
-                self.address_selected_all = false;
-                return ShellAction::Redraw;
-            }
-            let idx = self.clamp_char_boundary(self.cursor_byte_idx);
-            if idx > 0 {
-                if let Some((prev_idx, _)) = self.address_input[..idx].char_indices().last() {
-                    self.address_input.remove(prev_idx);
-                    self.cursor_byte_idx = prev_idx;
-                    return ShellAction::Redraw;
-                }
-            }
-            return ShellAction::None;
-        }
-        if self.find_bar_open && self.find_focused {
-            if self.find_query.pop().is_some() {
-                self.refresh_find_matches();
-                return ShellAction::Redraw;
-            }
-            return ShellAction::None;
-        }
-        if self.devtools_console_is_focused() {
-            self.devtools.console_input.pop();
-            return ShellAction::Redraw;
-        }
-        self.forward_focused_input_key(InputKey::Backspace)
-    }
-
-    fn handle_delete(&mut self) -> ShellAction {
-        if self.address_focused {
-            if self.address_selected_all {
-                self.address_input.clear();
-                self.cursor_byte_idx = 0;
-                self.address_selected_all = false;
-                return ShellAction::Redraw;
-            }
-            let idx = self.clamp_char_boundary(self.cursor_byte_idx);
-            if idx < self.address_input.len() {
-                self.address_input.remove(idx);
-                return ShellAction::Redraw;
-            }
-            return ShellAction::None;
-        }
-        if self.devtools_console_is_focused() {
-            self.devtools.console_input.clear();
-            return ShellAction::Redraw;
-        }
-        self.forward_focused_input_key(InputKey::Delete)
-    }
-
-    fn handle_left(&mut self) -> ShellAction {
-        if self.address_focused {
-            self.address_selected_all = false;
-            let idx = self.clamp_char_boundary(self.cursor_byte_idx);
-            if let Some((prev_idx, _)) = self.address_input[..idx].char_indices().last() {
-                self.cursor_byte_idx = prev_idx;
-            }
-            return ShellAction::Redraw;
-        }
-        self.forward_focused_input_key(InputKey::Left)
-    }
-
-    fn handle_right(&mut self) -> ShellAction {
-        if self.address_focused {
-            self.address_selected_all = false;
-            let idx = self.clamp_char_boundary(self.cursor_byte_idx);
-            if let Some(ch) = self.address_input[idx..].chars().next() {
-                self.cursor_byte_idx = idx + ch.len_utf8();
-            }
-            return ShellAction::Redraw;
-        }
-        self.forward_focused_input_key(InputKey::Right)
-    }
-
-    fn handle_home(&mut self) -> ShellAction {
-        if self.address_focused {
-            self.address_selected_all = false;
-            self.cursor_byte_idx = 0;
-            return ShellAction::Redraw;
-        }
-        if self.active().doc.focused_is_text_input() {
-            return self.forward_focused_input_key(InputKey::Home);
-        }
-        self.tabs[self.active_tab].clear_smooth_scroll();
-        self.tabs[self.active_tab].scroll_y = 0.0;
-        self.sync_active_viewport_scroll();
-        ShellAction::Redraw
-    }
-
-    fn handle_end(&mut self) -> ShellAction {
-        if self.address_focused {
-            self.address_selected_all = false;
-            self.cursor_byte_idx = self.address_input.len();
-            return ShellAction::Redraw;
-        }
-        if self.active().doc.focused_is_text_input() {
-            return self.forward_focused_input_key(InputKey::End);
-        }
-        let (_, ch) = self.layout_dimensions_for(self.active().zoom);
-        let tab = &mut self.tabs[self.active_tab];
-        tab.clear_smooth_scroll();
-        tab.scroll_y = (tab.doc.content_height() - ch).max(0.0);
-        self.sync_active_viewport_scroll();
-        ShellAction::Redraw
-    }
-
-    pub(super) fn clamp_char_boundary(&self, idx: usize) -> usize {
-        let mut clamped = idx.min(self.address_input.len());
-        while clamped > 0 && !self.address_input.is_char_boundary(clamped) {
-            clamped -= 1;
-        }
-        clamped
     }
 }

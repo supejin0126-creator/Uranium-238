@@ -370,3 +370,116 @@ fn js_fetch_and_external_script_policy_respect_schemes_and_limits() {
     assert!(blocked_resp.body.is_err());
     assert!(blocked_log.error.is_some());
 }
+
+#[test]
+fn smart_omnibox_routing_data_uri_security_svg_rasterizer_and_http_4xx_headers() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    assert_eq!(normalize_url("localhost:8080/app"), "http://localhost:8080/app");
+    assert_eq!(normalize_url("127.0.0.1:3000"), "http://127.0.0.1:3000");
+    assert_eq!(normalize_url("[::1]:8000/test"), "http://[::1]:8000/test");
+    assert_eq!(normalize_url("192.168.1.42:8080"), "http://192.168.1.42:8080");
+    assert_eq!(normalize_url("rust-lang.org/learn"), "https://rust-lang.org/learn");
+    assert_eq!(
+        normalize_url("rust lang"),
+        "https://html.duckduckgo.com/html/?q=rust+lang"
+    );
+    assert!(normalize_url("한글 검색").starts_with("https://html.duckduckgo.com/html/?q="));
+    assert_eq!(
+        normalize_url("wikipedia"),
+        "https://html.duckduckgo.com/html/?q=wikipedia"
+    );
+
+    let data_svg = "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212%22%20r%3D%228%22%20fill%3D%22%2338bdf8%22%2F%3E%3C%2Fsvg%3E";
+    assert!(is_subresource_allowed("https://example.com/", data_svg));
+    assert!(!is_subresource_allowed(
+        "https://example.com/",
+        "data:text/html,<script>alert(1)</script>"
+    ));
+    assert!(!is_link_navigation_allowed("https://example.com/", data_svg));
+
+    let fetched_svg = fetch_bytes(data_svg).expect("data:image/svg+xml should decode");
+    let decoded = decode_image_rgba(&fetched_svg.bytes).expect("SVG rasterizer must decode to RGBA");
+    assert_eq!((decoded.width, decoded.height), (24, 24));
+    let center_idx = ((12 * 24 + 12) * 4) as usize;
+    assert_eq!(decoded.rgba[center_idx], 56);
+    assert_eq!(decoded.rgba[center_idx + 1], 189);
+    assert_eq!(decoded.rgba[center_idx + 2], 248);
+    assert!(decoded.rgba[center_idx + 3] > 240);
+
+    let svg_path = br##"<svg width="32" height="32" viewBox="0 0 32 32"><g transform="translate(2,2)"><path d="M2 2 L26 2 L26 26 Z" fill="#10b981"/></g></svg>"##;
+    let dec_path = decode_image_rgba(svg_path).expect("path + <g transform> SVG must decode");
+    assert_eq!((dec_path.width, dec_path.height), (32, 32));
+    assert!(dec_path
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|px| px[1] > 150 && px[3] > 200));
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind 404 header server");
+    let addr = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        for i in 0..2 {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            assert!(req.contains("Mozilla/5.0"));
+            assert!(req.contains("Accept-Language: ko-KR"));
+            if i == 0 {
+                assert!(!req.contains("Referer:"));
+                let body = "<html><title>Custom 404</title><body><h1>Missing Page</h1></body></html>";
+                let resp = format!(
+                    "HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            } else {
+                assert!(req.contains(&format!("Referer: http://{addr}/missing")));
+                assert!(!req.contains("#secret"));
+                let body = "ok";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        }
+    });
+
+    let err_page = fetch_url(&format!("http://{addr}/missing")).expect("HTTP 404 HTML should render");
+    assert_eq!(err_page.status, 404);
+    assert!(err_page.html.contains("Missing Page"));
+
+    let fetch_req = crate::engine::JsFetchRequest {
+        request_id: 77,
+        url: format!("http://{addr}/api"),
+        method: "GET".to_string(),
+        headers: Vec::new(),
+        body: None,
+    };
+    let (resp, _) = execute_js_fetch(
+        1,
+        &format!("http://{addr}/missing#secret"),
+        &fetch_req,
+        None,
+    );
+    assert!(resp.ok);
+    handle.join().unwrap();
+
+    // Zero-alloc inline <style> @import scanner must ignore comments, <script>, and <template>.
+    let html_with_inert = r#"
+      <!-- <style>@import "comment.css";</style> -->
+      <script>const x = "<style>@import 'script.css';</style>";</script>
+      <template><style>@import "tpl.css";</style></template>
+      <STYLE media="all">@import "real.css";</STYLE>
+    "#;
+    assert_eq!(
+        super::http_client::extract_inline_style_imports(html_with_inert),
+        vec!["real.css".to_string()]
+    );
+}

@@ -25,6 +25,12 @@ pub fn normalize_url(raw: &str) -> String {
         }
         return format!("file:///{normalized}");
     }
+    if looks_like_search_query(trimmed) {
+        return format!("https://html.duckduckgo.com/html/?q={}", percent_encode(trimmed));
+    }
+    if is_local_or_private_target(trimmed) {
+        return format!("http://{trimmed}");
+    }
     format!("https://{trimmed}")
 }
 
@@ -33,6 +39,9 @@ pub fn resolve_url(base_url: &str, href: &str) -> String {
     let h = href.trim();
     if h.is_empty() {
         return base_url.to_string();
+    }
+    if strip_prefix_ignore_ascii_case(h, "data:").is_some() {
+        return h.to_string();
     }
     for scheme in ["twfwb://", "http://", "https://", "file://"] {
         if let Some(rest) = strip_prefix_ignore_ascii_case(h, scheme) {
@@ -113,10 +122,15 @@ pub fn is_link_navigation_allowed(from_url: &str, to_url: &str) -> bool {
     is_scheme_transition_allowed(from_url, to_url)
 }
 
-/// Security policy for subresources (`<link rel="stylesheet">`, `<img>`):
-/// untrusted `http(s)://` pages cannot fetch local `file://` or internal `twfwb://` resources.
+/// Security policy for subresources (`<link rel="stylesheet">`, `<img>`, `<script>`):
+/// untrusted `http(s)://` pages cannot fetch local `file://` or internal `twfwb://` resources;
+/// safe `data:` URIs (allowlisted image/CSS/JS/plain MIME types) are allowed as subresources only.
 pub fn is_subresource_allowed(page_url: &str, res_url: &str) -> bool {
-    is_scheme_transition_allowed(page_url, res_url)
+    let trimmed = res_url.trim();
+    if strip_prefix_ignore_ascii_case(trimmed, "data:").is_some() {
+        return super::data_svg::is_safe_data_subresource_url(trimmed);
+    }
+    is_scheme_transition_allowed(page_url, trimmed)
 }
 
 fn is_scheme_transition_allowed(from_url: &str, to_url: &str) -> bool {
@@ -226,7 +240,54 @@ fn split_scheme_authority(url: &str) -> Option<(&str, &str)> {
     }
 }
 
-fn percent_encode(input: &str) -> String {
+fn looks_like_search_query(trimmed: &str) -> bool {
+    if trimmed.chars().any(|c| c.is_whitespace() || !c.is_ascii()) {
+        return true;
+    }
+    if is_local_or_private_target(trimmed) {
+        return false;
+    }
+    let auth = trimmed.split(['/', '?', '#']).next().unwrap_or("");
+    !auth.contains('.')
+}
+
+fn is_local_or_private_target(trimmed: &str) -> bool {
+    let auth = trimmed.split(['/', '?', '#']).next().unwrap_or("");
+    if auth.starts_with('[') {
+        return auth.contains(']');
+    }
+    let (host, has_numeric_port) = match auth.rsplit_once(':') {
+        Some((h, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
+            (h, true)
+        }
+        _ => (auth, false),
+    };
+    if has_numeric_port && !host.is_empty() && !host.contains(':') {
+        return true;
+    }
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower == "0.0.0.0"
+        || lower == "::1"
+    {
+        return true;
+    }
+    if lower.starts_with("127.") || lower.starts_with("10.") || lower.starts_with("192.168.") {
+        return true;
+    }
+    if let Some(rest) = lower.strip_prefix("172.") {
+        if let Some((second, _)) = rest.split_once('.') {
+            if let Ok(octet) = second.parse::<u8>() {
+                return (16..=31).contains(&octet);
+            }
+        }
+    }
+    false
+}
+
+pub(super) fn percent_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for &b in input.as_bytes() {
         match b {

@@ -25,14 +25,18 @@ use ua::apply_ua_defaults;
 
 use crate::engine::arena::NodeId;
 use crate::engine::css::{
+    ext_parse::{MathLenExpr, StyleMathSlot},
     parse_inline_declarations, AlignItems, AlignSelf, BoxShadowSpec, BoxSizing, Cursor,
     Declaration, Display, FlexDirection, FlexWrap, GridPlacement, GridTemplate, JustifyContent,
     Length, LengthOrAuto, LineHeightValue, LinearGradient, ListStyleType, Overflow, Position,
-    Specificity, Stylesheet, TextAlign, TextDecoration, TextOverflow, Visibility, WhiteSpace,
-    ZIndex,
+    Specificity, Stylesheet, TextAlign, TextDecoration, TextOverflow, TextTransform, Visibility,
+    WhiteSpace, ZIndex,
 };
 use crate::engine::dom::{DomTree, NodeKind};
 use crate::engine::Color;
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MathLengthList(pub(crate) Vec<(StyleMathSlot, MathLenExpr)>);
 
 /// Resolved style values per DOM node (indexed by `NodeId.0`).
 #[derive(Debug, Clone, PartialEq)]
@@ -82,6 +86,8 @@ pub struct ComputedStyle {
     pub text_align: TextAlign,
     pub text_decoration: TextDecoration,
     pub text_overflow: TextOverflow,
+    pub text_transform: TextTransform,
+    pub clip_empty: bool,
     pub white_space: WhiteSpace,
     pub overflow: Overflow,
     pub visibility: Visibility,
@@ -102,6 +108,7 @@ pub struct ComputedStyle {
     pub grid_row: GridPlacement,
     pub custom_vars: Option<Arc<HashMap<String, String>>>,
     pub motion: Option<Box<MotionStyle>>,
+    pub(crate) math_lengths: Option<Box<MathLengthList>>,
 }
 
 impl Default for ComputedStyle {
@@ -152,6 +159,8 @@ impl Default for ComputedStyle {
             text_align: TextAlign::Left,
             text_decoration: TextDecoration::None,
             text_overflow: TextOverflow::Clip,
+            text_transform: TextTransform::None,
+            clip_empty: false,
             white_space: WhiteSpace::Normal,
             overflow: Overflow::Visible,
             visibility: Visibility::Visible,
@@ -172,7 +181,28 @@ impl Default for ComputedStyle {
             grid_row: GridPlacement::default(),
             custom_vars: None,
             motion: None,
+            math_lengths: None,
         }
+    }
+}
+
+impl ComputedStyle {
+    #[inline]
+    pub(crate) fn math_len(&self, slot: StyleMathSlot, pct_base: f32, vw: f32, vh: f32) -> Option<f32> {
+        self.math_lengths.as_deref().and_then(|list| {
+            list.0
+                .iter()
+                .rev()
+                .find(|(s, _)| *s == slot)
+                .map(|(_, expr)| expr.eval(pct_base, vw, vh))
+        })
+    }
+
+    #[inline]
+    pub(crate) fn has_math_slot(&self, slot: StyleMathSlot) -> bool {
+        self.math_lengths
+            .as_deref()
+            .is_some_and(|list| list.0.iter().any(|(s, _)| *s == slot))
     }
 }
 

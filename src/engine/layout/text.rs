@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use super::geometry::is_out_of_flow;
 use super::LayoutContext;
 use crate::engine::arena::NodeId;
-use crate::engine::css::{Display, TextDecoration, WhiteSpace};
+use crate::engine::css::{Display, TextDecoration, TextTransform, WhiteSpace};
 use crate::engine::dom::NodeKind;
 use crate::engine::style::ComputedStyle;
 use crate::engine::{Color, TextMeasurer};
@@ -173,9 +173,11 @@ fn tokenize_text_into_pieces(
     ws: WhiteSpace,
     out: &mut Vec<InlinePiece>,
 ) {
-    if text.is_empty() {
+    if text.is_empty() || style.clip_empty || inline_elem.is_some_and(|id| ctx.styles[id.0].clip_empty) {
         return;
     }
+    let transformed = apply_text_transform(text, style.text_transform);
+    let text = transformed.as_ref();
     let preserve_ws = matches!(ws, WhiteSpace::Pre | WhiteSpace::PreWrap);
     let space_w = ctx.char_advance(' ', style.font_size, style.bold);
 
@@ -307,6 +309,34 @@ fn tokenize_text_into_pieces(
             underline: style.text_decoration == TextDecoration::Underline,
             line_through: style.text_decoration == TextDecoration::LineThrough,
         });
+    }
+}
+
+#[inline]
+pub(super) fn apply_text_transform(text: &str, tf: TextTransform) -> Cow<'_, str> {
+    match tf {
+        TextTransform::None => Cow::Borrowed(text),
+        TextTransform::Uppercase => Cow::Owned(text.to_uppercase()),
+        TextTransform::Lowercase => Cow::Owned(text.to_lowercase()),
+        TextTransform::Capitalize => {
+            let mut out = String::with_capacity(text.len());
+            let mut prev_ws = true;
+            for ch in text.chars() {
+                if ch.is_whitespace() {
+                    prev_ws = true;
+                    out.push(ch);
+                } else if prev_ws {
+                    prev_ws = false;
+                    for uc in ch.to_uppercase() {
+                        out.push(uc);
+                    }
+                } else {
+                    prev_ws = false;
+                    out.push(ch);
+                }
+            }
+            Cow::Owned(out)
+        }
     }
 }
 

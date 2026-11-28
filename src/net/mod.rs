@@ -2,13 +2,19 @@ mod async_lab;
 mod bench100k;
 mod bench1m;
 mod builtin;
+mod data_svg;
 mod download;
 pub mod encoding;
 mod fetch;
+mod http_client;
 mod js_fetch;
 mod js_lab;
 mod lab;
 mod motion_lab;
+mod portal;
+mod script_fetch;
+mod svg_path;
+mod svg_raster;
 #[cfg(test)]
 mod tests;
 mod url;
@@ -24,10 +30,13 @@ pub use download::{
 pub use encoding::{decode_css_bytes, decode_html_bytes, decode_plain_bytes};
 pub use fetch::{
     decode_image_rgba, fetch_bytes, fetch_bytes_with_cookies, fetch_external_stylesheets,
-    fetch_external_stylesheets_logged, fetch_image_for_page, fetch_image_for_page_with_cookies,
-    fetch_url, fetch_url_with_cookies, post_form_url, post_form_url_with_cookies,
+    fetch_external_stylesheets_logged, fetch_external_stylesheets_with_base_logged,
+    fetch_image_for_page, fetch_image_for_page_with_cookies, fetch_url, fetch_url_with_cookies,
+    post_form_url, post_form_url_with_cookies,
 };
-pub use js_fetch::{execute_js_fetch, fetch_external_scripts_logged};
+pub use http_client::{fetch_page_stylesheets_logged, validated_base_href};
+pub use js_fetch::execute_js_fetch;
+pub use script_fetch::{fetch_external_scripts_logged, fetch_external_scripts_with_base_logged};
 pub use url::{
     build_form_get_url, encode_form_urlencoded, escape_html, is_link_navigation_allowed,
     is_subresource_allowed, normalize_url, resolve_url,

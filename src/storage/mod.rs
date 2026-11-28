@@ -1,6 +1,7 @@
 mod cookies;
 mod downloads;
 mod html;
+mod session;
 #[cfg(test)]
 mod tests;
 mod web_storage;
@@ -10,6 +11,7 @@ pub use downloads::{
     sanitize_download_filename, unique_download_path, DownloadEntry, DownloadStatus,
     MAX_DOWNLOAD_BYTES,
 };
+pub use session::{SessionSnapshot, SessionTabEntry};
 pub use web_storage::{origin_for_url, WebStorageStore, MAX_WEB_STORAGE_KEYS_PER_ORIGIN};
 
 use std::env;
@@ -47,6 +49,7 @@ pub struct BrowserStorage {
     next_dl_id: u64,
     cookies: Arc<Mutex<CookieJar>>,
     web_storage: WebStorageStore,
+    pub(super) last_session: Option<SessionSnapshot>,
 }
 
 impl BrowserStorage {
@@ -99,6 +102,7 @@ impl BrowserStorage {
             .unwrap_or(0)
             .saturating_add(1);
         let downloads_dir = dir.join("downloads");
+        let last_session = session::load_session_file(&dir.join("session.tsv"));
         Self {
             dir: Some(dir),
             downloads_dir: Some(downloads_dir),
@@ -108,6 +112,7 @@ impl BrowserStorage {
             next_dl_id,
             cookies: Arc::new(Mutex::new(cookies)),
             web_storage,
+            last_session,
         }
     }
 
@@ -122,6 +127,7 @@ impl BrowserStorage {
             next_dl_id: 1,
             cookies: Arc::new(Mutex::new(CookieJar::in_memory())),
             web_storage: WebStorageStore::in_memory(),
+            last_session: None,
         }
     }
 

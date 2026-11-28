@@ -1,13 +1,14 @@
 use super::block::layout_out_of_flow_node;
 use super::geometry::{
     clamp_border_width, compute_box_geometry, compute_relative_offset, finalize_scroll_extent,
-    is_out_of_flow, resolve_definite_content_height, resolve_edges, resolve_explicit_height,
-    resolve_len, z_info,
+    flex_cross_offset, is_out_of_flow, resolve_definite_content_height, resolve_edges,
+    resolve_explicit_height, resolve_len, resolve_slot_len, z_info,
 };
 use super::{
     layout_node, BoxType, CullBounds, EdgeOffsets, InlineFragment, LayoutBox, LayoutContext,
 };
 use crate::engine::arena::NodeId;
+use crate::engine::css::ext_parse::StyleMathSlot;
 use crate::engine::css::{
     AlignItems, AlignSelf, BoxSizing, Display, FlexDirection, FlexWrap, JustifyContent, Length,
     LengthOrAuto, Position, TextDecoration,
@@ -63,8 +64,8 @@ pub(super) fn layout_flex_node(
         FlexDirection::RowReverse | FlexDirection::ColumnReverse
     );
 
-    let col_gap = resolve_len(style.column_gap, available_cw, ctx).max(0.0);
-    let row_gap = resolve_len(style.row_gap, available_cw, ctx).max(0.0);
+    let col_gap = resolve_slot_len(style, StyleMathSlot::ColumnGap, style.column_gap, available_cw, ctx).max(0.0);
+    let row_gap = resolve_slot_len(style, StyleMathSlot::RowGap, style.row_gap, available_cw, ctx).max(0.0);
     let main_gap = if is_row { col_gap } else { row_gap };
     let cross_gap = if is_row { row_gap } else { col_gap };
 
@@ -79,6 +80,7 @@ pub(super) fn layout_flex_node(
         margin_main_end: f32,
         margin_cross_start: f32,
         margin_cross_end: f32,
+        auto_margins: [bool; 4], // [main_start, main_end, cross_start, cross_end]
         explicit_cross: bool,
         forced_cross_w: Option<f32>,
         probe: Option<LayoutBox>,
@@ -138,7 +140,8 @@ pub(super) fn layout_flex_node(
         }
 
         if let Some(text) = ctx.dom.node(item_id).as_text() {
-            let trimmed = text.trim();
+            let trimmed_cow = super::text::apply_text_transform(text.trim(), ctx.styles[item_id.0].text_transform);
+            let trimmed = trimmed_cow.as_ref();
             let tstyle = &ctx.styles[item_id.0];
             let w = ctx.measure_text(trimmed, tstyle.font_size, tstyle.bold).min(available_cw);
             let h = tstyle.line_height_px;
@@ -153,6 +156,7 @@ pub(super) fn layout_flex_node(
                 margin_main_end: 0.0,
                 margin_cross_start: 0.0,
                 margin_cross_end: 0.0,
+                auto_margins: [false; 4],
                 explicit_cross: false,
                 forced_cross_w: None,
                 probe: None,
@@ -189,11 +193,13 @@ pub(super) fn layout_flex_node(
 
         child_elem_idx += 1;
         let istyle = &ctx.styles[item_id.0];
-        let (imargin, ipadding, iborder, _, _) = resolve_edges(istyle, available_cw, ctx);
-        let (mm_s, mm_e, mc_s, mc_e) = if is_row {
-            (imargin.left, imargin.right, imargin.top, imargin.bottom)
+        let (imargin, ipadding, iborder, ml_auto, mr_auto) = resolve_edges(istyle, available_cw, ctx);
+        let mt_auto = matches!(istyle.margin_top, LengthOrAuto::Auto);
+        let mb_auto = matches!(istyle.margin_bottom, LengthOrAuto::Auto);
+        let (mm_s, mm_e, mc_s, mc_e, auto_margins) = if is_row {
+            (imargin.left, imargin.right, imargin.top, imargin.bottom, [ml_auto, mr_auto, mt_auto, mb_auto])
         } else {
-            (imargin.top, imargin.bottom, imargin.left, imargin.right)
+            (imargin.top, imargin.bottom, imargin.left, imargin.right, [mt_auto, mb_auto, ml_auto, mr_auto])
         };
 
         let basis_opt = match istyle.flex_basis {
@@ -283,6 +289,7 @@ pub(super) fn layout_flex_node(
             margin_main_end: mm_e,
             margin_cross_start: mc_s,
             margin_cross_end: mc_e,
+            auto_margins,
             explicit_cross,
             forced_cross_w,
             probe,
@@ -350,7 +357,14 @@ pub(super) fn layout_flex_node(
                     for &i in line_indices {
                         let ratio =
                             (metas[i].shrink * metas[i].base_main.max(1.0)) / weighted_shrink;
-                        metas[i].resolved_main = (metas[i].base_main + free * ratio).max(0.0);
+                        let istyle = &ctx.styles[metas[i].node_id.0];
+                        let min_m = if is_row {
+                            resolve_slot_len(istyle, StyleMathSlot::MinWidth, istyle.min_width, available_cw, ctx)
+                        } else {
+                            resolve_slot_len(istyle, StyleMathSlot::MinHeight, istyle.min_height, container_main, ctx)
+                        }
+                        .max(0.0);
+                        metas[i].resolved_main = (metas[i].base_main + free * ratio).max(min_m);
                     }
                 }
             }
@@ -450,7 +464,23 @@ pub(super) fn layout_flex_node(
             + gap_total;
 
         max_line_main = max_line_main.max(resolved_used);
-        let remaining = (container_main - resolved_used).max(0.0);
+        let mut remaining = (container_main - resolved_used).max(0.0);
+        let auto_main_count: usize = line_indices
+            .iter()
+            .map(|&i| usize::from(metas[i].auto_margins[0]) + usize::from(metas[i].auto_margins[1]))
+            .sum();
+        if can_flex_main && remaining > 0.0 && auto_main_count > 0 {
+            let extra = remaining / auto_main_count as f32;
+            for &i in line_indices {
+                if metas[i].auto_margins[0] {
+                    metas[i].margin_main_start += extra;
+                }
+                if metas[i].auto_margins[1] {
+                    metas[i].margin_main_end += extra;
+                }
+            }
+            remaining = 0.0;
+        }
         let n = line_indices.len();
 
         let (mut main_cursor, extra_gap) = if !can_flex_main {
@@ -494,18 +524,15 @@ pub(super) fn layout_flex_node(
             let item_main = if is_row { lb.rect.width } else { lb.rect.height };
             let item_cross = if is_row { lb.rect.height } else { lb.rect.width };
 
-            let cross_offset = match effective_align {
-                AlignItems::Center => {
-                    ((line_cross - item_cross - metas[i].margin_cross_start - metas[i].margin_cross_end)
-                        .max(0.0))
-                        * 0.5
-                        + metas[i].margin_cross_start
-                }
-                AlignItems::FlexEnd => {
-                    (line_cross - item_cross - metas[i].margin_cross_end).max(0.0)
-                }
-                _ => metas[i].margin_cross_start,
-            };
+            let cross_offset = flex_cross_offset(
+                effective_align,
+                line_cross,
+                item_cross,
+                metas[i].margin_cross_start,
+                metas[i].margin_cross_end,
+                metas[i].auto_margins[2],
+                metas[i].auto_margins[3],
+            );
 
             let target_x = geom.content_x
                 + if is_row {

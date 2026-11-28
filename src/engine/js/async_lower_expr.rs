@@ -109,6 +109,7 @@ pub(super) fn lower_expr_into(expr: &Expr, out: &mut Vec<Stmt>, seq: &mut usize)
         | Expr::Undefined
         | Expr::This
         | Expr::Ident(_)
+        | Expr::Regex { .. }
         | Expr::Func { .. } => expr.clone(),
     }
 }
@@ -209,6 +210,12 @@ fn lower_assign_expr(
             AssignOp::MulAssign => BinOp::Mul,
             AssignOp::DivAssign => BinOp::Div,
             AssignOp::RemAssign => BinOp::Rem,
+            AssignOp::BitAndAssign => BinOp::BitAnd,
+            AssignOp::BitOrAssign => BinOp::BitOr,
+            AssignOp::BitXorAssign => BinOp::BitXor,
+            AssignOp::ShlAssign => BinOp::Shl,
+            AssignOp::ShrAssign => BinOp::Shr,
+            AssignOp::UShrAssign => BinOp::UShr,
             AssignOp::Assign => unreachable!(),
         };
         Expr::Assign {

@@ -27,7 +27,8 @@ pub(super) fn apply_ua_defaults(
     }
 
     match tag {
-        "head" | "title" | "style" | "script" | "meta" | "link" | "noscript" | "template" => {
+        "head" | "title" | "style" | "script" | "meta" | "link" | "noscript" | "template"
+        | "source" => {
             style.display = Display::None;
         }
         "html" => {
@@ -327,5 +328,15 @@ pub(super) fn apply_ua_defaults(
             style.text_align = TextAlign::Center;
         }
         _ => {}
+    }
+
+    if let Some(align) = el.attr("align") {
+        if align.eq_ignore_ascii_case("center") {
+            style.text_align = TextAlign::Center;
+        } else if align.eq_ignore_ascii_case("right") {
+            style.text_align = TextAlign::Right;
+        } else if align.eq_ignore_ascii_case("left") {
+            style.text_align = TextAlign::Left;
+        }
     }
 }
