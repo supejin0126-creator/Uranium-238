@@ -14,7 +14,10 @@ use super::builtin::render_error_page;
 use super::download::{
     download_url_to_dir, fetch_navigation_with_cookies, save_download_to_dir, FetchOutcome,
 };
-use super::fetch::{fetch_image_for_page_logged, fetch_url_with_cookies, post_form_url_with_cookies};
+use super::fetch::{
+    fetch_font_for_page_logged, fetch_image_for_page_logged, fetch_url_with_cookies,
+    post_form_url_with_cookies,
+};
 use super::http_client::{fetch_page_stylesheets_logged, validated_base_href};
 use super::js_fetch::execute_js_fetch;
 use super::script_fetch::fetch_external_scripts_with_base_logged;
@@ -52,6 +55,14 @@ enum NetJob {
         src: String,
         resolved_url: String,
     },
+    LoadFont {
+        tab_id: u64,
+        generation: u64,
+        page_url: String,
+        family: String,
+        bold: bool,
+        resolved_url: String,
+    },
     JsFetch {
         tab_id: u64,
         generation: u64,
@@ -81,6 +92,14 @@ pub enum NetEvent {
         src: String,
         resolved_url: String,
         result: Result<DecodedImage, String>,
+    },
+    FontLoaded {
+        tab_id: u64,
+        generation: u64,
+        family: String,
+        bold: bool,
+        resolved_url: String,
+        result: Result<Vec<u8>, String>,
     },
     DownloadCompleted {
         tab_id: u64,
@@ -146,23 +165,13 @@ impl NetWorkerPool {
         Self { queue, rx, workers }
     }
 
-    pub fn submit_page_load(
-        &self,
-        tab_id: u64,
-        generation: u64,
-        url: String,
-        push_history: bool,
-    ) {
+    pub fn submit_page_load(&self, tab_id: u64, generation: u64, url: String, push_history: bool) {
         self.enqueue(NetJob::LoadPage {
-            tab_id,
-            generation,
-            url,
-            push_history,
-            downloads_dir: None,
-            download_id: 0,
+            tab_id, generation, url, push_history, downloads_dir: None, download_id: 0,
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn submit_page_or_download(
         &self,
         tab_id: u64,
@@ -173,12 +182,7 @@ impl NetWorkerPool {
         download_id: u64,
     ) {
         self.enqueue(NetJob::LoadPage {
-            tab_id,
-            generation,
-            url,
-            push_history,
-            downloads_dir,
-            download_id,
+            tab_id, generation, url, push_history, downloads_dir, download_id,
         });
     }
 
@@ -191,11 +195,7 @@ impl NetWorkerPool {
         dest_dir: PathBuf,
     ) {
         self.enqueue(NetJob::Download {
-            download_id,
-            tab_id,
-            url,
-            override_filename,
-            dest_dir,
+            download_id, tab_id, url, override_filename, dest_dir,
         });
     }
 
@@ -207,13 +207,7 @@ impl NetWorkerPool {
         params: Vec<(String, String)>,
         push_history: bool,
     ) {
-        self.enqueue(NetJob::PostForm {
-            tab_id,
-            generation,
-            url,
-            params,
-            push_history,
-        });
+        self.enqueue(NetJob::PostForm { tab_id, generation, url, params, push_history });
     }
 
     pub fn submit_image_load(
@@ -224,13 +218,19 @@ impl NetWorkerPool {
         src: String,
         resolved_url: String,
     ) {
-        self.enqueue(NetJob::LoadImage {
-            tab_id,
-            generation,
-            page_url,
-            src,
-            resolved_url,
-        });
+        self.enqueue(NetJob::LoadImage { tab_id, generation, page_url, src, resolved_url });
+    }
+
+    pub fn submit_font_load(
+        &self,
+        tab_id: u64,
+        generation: u64,
+        page_url: String,
+        family: String,
+        bold: bool,
+        resolved_url: String,
+    ) {
+        self.enqueue(NetJob::LoadFont { tab_id, generation, page_url, family, bold, resolved_url });
     }
 
     pub fn submit_js_fetch(
@@ -240,12 +240,7 @@ impl NetWorkerPool {
         page_url: String,
         request: JsFetchRequest,
     ) {
-        self.enqueue(NetJob::JsFetch {
-            tab_id,
-            generation,
-            page_url,
-            request,
-        });
+        self.enqueue(NetJob::JsFetch { tab_id, generation, page_url, request });
     }
 
     pub fn poll_events(&self) -> Vec<NetEvent> {
@@ -452,18 +447,7 @@ fn worker_loop(
                     }
                     Err(err) => {
                         let msg = err.to_string();
-                        logs.push(NetworkLogEntry {
-                            seq: next_seq.fetch_add(1, Ordering::Relaxed),
-                            tab_id,
-                            method: "GET".to_string(),
-                            url: resolved_url.clone(),
-                            kind: "image".to_string(),
-                            status: 500,
-                            content_type: String::new(),
-                            bytes: 0,
-                            fetch_us: 0,
-                            error: Some(msg.clone()),
-                        });
+                        logs.push(make_err_log(&next_seq, tab_id, "GET", &resolved_url, "image", &msg));
                         Err(msg)
                     }
                 };
@@ -471,6 +455,35 @@ fn worker_loop(
                     tab_id,
                     generation,
                     src,
+                    resolved_url,
+                    result,
+                }
+            }
+            NetJob::LoadFont {
+                tab_id,
+                generation,
+                page_url,
+                family,
+                bold,
+                resolved_url,
+            } => {
+                let result = match fetch_font_for_page_logged(tab_id, &page_url, &resolved_url, jar_ref) {
+                    Ok((_, bytes, mut log)) => {
+                        log.seq = next_seq.fetch_add(1, Ordering::Relaxed);
+                        logs.push(log);
+                        Ok(bytes)
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        logs.push(make_err_log(&next_seq, tab_id, "GET", &resolved_url, "font", &msg));
+                        Err(msg)
+                    }
+                };
+                NetEvent::FontLoaded {
+                    tab_id,
+                    generation,
+                    family,
+                    bold,
                     resolved_url,
                     result,
                 }
@@ -575,18 +588,7 @@ fn finish_page_event(
         }
         Err(err) => {
             let msg = err.to_string();
-            logs.push(NetworkLogEntry {
-                seq: next_seq.fetch_add(1, Ordering::Relaxed),
-                tab_id,
-                method: method.to_string(),
-                url: normalized.clone(),
-                kind: kind.to_string(),
-                status: 500,
-                content_type: String::new(),
-                bytes: 0,
-                fetch_us: 0,
-                error: Some(msg.clone()),
-            });
+            logs.push(make_err_log(next_seq, tab_id, method, &normalized, kind, &msg));
             NetEvent::PageLoaded {
                 tab_id,
                 generation,
@@ -600,5 +602,27 @@ fn finish_page_event(
                 push_history,
             }
         }
+    }
+}
+
+fn make_err_log(
+    next_seq: &AtomicU64,
+    tab_id: u64,
+    method: &str,
+    url: &str,
+    kind: &str,
+    msg: &str,
+) -> NetworkLogEntry {
+    NetworkLogEntry {
+        seq: next_seq.fetch_add(1, Ordering::Relaxed),
+        tab_id,
+        method: method.to_string(),
+        url: url.to_string(),
+        kind: kind.to_string(),
+        status: 500,
+        content_type: String::new(),
+        bytes: 0,
+        fetch_us: 0,
+        error: Some(msg.to_string()),
     }
 }

@@ -1,26 +1,28 @@
 mod measurer;
+mod webfonts;
 
 pub use measurer::FontTextMeasurer;
+pub use webfonts::WebFontRegistry;
 
 use std::collections::HashMap;
-use std::fs;
-use std::path::Path;
 use std::sync::Arc;
 
-use fontdue::{Font, FontSettings};
+use fontdue::Font;
 
-use measurer::select_font_ref;
+use measurer::select_font_with_custom;
+use webfonts::load_first_font;
 
 pub const ATLAS_SIZE: u32 = 2048;
 const GLYPH_PADDING: u32 = 1;
 
-type AsciiGlyphTable = (u16, bool, Box<[Option<GlyphEntry>; 128]>);
+type AsciiGlyphTable = (u16, bool, u16, Box<[Option<GlyphEntry>; 128]>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct GlyphKey {
+pub(super) struct GlyphKey {
     ch: char,
     px_halves: u16,
     bold: bool,
+    font_id: u16,
 }
 
 /// Cached glyph metrics and normalized UV coordinates inside the R8 atlas texture.
@@ -51,7 +53,8 @@ pub struct FontAtlas {
     fallback: Option<Arc<Font>>,
     cache: HashMap<GlyphKey, GlyphEntry>,
     ascii_cache: Vec<AsciiGlyphTable>,
-    ascent_cache: Vec<(u16, bool, f32)>,
+    ascent_cache: Vec<(u16, bool, u16, f32)>,
+    web_fonts: Arc<WebFontRegistry>,
     measurer: Arc<FontTextMeasurer>,
     pixels: Vec<u8>,
     cursor_x: u32,
@@ -98,10 +101,12 @@ impl FontAtlas {
         let regular = regular.map(Arc::new);
         let bold = bold.map(Arc::new);
         let fallback = fallback.map(Arc::new);
+        let web_fonts = Arc::new(WebFontRegistry::new());
         let measurer = Arc::new(FontTextMeasurer::from_fonts(
             regular.clone(),
             bold.clone(),
             fallback.clone(),
+            Arc::clone(&web_fonts),
         ));
 
         Self {
@@ -111,6 +116,7 @@ impl FontAtlas {
             cache: HashMap::with_capacity(2048),
             ascii_cache: Vec::with_capacity(16),
             ascent_cache: Vec::with_capacity(16),
+            web_fonts,
             measurer,
             pixels: vec![0u8; (ATLAS_SIZE * ATLAS_SIZE) as usize],
             cursor_x: GLYPH_PADDING,
@@ -146,35 +152,42 @@ impl FontAtlas {
 
     /// Return font ascent for baseline alignment, falling back to `0.8 * font_size`.
     pub fn ascent(&self, font_size: f32, bold: bool) -> f32 {
-        let px_halves = quantize_px(font_size);
-        for &(k_px, k_bold, asc) in &self.ascent_cache {
-            if k_px == px_halves && k_bold == bold {
-                return asc;
-            }
-        }
-        self.compute_ascent(font_size, bold)
+        self.ascent_with_family(font_size, bold, None)
     }
 
-    fn ascent_cached(&mut self, font_size: f32, bold: bool) -> f32 {
+    pub(super) fn ascent_cached(
+        &mut self,
+        font_size: f32,
+        bold: bool,
+        font_id: u16,
+        custom: Option<&Font>,
+    ) -> f32 {
         let px_halves = quantize_px(font_size);
-        for &(k_px, k_bold, asc) in &self.ascent_cache {
-            if k_px == px_halves && k_bold == bold {
+        for &(k_px, k_bold, k_fid, asc) in &self.ascent_cache {
+            if k_px == px_halves && k_bold == bold && k_fid == font_id {
                 return asc;
             }
         }
-        let asc = self.compute_ascent(font_size, bold);
-        if self.ascent_cache.len() < 64 {
-            self.ascent_cache.push((px_halves, bold, asc));
+        let asc = self.compute_ascent_with_font(font_size, bold, custom);
+        if self.ascent_cache.len() < 256 {
+            self.ascent_cache.push((px_halves, bold, font_id, asc));
         }
         asc
     }
 
-    fn compute_ascent(&self, font_size: f32, bold: bool) -> f32 {
-        let font = if bold {
-            self.bold.as_deref().or(self.regular.as_deref())
-        } else {
-            self.regular.as_deref()
-        };
+    pub(super) fn compute_ascent_with_font(
+        &self,
+        font_size: f32,
+        bold: bool,
+        custom: Option<&Font>,
+    ) -> f32 {
+        let font = custom.or_else(|| {
+            if bold {
+                self.bold.as_deref().or(self.regular.as_deref())
+            } else {
+                self.regular.as_deref()
+            }
+        });
         if let Some(f) = font.or(self.fallback.as_deref()) {
             if let Some(lm) = f.horizontal_line_metrics(font_size.max(1.0)) {
                 return lm.ascent;
@@ -185,74 +198,12 @@ impl FontAtlas {
 
     /// Measure horizontal advance width of `text` at `font_size` in logical pixels.
     pub fn measure_text(&mut self, text: &str, font_size: f32, bold: bool) -> f32 {
-        if text.is_ascii() {
-            let px_halves = quantize_px(font_size);
-            let mut slot = self.ensure_ascii_slot(px_halves, bold);
-            let mut width = 0.0f32;
-            for &b in text.as_bytes() {
-                if b == b'\n' || b == b'\r' {
-                    continue;
-                }
-                let entry = match self.ascii_cache[slot].2[b as usize] {
-                    Some(e) => e,
-                    None => {
-                        let e = self.get_or_rasterize(b as char, font_size, bold);
-                        slot = self.ensure_ascii_slot(px_halves, bold);
-                        e
-                    }
-                };
-                width += entry.advance;
-            }
-            return width;
-        }
-        let mut width = 0.0f32;
-        for ch in text.chars() {
-            if ch == '\n' || ch == '\r' {
-                continue;
-            }
-            let entry = self.get_or_rasterize(ch, font_size, bold);
-            width += entry.advance;
-        }
-        width
+        self.measure_text_with_family(text, font_size, bold, None)
     }
 
     /// Pre-rasterizes all glyphs in `text` so parallel read-only `layout_text_run_cached` hits 100% cache.
     pub fn prewarm_text_run(&mut self, text: &str, font_size: f32, bold: bool, scale_factor: f32) {
-        let scale = scale_factor.max(1.0);
-        let phys_px = (font_size * scale).max(6.0);
-        let _ = self.ascent_cached(font_size, bold);
-        let px_halves = quantize_px(phys_px);
-        let mut slot = self.ensure_ascii_slot(px_halves, bold);
-        if text.is_ascii() {
-            for &b in text.as_bytes() {
-                if b == b'\n' || b == b'\r' {
-                    continue;
-                }
-                if self.ascii_cache[slot].2[b as usize].is_none() {
-                    let _ = self.get_or_rasterize(b as char, phys_px, bold);
-                    slot = self.ensure_ascii_slot(px_halves, bold);
-                }
-            }
-            return;
-        }
-        for ch in text.chars() {
-            if ch == '\n' || ch == '\r' {
-                continue;
-            }
-            let code = ch as u32;
-            if code < 128 {
-                if self.ascii_cache[slot].2[code as usize].is_none() {
-                    let _ = self.get_or_rasterize(ch, phys_px, bold);
-                    slot = self.ensure_ascii_slot(px_halves, bold);
-                }
-            } else {
-                let key = GlyphKey { ch, px_halves, bold };
-                if !self.cache.contains_key(&key) {
-                    let _ = self.get_or_rasterize(ch, phys_px, bold);
-                    slot = self.ensure_ascii_slot(px_halves, bold);
-                }
-            }
-        }
+        self.prewarm_text_run_with_family(text, font_size, bold, scale_factor, None);
     }
 
     /// Lock-free read-only shaping pass for glyphs already warmed via `prewarm_text_run`.
@@ -265,45 +216,9 @@ impl FontAtlas {
         scale_factor: f32,
         out: &mut Vec<GlyphQuad>,
     ) {
-        let scale = scale_factor.max(1.0);
-        let inv_scale = 1.0 / scale;
-        let phys_px = (font_size * scale).max(6.0);
-        let px_halves = quantize_px(phys_px);
-        let ascent = self.ascent(font_size, bold);
-        let baseline_y = origin[1] + ascent;
-        let mut pen_x = origin[0];
-        let ascii_table = self.find_ascii_table(px_halves, bold);
-
-        if text.is_ascii() {
-            if let Some(table) = ascii_table {
-                for &b in text.as_bytes() {
-                    if b == b'\n' || b == b'\r' {
-                        continue;
-                    }
-                    if let Some(entry) = table[b as usize] {
-                        push_glyph_quad(entry, pen_x, baseline_y, scale, inv_scale, out);
-                        pen_x += entry.advance * inv_scale;
-                    }
-                }
-            }
-            return;
-        }
-
-        for ch in text.chars() {
-            if ch == '\n' || ch == '\r' {
-                continue;
-            }
-            let code = ch as u32;
-            let entry = if code < 128 {
-                ascii_table.and_then(|t| t[code as usize])
-            } else {
-                self.cache.get(&GlyphKey { ch, px_halves, bold }).copied()
-            };
-            if let Some(entry) = entry {
-                push_glyph_quad(entry, pen_x, baseline_y, scale, inv_scale, out);
-                pen_x += entry.advance * inv_scale;
-            }
-        }
+        self.layout_text_run_cached_with_family(
+            text, origin, font_size, bold, scale_factor, None, out,
+        );
     }
 
     /// Layout a single-line text run into positioned `GlyphQuad`s at `origin = [x, y]`.
@@ -316,103 +231,79 @@ impl FontAtlas {
         scale_factor: f32,
         out: &mut Vec<GlyphQuad>,
     ) {
-        let scale = scale_factor.max(1.0);
-        let inv_scale = 1.0 / scale;
-        let phys_px = (font_size * scale).max(6.0);
-        let px_halves = quantize_px(phys_px);
-        let ascent = self.ascent_cached(font_size, bold);
-        let baseline_y = origin[1] + ascent;
-        let mut pen_x = origin[0];
-        let mut slot = self.ensure_ascii_slot(px_halves, bold);
-
-        if text.is_ascii() {
-            for &b in text.as_bytes() {
-                if b == b'\n' || b == b'\r' {
-                    continue;
-                }
-                let entry = match self.ascii_cache[slot].2[b as usize] {
-                    Some(e) => e,
-                    None => {
-                        let e = self.get_or_rasterize(b as char, phys_px, bold);
-                        slot = self.ensure_ascii_slot(px_halves, bold);
-                        e
-                    }
-                };
-                push_glyph_quad(entry, pen_x, baseline_y, scale, inv_scale, out);
-                pen_x += entry.advance * inv_scale;
-            }
-            return;
-        }
-
-        for ch in text.chars() {
-            if ch == '\n' || ch == '\r' {
-                continue;
-            }
-            let code = ch as u32;
-            let entry = if code < 128 {
-                match self.ascii_cache[slot].2[code as usize] {
-                    Some(e) => e,
-                    None => {
-                        let e = self.get_or_rasterize(ch, phys_px, bold);
-                        slot = self.ensure_ascii_slot(px_halves, bold);
-                        e
-                    }
-                }
-            } else {
-                let e = self.get_or_rasterize(ch, phys_px, bold);
-                slot = self.ensure_ascii_slot(px_halves, bold);
-                e
-            };
-            push_glyph_quad(entry, pen_x, baseline_y, scale, inv_scale, out);
-            pen_x += entry.advance * inv_scale;
-        }
+        self.layout_text_run_with_family(text, origin, font_size, bold, scale_factor, None, out);
     }
 
     #[inline]
-    fn find_ascii_table(&self, px_halves: u16, bold: bool) -> Option<&[Option<GlyphEntry>; 128]> {
-        for (k_px, k_bold, table) in &self.ascii_cache {
-            if *k_px == px_halves && *k_bold == bold {
+    pub(super) fn find_ascii_table(
+        &self,
+        px_halves: u16,
+        bold: bool,
+        font_id: u16,
+    ) -> Option<&[Option<GlyphEntry>; 128]> {
+        for (k_px, k_bold, k_fid, table) in &self.ascii_cache {
+            if *k_px == px_halves && *k_bold == bold && *k_fid == font_id {
                 return Some(table);
             }
         }
         None
     }
 
-    fn ensure_ascii_slot(&mut self, px_halves: u16, bold: bool) -> usize {
-        for (idx, (k_px, k_bold, _)) in self.ascii_cache.iter().enumerate() {
-            if *k_px == px_halves && *k_bold == bold {
+    pub(super) fn ensure_ascii_slot(&mut self, px_halves: u16, bold: bool, font_id: u16) -> usize {
+        for (idx, (k_px, k_bold, k_fid, _)) in self.ascii_cache.iter().enumerate() {
+            if *k_px == px_halves && *k_bold == bold && *k_fid == font_id {
                 return idx;
             }
         }
         self.ascii_cache
-            .push((px_halves, bold, Box::new([None; 128])));
+            .push((px_halves, bold, font_id, Box::new([None; 128])));
         self.ascii_cache.len() - 1
     }
 
-    fn get_or_rasterize(&mut self, ch: char, px: f32, bold: bool) -> GlyphEntry {
+    pub(super) fn get_or_rasterize(
+        &mut self,
+        ch: char,
+        px: f32,
+        bold: bool,
+        font_id: u16,
+        custom: Option<&Font>,
+    ) -> GlyphEntry {
         let px_halves = quantize_px(px);
         let code = ch as u32;
         if code < 128 {
             if let Some(entry) = self
-                .find_ascii_table(px_halves, bold)
+                .find_ascii_table(px_halves, bold, font_id)
                 .and_then(|t| t[code as usize])
             {
                 return entry;
             }
         } else {
-            let key = GlyphKey { ch, px_halves, bold };
+            let key = GlyphKey {
+                ch,
+                px_halves,
+                bold,
+                font_id,
+            };
             if let Some(&entry) = self.cache.get(&key) {
                 return entry;
             }
         }
 
         let raster_px = (px_halves as f32) * 0.5;
-        let entry = self.rasterize_and_pack(ch, raster_px, bold);
+        let entry = self.rasterize_and_pack(ch, raster_px, bold, custom);
         if code < 128 {
-            let slot = self.ensure_ascii_slot(px_halves, bold);
-            self.ascii_cache[slot].2[code as usize] = Some(entry);
+            let slot = self.ensure_ascii_slot(px_halves, bold, font_id);
+            self.ascii_cache[slot].3[code as usize] = Some(entry);
         } else {
-            self.cache.insert(GlyphKey { ch, px_halves, bold }, entry);
+            self.cache.insert(
+                GlyphKey {
+                    ch,
+                    px_halves,
+                    bold,
+                    font_id,
+                },
+                entry,
+            );
         }
         entry
     }
@@ -429,8 +320,15 @@ impl FontAtlas {
         });
     }
 
-    fn rasterize_and_pack(&mut self, ch: char, px: f32, bold: bool) -> GlyphEntry {
-        let Some(font) = select_font_ref(
+    fn rasterize_and_pack(
+        &mut self,
+        ch: char,
+        px: f32,
+        bold: bool,
+        custom: Option<&Font>,
+    ) -> GlyphEntry {
+        let Some(font) = select_font_with_custom(
+            custom,
             self.regular.as_deref(),
             self.bold.as_deref(),
             self.fallback.as_deref(),
@@ -525,52 +423,8 @@ impl Default for FontAtlas {
 }
 
 #[inline]
-fn quantize_px(px: f32) -> u16 {
+pub(super) fn quantize_px(px: f32) -> u16 {
     (px.clamp(6.0, 128.0) * 2.0).round() as u16
-}
-
-#[inline]
-fn push_glyph_quad(
-    entry: GlyphEntry,
-    pen_x: f32,
-    baseline_y: f32,
-    scale: f32,
-    inv_scale: f32,
-    out: &mut Vec<GlyphQuad>,
-) {
-    if entry.width > 0.0 && entry.height > 0.0 {
-        let lw = entry.width * inv_scale;
-        let lh = entry.height * inv_scale;
-        let phys_gx = (pen_x * scale + entry.xmin).round();
-        let phys_gy = (baseline_y * scale - entry.ymin - entry.height).round();
-        out.push(GlyphQuad {
-            x: phys_gx * inv_scale,
-            y: phys_gy * inv_scale,
-            w: lw,
-            h: lh,
-            uv: entry.uv,
-        });
-    }
-}
-
-fn load_first_font<'a>(
-    candidates: &[&'a str],
-    skip_path: Option<&str>,
-) -> (Option<Font>, Option<&'a str>) {
-    for &path_str in candidates {
-        if skip_path == Some(path_str) {
-            continue;
-        }
-        let path = Path::new(path_str);
-        if path.exists() {
-            if let Ok(bytes) = fs::read(path) {
-                if let Ok(font) = Font::from_bytes(bytes, FontSettings::default()) {
-                    return (Some(font), Some(path_str));
-                }
-            }
-        }
-    }
-    (None, None)
 }
 
 #[cfg(test)]

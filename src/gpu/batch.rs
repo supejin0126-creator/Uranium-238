@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 
@@ -143,6 +144,7 @@ impl BatchBuffer {
         let mut clip_stack = vec![root_clip];
         let mut opacity_stack = vec![1.0f32];
         let mut transform_stack = vec![IDENTITY_XFORM];
+        let mut font_family_stack: Vec<Arc<str>> = Vec::new();
         let mut cur_scissor = rect_to_physical_scissor(
             root_clip.rect,
             viewport.phys_w,
@@ -185,6 +187,12 @@ impl BatchBuffer {
                         opacity_stack.pop();
                     }
                 }
+                DisplayCommand::PushFontFamily { family } => {
+                    font_family_stack.push(Arc::clone(family));
+                }
+                DisplayCommand::PopFontFamily => {
+                    font_family_stack.pop();
+                }
                 _ => {
                     let clip = clip_stack.last().unwrap_or(&root_clip);
                     let alpha = *opacity_stack.last().unwrap_or(&1.0);
@@ -215,7 +223,10 @@ impl BatchBuffer {
                             batch_start = cur_len;
                             cur_image = next_slot;
                         }
-                        emitter.push_pending_quads(cmd);
+                        emitter.push_pending_quads_with_font(
+                            cmd,
+                            font_family_stack.last().map(Arc::as_ref),
+                        );
                     }
                 }
             }
@@ -255,6 +266,14 @@ impl<'a> QuadEmitter<'a> {
     }
 
     pub(super) fn push_pending_quads(&mut self, cmd: &DisplayCommand) {
+        self.push_pending_quads_with_font(cmd, None);
+    }
+
+    pub(super) fn push_pending_quads_with_font(
+        &mut self,
+        cmd: &DisplayCommand,
+        font_family: Option<&str>,
+    ) {
         if let DisplayCommand::Text {
             rect,
             text,
@@ -266,12 +285,13 @@ impl<'a> QuadEmitter<'a> {
             let mut rgba = color.to_f32_array();
             rgba[3] *= self.alpha;
             self.glyph_scratch.clear();
-            self.font_atlas.layout_text_run(
+            self.font_atlas.layout_text_run_with_family(
                 text,
                 [rect.x, rect.y],
                 *font_size,
                 *bold,
                 self.scale_factor,
+                font_family,
                 self.glyph_scratch,
             );
             for g in self.glyph_scratch.iter() {

@@ -410,6 +410,7 @@ fn run_gui(initial_url: Option<&str>) -> Result<(), String> {
                     for (key, decoded) in shell.take_pending_gpu_images() {
                         renderer.upload_image(&key, &decoded);
                     }
+                    let _ = shell.apply_pending_web_fonts(&mut font_atlas);
                     let evicted = renderer.drain_evicted_images();
                     if !evicted.is_empty() {
                         shell.mark_gpu_evicted(&evicted);

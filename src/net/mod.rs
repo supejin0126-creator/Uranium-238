@@ -31,8 +31,9 @@ pub use encoding::{decode_css_bytes, decode_html_bytes, decode_plain_bytes};
 pub use fetch::{
     decode_image_rgba, fetch_bytes, fetch_bytes_with_cookies, fetch_external_stylesheets,
     fetch_external_stylesheets_logged, fetch_external_stylesheets_with_base_logged,
-    fetch_image_for_page, fetch_image_for_page_with_cookies, fetch_url, fetch_url_with_cookies,
-    post_form_url, post_form_url_with_cookies,
+    fetch_font_for_page, fetch_font_for_page_logged, fetch_image_for_page,
+    fetch_image_for_page_with_cookies, fetch_url, fetch_url_with_cookies, post_form_url,
+    post_form_url_with_cookies,
 };
 pub use http_client::{fetch_page_stylesheets_logged, validated_base_href};
 pub use js_fetch::execute_js_fetch;

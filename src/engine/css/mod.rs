@@ -2,6 +2,7 @@ mod calc;
 mod colors;
 mod effects;
 pub(crate) mod ext_parse;
+pub mod font_face;
 mod media;
 pub mod motion;
 pub mod motion_parse;
@@ -19,6 +20,7 @@ pub use effects::{
     BoxShadow, BoxShadowSpec, GridAutoRepeat, GridPlacement, GridTemplate, GridTrack,
     GridTrackBound, LinearGradient,
 };
+pub use font_face::{normalize_font_family_key, FontFaceRule, FontSource};
 pub use media::{MediaBranch, MediaQuery, MediaTerm};
 pub use motion::{
     AnimationDirection, AnimationFillMode, AnimationPlayState, AnimationSpec, KeyframeStop,
@@ -29,6 +31,8 @@ pub use parser::{parse_inline_declarations, parse_selector_list, parse_styleshee
 pub use properties::expand_property_resolved;
 pub(crate) use values::contains_ci;
 pub use values::{parse_length, parse_length_or_auto, resolve_css_vars, resolve_css_vars_fast};
+
+use std::sync::Arc;
 
 use crate::engine::Color;
 
@@ -317,6 +321,7 @@ pub enum Property {
     FontSize(Length),
     FontWeightBold(bool),
     FontStyleItalic(bool),
+    FontFamily(Option<Arc<str>>),
     LineHeightSpec(LineHeightValue),
     TextAlign(TextAlign),
     TextDecoration(TextDecoration),
@@ -385,6 +390,7 @@ pub struct Stylesheet {
     pub rules: Vec<Rule>,
     pub media_queries: Vec<MediaQuery>,
     pub keyframes: Vec<KeyframesRule>,
+    pub font_faces: Vec<FontFaceRule>,
     pub has_hover: bool,
     pub has_focus: bool,
     pub hover_segments: Vec<(usize, usize, usize)>,

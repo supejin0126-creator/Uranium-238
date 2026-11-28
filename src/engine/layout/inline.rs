@@ -316,8 +316,9 @@ pub(super) fn layout_inline_range(
 
                     let mut chunk = String::new();
                     let mut chunk_w = 0.0_f32;
+                    let fam = ctx.styles[node_id.0].font_family.as_deref();
                     for ch in text.chars() {
-                        let cw = ctx.char_advance(ch, font_size, bold);
+                        let cw = ctx.char_advance_family(ch, font_size, bold, fam);
                         if !chunk.is_empty() && cur_x + chunk_w + cw > effective_max + 0.5 {
                             push_or_merge_text(
                                 &mut cur_items,
@@ -565,15 +566,16 @@ fn truncate_line_with_ellipsis(
             LineItem::Text { x_rel, .. } | LineItem::Box { x_rel, .. } => *x_rel,
         });
         match &mut items[idx] {
-            LineItem::Text { x_rel, width, font_size, bold, text, .. } => {
-                let ell_w = ctx.measure_text("...", *font_size, *bold);
+            LineItem::Text { node_id, x_rel, width, font_size, bold, text, .. } => {
+                let fam = ctx.styles[node_id.0].font_family.as_deref();
+                let ell_w = ctx.measure_text_family("...", *font_size, *bold, fam);
                 if next_x.is_some_and(|nx| *x_rel + *width <= max_w + 0.01 && nx + ell_w <= max_w + 0.01) {
                     continue;
                 }
                 let base_x = *x_rel;
                 let (mut fit_end, mut fit_w) = (0usize, 0.0_f32);
                 for (byte_i, ch) in text.char_indices() {
-                    let cw = ctx.char_advance(ch, *font_size, *bold);
+                    let cw = ctx.char_advance_family(ch, *font_size, *bold, fam);
                     if base_x + fit_w + cw + ell_w > max_w + 0.01 {
                         break;
                     }
@@ -590,7 +592,8 @@ fn truncate_line_with_ellipsis(
             LineItem::Box { x_rel, layout_box, .. } => {
                 let box_end = *x_rel + layout_box.rect.width;
                 let (fs, b) = default_meta.map(|m| (m.2, m.3)).unwrap_or((16.0, false));
-                let ell_w = ctx.measure_text("...", fs, b);
+                let fam = default_meta.and_then(|m| ctx.styles[m.0 .0].font_family.as_deref());
+                let ell_w = ctx.measure_text_family("...", fs, b, fam);
                 if next_x.is_some() && box_end + ell_w <= max_w + 0.01 {
                     continue;
                 }

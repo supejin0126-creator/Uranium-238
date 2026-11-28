@@ -54,6 +54,13 @@ impl MeasurerSlot {
     pub(crate) fn id(&self) -> u64 {
         self.id
     }
+
+    #[inline]
+    pub(crate) fn bump_id(&mut self) {
+        if self.measurer.is_some() {
+            self.id = next_measurer_id();
+        }
+    }
 }
 
 impl fmt::Debug for MeasurerSlot {

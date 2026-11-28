@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Color {
     pub r: u8,
@@ -122,6 +124,10 @@ pub enum DisplayCommand {
         matrix: [f32; 6],
     },
     PopTransform,
+    PushFontFamily {
+        family: Arc<str>,
+    },
+    PopFontFamily,
     PushFixed,
     PopFixed,
 }
@@ -218,6 +224,28 @@ pub struct JsEventResult {
 pub trait TextMeasurer: Send + Sync {
     fn char_advance(&self, ch: char, font_size: f32, bold: bool) -> f32;
     fn measure_text(&self, text: &str, font_size: f32, bold: bool) -> f32;
+
+    #[inline]
+    fn char_advance_family(
+        &self,
+        ch: char,
+        font_size: f32,
+        bold: bool,
+        _family: Option<&str>,
+    ) -> f32 {
+        self.char_advance(ch, font_size, bold)
+    }
+
+    #[inline]
+    fn measure_text_family(
+        &self,
+        text: &str,
+        font_size: f32,
+        bold: bool,
+        _family: Option<&str>,
+    ) -> f32 {
+        self.measure_text(text, font_size, bold)
+    }
 }
 
 /// Outbound network request queued by JavaScript `fetch(url, options?)`.

@@ -206,7 +206,9 @@ fn net_worker_pool_loads_page_and_image_nonblocking() {
                     assert_eq!(entry.status, 200);
                     log_count += 1;
                 }
-                NetEvent::DownloadCompleted { .. } | NetEvent::JsFetchCompleted { .. } => {}
+                NetEvent::DownloadCompleted { .. }
+                | NetEvent::JsFetchCompleted { .. }
+                | NetEvent::FontLoaded { .. } => {}
             }
         }
         if got_page && got_img && log_count >= 2 {

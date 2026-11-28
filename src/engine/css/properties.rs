@@ -373,6 +373,7 @@ pub fn expand_property_resolved(
                 push(Property::FontStyleItalic(false));
             }
         }
+        "font-family" => super::font_face::expand_font_family_property(val, important, out),
         "line-height" => {
             if val.eq_ignore_ascii_case("normal") {
                 push(Property::LineHeightSpec(LineHeightValue::Normal));

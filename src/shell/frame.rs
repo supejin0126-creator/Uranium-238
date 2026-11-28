@@ -201,6 +201,8 @@ fn should_emit_page_command(cmd: &DisplayCommand, pv: Rect, doc_dy: f32, z: f32)
         | DisplayCommand::PopOpacity
         | DisplayCommand::PushTransform { .. }
         | DisplayCommand::PopTransform
+        | DisplayCommand::PushFontFamily { .. }
+        | DisplayCommand::PopFontFamily
         | DisplayCommand::PushFixed
         | DisplayCommand::PopFixed => true,
     }
@@ -344,5 +346,9 @@ fn transform_command(
             }
         }
         DisplayCommand::PopTransform => DisplayCommand::PopTransform,
+        DisplayCommand::PushFontFamily { family } => DisplayCommand::PushFontFamily {
+            family: std::sync::Arc::clone(family),
+        },
+        DisplayCommand::PopFontFamily => DisplayCommand::PopFontFamily,
     }
 }

@@ -38,7 +38,7 @@ use dirty::{hash_css_str, DirtyTracker, MeasurerSlot};
 use forms::init_forms_and_controls;
 
 use crate::engine::arena::NodeId;
-use crate::engine::css::{contains_ci, parse_stylesheet, Cursor, Position, Stylesheet};
+use crate::engine::css::{contains_ci, parse_stylesheet, Cursor, FontFaceRule, Position, Stylesheet};
 use crate::engine::display_list::build_display_list_motion;
 use crate::engine::dom::DomTree;
 use crate::engine::html::parse_html;
@@ -529,6 +529,18 @@ impl PageDocument {
 
     pub fn extract_image_sources(&self) -> Vec<String> {
         real_web::collect_all_image_sources(&self.dom)
+    }
+
+    /// Returns parsed `@font-face` rules from inline `<style>` and external stylesheets.
+    pub fn extract_font_faces(&self) -> Vec<FontFaceRule> {
+        self.stylesheet.font_faces.clone()
+    }
+
+    /// Invalidates cached text measurements and forces full relayout after web font registration.
+    pub fn invalidate_font_layout(&mut self, viewport_width: f32, viewport_height: f32) {
+        self.text_measurer.bump_id();
+        self.dirty.mark_all_layout();
+        self.relayout(viewport_width, viewport_height);
     }
 
     pub fn update_image_sizes(

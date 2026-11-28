@@ -86,6 +86,14 @@ impl BrowserShell {
                         status,
                         push_history,
                     ) {
+                        self.queue_tab_web_fonts_by_id(tab_id);
+                        changed = true;
+                    }
+                }
+                NetEvent::FontLoaded {
+                    tab_id, generation, family, bold, resolved_url, result,
+                } => {
+                    if self.handle_font_loaded_event(tab_id, generation, family, bold, resolved_url, result) {
                         changed = true;
                     }
                 }
@@ -349,6 +357,7 @@ impl BrowserShell {
             ch,
         );
         self.load_local_images_sync(tab_idx, cw, ch);
+        self.queue_tab_web_fonts(tab_idx);
     }
 
     pub(super) fn virtual_storage_html(&self, url: &str) -> Option<String> {
@@ -550,6 +559,7 @@ impl BrowserShell {
                     cw,
                     ch,
                 );
+                self.queue_tab_web_fonts(self.active_tab);
                 self.sync_address_bar_to_active_tab();
                 self.clear_selection();
                 self.refresh_find_matches();

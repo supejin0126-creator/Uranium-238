@@ -64,6 +64,7 @@ impl ComputedStyle {
             font_size: parent.font_size,
             bold: parent.bold,
             italic: parent.italic,
+            font_family: parent.font_family.clone(),
             is_focused: false,
             line_height_px: parent.line_height_px,
             line_height_spec: parent.line_height_spec,
@@ -108,6 +109,7 @@ impl ComputedStyle {
             font_size: parent.font_size,
             bold: parent.bold,
             italic: parent.italic,
+            font_family: parent.font_family.clone(),
             line_height_px: parent.line_height_px,
             line_height_spec: parent.line_height_spec,
             text_align: parent.text_align,
@@ -461,6 +463,7 @@ fn apply_declaration(
         Property::FontSize(_) => {}
         Property::FontWeightBold(b) => style.bold = b,
         Property::FontStyleItalic(it) => style.italic = it,
+        Property::FontFamily(ref f) => style.font_family = f.clone(),
         Property::LineHeightSpec(lh) => style.line_height_spec = lh,
         Property::TextAlign(ta) => style.text_align = ta,
         Property::TextDecoration(td) => style.text_decoration = td,
@@ -551,6 +554,7 @@ pub(crate) fn layout_affecting_props_equal(a: &ComputedStyle, b: &ComputedStyle)
         && a.font_size == b.font_size
         && a.bold == b.bold
         && a.italic == b.italic
+        && a.font_family == b.font_family
         && a.line_height_px == b.line_height_px
         && a.text_align == b.text_align
         && a.text_overflow == b.text_overflow

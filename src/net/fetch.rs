@@ -303,6 +303,49 @@ pub(super) fn fetch_image_for_page_logged(
     Ok((resolved, decoded, entry))
 }
 
+/// Fetch raw web font bytes (`TTF`/`OTF`/`TTC`) while enforcing `is_subresource_allowed` and `MAX_BODY_BYTES`.
+pub fn fetch_font_for_page(page_url: &str, src: &str) -> Result<(String, Vec<u8>, u64), NetError> {
+    let (resolved, bytes, entry) = fetch_font_for_page_logged(0, page_url, src, None)?;
+    Ok((resolved, bytes, entry.fetch_us))
+}
+
+/// Cookie-aware web font fetch returning resolved URL, raw bytes, and a `"font"` telemetry log entry.
+pub fn fetch_font_for_page_logged(
+    tab_id: u64,
+    page_url: &str,
+    src: &str,
+    cookies: Option<&Arc<Mutex<CookieJar>>>,
+) -> Result<(String, Vec<u8>, NetworkLogEntry), NetError> {
+    let resolved = resolve_url(page_url, src);
+    if !is_subresource_allowed(page_url, &resolved) {
+        return Err(NetError::Blocked(format!(
+            "Blocked font subresource {resolved} from {page_url}"
+        )));
+    }
+    let start = Instant::now();
+    let res = fetch_bytes_with_options(&resolved, cookies, ACCEPT_ANY, Some(page_url))?;
+    if res.bytes.is_empty() || res.bytes.len() > MAX_BODY_BYTES {
+        return Err(NetError::Decode(format!(
+            "Font payload size {} outside 1..={MAX_BODY_BYTES}",
+            res.bytes.len()
+        )));
+    }
+    let elapsed = start.elapsed().as_micros() as u64;
+    let entry = NetworkLogEntry {
+        seq: 0,
+        tab_id,
+        method: "GET".to_string(),
+        url: res.url,
+        kind: "font".to_string(),
+        status: res.status,
+        content_type: res.content_type,
+        bytes: res.bytes.len(),
+        fetch_us: elapsed,
+        error: None,
+    };
+    Ok((resolved, res.bytes, entry))
+}
+
 /// Fetch external `<link rel="stylesheet">` stylesheets in parallel, enforcing `is_subresource_allowed`.
 pub fn fetch_external_stylesheets(page_url: &str, hrefs: &[String]) -> String {
     fetch_external_stylesheets_logged(0, page_url, hrefs, None).0

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::engine::arena::NodeId;
 use crate::engine::css::{Length, Overflow, Visibility};
@@ -433,6 +434,11 @@ fn paint_box(
                         } else {
                             tstyle.text_decoration == crate::engine::css::TextDecoration::LineThrough
                         };
+                        if let Some(ref fam) = tstyle.font_family {
+                            cmds.push(DisplayCommand::PushFontFamily {
+                                family: Arc::clone(fam),
+                            });
+                        }
                         cmds.push(DisplayCommand::Text {
                             rect: r,
                             text: text.clone(),
@@ -440,6 +446,9 @@ fn paint_box(
                             font_size: *font_size,
                             bold: *bold,
                         });
+                        if tstyle.font_family.is_some() {
+                            cmds.push(DisplayCommand::PopFontFamily);
+                        }
                         if ul {
                             cmds.push(DisplayCommand::SolidRect {
                                 rect: Rect::new(r.x, r.y + font_size + 1.0, r.width, 1.0),

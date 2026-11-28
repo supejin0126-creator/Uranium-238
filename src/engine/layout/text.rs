@@ -179,7 +179,8 @@ fn tokenize_text_into_pieces(
     let transformed = apply_text_transform(text, style.text_transform);
     let text = transformed.as_ref();
     let preserve_ws = matches!(ws, WhiteSpace::Pre | WhiteSpace::PreWrap);
-    let space_w = ctx.char_advance(' ', style.font_size, style.bold);
+    let fam = style.font_family.as_deref();
+    let space_w = ctx.char_advance_family(' ', style.font_size, style.bold, fam);
 
     if preserve_ws {
         for (line_idx, line) in text.split('\n').enumerate() {
@@ -205,7 +206,7 @@ fn tokenize_text_into_pieces(
                 for ch in expanded.chars() {
                     let is_ws = ch == ' ';
                     if cur_ws.is_some_and(|p| p != is_ws) {
-                        let w = ctx.measure_text(&cur, style.font_size, style.bold);
+                        let w = ctx.measure_text_family(&cur, style.font_size, style.bold, fam);
                         out.push(InlinePiece::Word {
                             node_id,
                             inline_elem,
@@ -223,7 +224,7 @@ fn tokenize_text_into_pieces(
                     cur.push(ch);
                 }
                 if !cur.is_empty() {
-                    let w = ctx.measure_text(&cur, style.font_size, style.bold);
+                    let w = ctx.measure_text_family(&cur, style.font_size, style.bold, fam);
                     out.push(InlinePiece::Word {
                         node_id,
                         inline_elem,
@@ -238,7 +239,7 @@ fn tokenize_text_into_pieces(
                     });
                 }
             } else {
-                let w = ctx.measure_text(&expanded, style.font_size, style.bold);
+                let w = ctx.measure_text_family(&expanded, style.font_size, style.bold, fam);
                 out.push(InlinePiece::Word {
                     node_id,
                     inline_elem,
@@ -262,7 +263,7 @@ fn tokenize_text_into_pieces(
     for ch in text.chars() {
         if ch.is_whitespace() {
             if !cur.is_empty() {
-                let w = ctx.measure_text(&cur, style.font_size, style.bold);
+                let w = ctx.measure_text_family(&cur, style.font_size, style.bold, fam);
                 out.push(InlinePiece::Word {
                     node_id,
                     inline_elem,
@@ -296,7 +297,7 @@ fn tokenize_text_into_pieces(
         }
     }
     if !cur.is_empty() {
-        let w = ctx.measure_text(&cur, style.font_size, style.bold);
+        let w = ctx.measure_text_family(&cur, style.font_size, style.bold, fam);
         out.push(InlinePiece::Word {
             node_id,
             inline_elem,
@@ -392,8 +393,23 @@ pub(super) fn char_advance_with(
     font_size: f32,
     bold: bool,
 ) -> f32 {
+    char_advance_with_family(measurer, ch, font_size, bold, None)
+}
+
+#[inline]
+pub(super) fn char_advance_with_family(
+    measurer: Option<&dyn TextMeasurer>,
+    ch: char,
+    font_size: f32,
+    bold: bool,
+    family: Option<&str>,
+) -> f32 {
     if let Some(m) = measurer {
-        m.char_advance(ch, font_size, bold)
+        if family.is_some() {
+            m.char_advance_family(ch, font_size, bold, family)
+        } else {
+            m.char_advance(ch, font_size, bold)
+        }
     } else {
         char_advance(ch, font_size, bold)
     }
@@ -407,11 +423,26 @@ pub(super) fn measure_text_with(
     font_size: f32,
     bold: bool,
 ) -> f32 {
+    measure_text_with_family(measurer, measurer_id, text, font_size, bold, None)
+}
+
+#[inline]
+pub(super) fn measure_text_with_family(
+    measurer: Option<&dyn TextMeasurer>,
+    measurer_id: u64,
+    text: &str,
+    font_size: f32,
+    bold: bool,
+    family: Option<&str>,
+) -> f32 {
     let Some(m) = measurer else {
         return measure_text(text, font_size, bold);
     };
     if text.is_empty() {
         return 0.0;
+    }
+    if family.is_some() {
+        return m.measure_text_family(text, font_size, bold, family);
     }
     if measurer_id == 0 || text.len() > 64 {
         return m.measure_text(text, font_size, bold);

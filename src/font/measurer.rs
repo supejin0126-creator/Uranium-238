@@ -3,12 +3,13 @@ use std::sync::{Arc, RwLock};
 
 use fontdue::Font;
 
+use super::webfonts::{WebFontFace, WebFontRegistry};
 use crate::engine::TextMeasurer;
 
 const MAX_UNICODE_ADV_CACHE: usize = 16_384;
 
-/// Thread-safe (`Send + Sync`) font advance measurer backed by `FontAtlas`'s loaded system fonts.
-/// ASCII lookups use lock-free `[f32; 128]` advance-per-pixel tables; non-ASCII uses a bounded `RwLock` cache.
+/// Thread-safe (`Send + Sync`) font advance measurer backed by `FontAtlas`'s loaded system fonts
+/// and shared dynamic `@font-face` registry.
 pub struct FontTextMeasurer {
     regular: Option<Arc<Font>>,
     bold: Option<Arc<Font>>,
@@ -16,6 +17,7 @@ pub struct FontTextMeasurer {
     ascii_adv_reg: [f32; 128],
     ascii_adv_bold: [f32; 128],
     unicode_adv_cache: RwLock<HashMap<(char, bool), f32>>,
+    web_fonts: Arc<WebFontRegistry>,
 }
 
 impl FontTextMeasurer {
@@ -23,6 +25,7 @@ impl FontTextMeasurer {
         regular: Option<Arc<Font>>,
         bold: Option<Arc<Font>>,
         fallback: Option<Arc<Font>>,
+        web_fonts: Arc<WebFontRegistry>,
     ) -> Self {
         let mut ascii_adv_reg = [0.55f32; 128];
         let mut ascii_adv_bold = [0.58f32; 128];
@@ -59,6 +62,7 @@ impl FontTextMeasurer {
             ascii_adv_reg,
             ascii_adv_bold,
             unicode_adv_cache: RwLock::new(HashMap::with_capacity(512)),
+            web_fonts,
         }
     }
 
@@ -82,6 +86,21 @@ impl FontTextMeasurer {
             }
         }
         adv
+    }
+
+    #[inline]
+    fn char_advance_with_face(&self, face: &WebFontFace, ch: char, sz: f32, bold: bool) -> f32 {
+        if ch == '\n' || ch == '\r' {
+            return 0.0;
+        }
+        let code = ch as u32;
+        if code < 128 {
+            return face.ascii_adv[code as usize] * sz;
+        }
+        if face.font.lookup_glyph_index(ch) != 0 {
+            return face.font.metrics(ch, 100.0).advance_width * 0.01 * sz;
+        }
+        self.unicode_advance_per_px(ch, bold) * sz
     }
 }
 
@@ -125,6 +144,58 @@ impl TextMeasurer for FontTextMeasurer {
         }
         width
     }
+
+    #[inline]
+    fn char_advance_family(
+        &self,
+        ch: char,
+        font_size: f32,
+        bold: bool,
+        family: Option<&str>,
+    ) -> f32 {
+        let Some(fam) = family else {
+            return self.char_advance(ch, font_size, bold);
+        };
+        if !self.web_fonts.has_custom_fonts() {
+            return self.char_advance(ch, font_size, bold);
+        }
+        let Some(face) = self.web_fonts.resolve_face(fam, bold) else {
+            return self.char_advance(ch, font_size, bold);
+        };
+        self.char_advance_with_face(&face, ch, font_size.max(1.0), bold)
+    }
+
+    #[inline]
+    fn measure_text_family(
+        &self,
+        text: &str,
+        font_size: f32,
+        bold: bool,
+        family: Option<&str>,
+    ) -> f32 {
+        let Some(fam) = family else {
+            return self.measure_text(text, font_size, bold);
+        };
+        if !self.web_fonts.has_custom_fonts() {
+            return self.measure_text(text, font_size, bold);
+        }
+        let Some(face) = self.web_fonts.resolve_face(fam, bold) else {
+            return self.measure_text(text, font_size, bold);
+        };
+        let sz = font_size.max(1.0);
+        if text.is_ascii() {
+            let mut sum = 0.0f32;
+            for &b in text.as_bytes() {
+                sum += face.ascii_adv[b as usize];
+            }
+            return sum * sz;
+        }
+        let mut width = 0.0f32;
+        for ch in text.chars() {
+            width += self.char_advance_with_face(&face, ch, sz, bold);
+        }
+        width
+    }
 }
 
 pub(super) fn select_font_ref<'a>(
@@ -153,6 +224,22 @@ pub(super) fn select_font_ref<'a>(
         }
     }
     primary.or(fallback)
+}
+
+pub(super) fn select_font_with_custom<'a>(
+    custom: Option<&'a Font>,
+    regular: Option<&'a Font>,
+    bold_font: Option<&'a Font>,
+    fallback: Option<&'a Font>,
+    ch: char,
+    bold: bool,
+) -> Option<&'a Font> {
+    if let Some(cf) = custom {
+        if cf.lookup_glyph_index(ch) != 0 {
+            return Some(cf);
+        }
+    }
+    select_font_ref(regular, bold_font, fallback, ch, bold)
 }
 
 fn compute_advance_per_px(

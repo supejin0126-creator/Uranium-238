@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::thread;
 
 use crate::engine::DisplayCommand;
@@ -20,6 +21,7 @@ struct PreparedCmd {
     alpha: f32,
     xform: [f32; 6],
     image_slot: Option<usize>,
+    font_fam_idx: u16,
 }
 
 impl BatchBuffer {
@@ -47,6 +49,8 @@ impl BatchBuffer {
         let mut clip_stack = vec![root_clip];
         let mut opacity_stack = vec![1.0f32];
         let mut transform_stack = vec![IDENTITY_XFORM];
+        let mut font_families: Vec<Arc<str>> = Vec::new();
+        let mut font_family_stack: Vec<u16> = Vec::new();
         let mut cur_scissor = rect_to_physical_scissor(
             root_clip.rect,
             viewport.phys_w,
@@ -79,6 +83,20 @@ impl BatchBuffer {
                         opacity_stack.pop();
                     }
                 }
+                DisplayCommand::PushFontFamily { family } => {
+                    let idx = if let Some(pos) = font_families.iter().position(|f| f == family) {
+                        pos + 1
+                    } else if font_families.len() < u16::MAX as usize {
+                        font_families.push(Arc::clone(family));
+                        font_families.len()
+                    } else {
+                        return false;
+                    };
+                    font_family_stack.push(idx as u16);
+                }
+                DisplayCommand::PopFontFamily => {
+                    font_family_stack.pop();
+                }
                 _ => {
                     let alpha = *opacity_stack.last().unwrap_or(&1.0);
                     if alpha <= 0.001 || cur_scissor[2] == 0 || cur_scissor[3] == 0 {
@@ -86,6 +104,7 @@ impl BatchBuffer {
                     }
                     let clip = *clip_stack.last().unwrap_or(&root_clip);
                     let xform = *transform_stack.last().unwrap_or(&IDENTITY_XFORM);
+                    let font_fam_idx = font_family_stack.last().copied().unwrap_or(0);
                     if let Some(image_slot) = command_visible_slot(cmd, &clip, xform, image_slots) {
                         if let DisplayCommand::Text {
                             text,
@@ -94,11 +113,16 @@ impl BatchBuffer {
                             ..
                         } = cmd
                         {
-                            font_atlas.prewarm_text_run(
+                            let fam = font_fam_idx
+                                .checked_sub(1)
+                                .and_then(|i| font_families.get(i as usize))
+                                .map(Arc::as_ref);
+                            font_atlas.prewarm_text_run_with_family(
                                 text,
                                 *font_size,
                                 *bold,
                                 viewport.scale_factor,
+                                fam,
                             );
                             if font_atlas.reset_count() != resets_before {
                                 return false;
@@ -111,6 +135,7 @@ impl BatchBuffer {
                             alpha,
                             xform,
                             image_slot,
+                            font_fam_idx,
                         });
                     }
                 }
@@ -125,6 +150,7 @@ impl BatchBuffer {
                 font_atlas,
                 viewport.scale_factor,
                 image_slots,
+                &font_families,
                 &mut self.instances,
                 &mut self.batches,
                 &mut self.glyph_scratch,
@@ -134,6 +160,7 @@ impl BatchBuffer {
 
         let chunk_size = prepared.len().div_ceil(workers);
         let font_ref: &FontAtlas = font_atlas;
+        let font_fams_ref: &[Arc<str>] = &font_families;
         let scale_factor = viewport.scale_factor;
 
         let chunk_results: Vec<(Vec<QuadInstance>, Vec<DrawBatch>)> = thread::scope(|s| {
@@ -149,6 +176,7 @@ impl BatchBuffer {
                         font_ref,
                         scale_factor,
                         image_slots,
+                        font_fams_ref,
                         &mut local_instances,
                         &mut local_batches,
                         &mut local_glyphs,
@@ -193,6 +221,7 @@ fn emit_prepared_slice(
     font_atlas: &FontAtlas,
     scale_factor: f32,
     image_slots: Option<&HashMap<String, usize>>,
+    font_families: &[Arc<str>],
     instances: &mut Vec<QuadInstance>,
     batches: &mut Vec<DrawBatch>,
     glyph_scratch: &mut Vec<GlyphQuad>,
@@ -220,12 +249,18 @@ fn emit_prepared_slice(
                 bold,
             } => {
                 glyph_scratch.clear();
-                font_atlas.layout_text_run_cached(
+                let fam = item
+                    .font_fam_idx
+                    .checked_sub(1)
+                    .and_then(|i| font_families.get(i as usize))
+                    .map(Arc::as_ref);
+                font_atlas.layout_text_run_cached_with_family(
                     text,
                     [rect.x, rect.y],
                     *font_size,
                     *bold,
                     scale_factor,
+                    fam,
                     glyph_scratch,
                 );
                 let mut rgba = color.to_f32_array();

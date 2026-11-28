@@ -16,11 +16,13 @@ mod navigation;
 #[cfg(test)]
 mod tests;
 mod view_source;
+mod webfonts;
 
 pub use autocomplete::{AutocompleteState, OmniboxSuggestion, SuggestionSource};
 pub use context_menu::{ContextMenuAction, ContextMenuItem, ContextMenuState};
 pub use convenience::ClosedTabEntry;
 pub use devtools::{DevToolsState, DevToolsTab};
+pub use webfonts::PendingWebFont;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -216,6 +218,7 @@ pub struct BrowserShell {
     failed_images_order: VecDeque<String>,
     pub(super) text_measurer: Option<Arc<dyn TextMeasurer>>,
     pub(super) sync_pending_js_fetches: Vec<(u64, u64, String, JsFetchRequest)>,
+    web_fonts: webfonts::WebFontShellState,
 }
 
 impl BrowserShell {
@@ -292,6 +295,7 @@ impl BrowserShell {
             failed_images_order: VecDeque::new(),
             text_measurer: None,
             sync_pending_js_fetches: Vec::new(),
+            web_fonts: webfonts::WebFontShellState::default(),
         }
     }
 
@@ -319,6 +323,7 @@ impl BrowserShell {
         }
         let active_idx = self.active_tab;
         self.queue_tab_images(active_idx);
+        self.queue_tab_web_fonts(active_idx);
     }
 
     pub fn content_dimensions(viewport_w: f32, viewport_h: f32) -> (f32, f32) {
@@ -512,6 +517,7 @@ impl BrowserShell {
         self.hover_href = None;
         self.pointer_cursor = false;
         self.queue_tab_images(self.active_tab);
+        self.queue_tab_web_fonts(self.active_tab);
         self.sync_active_viewport_scroll();
     }
 
@@ -526,6 +532,7 @@ impl BrowserShell {
             self.hover_href = None;
             self.pointer_cursor = false;
             self.queue_tab_images(idx);
+            self.queue_tab_web_fonts(idx);
             self.sync_active_viewport_scroll();
         }
     }

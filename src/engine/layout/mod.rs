@@ -252,6 +252,8 @@ fn translate_display_cmd(cmd: &mut DisplayCommand, dx: f32, dy: f32) {
         | DisplayCommand::PushOpacity { .. }
         | DisplayCommand::PopOpacity
         | DisplayCommand::PopTransform
+        | DisplayCommand::PushFontFamily { .. }
+        | DisplayCommand::PopFontFamily
         | DisplayCommand::PushFixed
         | DisplayCommand::PopFixed => {}
     }
@@ -282,6 +284,35 @@ impl<'a> LayoutContext<'a> {
     #[inline]
     pub(super) fn measure_text(&self, s: &str, font_size: f32, bold: bool) -> f32 {
         text::measure_text_with(self.text_measurer, self.text_measurer_id, s, font_size, bold)
+    }
+
+    #[inline]
+    pub(super) fn char_advance_family(
+        &self,
+        ch: char,
+        font_size: f32,
+        bold: bool,
+        family: Option<&str>,
+    ) -> f32 {
+        text::char_advance_with_family(self.text_measurer, ch, font_size, bold, family)
+    }
+
+    #[inline]
+    pub(super) fn measure_text_family(
+        &self,
+        s: &str,
+        font_size: f32,
+        bold: bool,
+        family: Option<&str>,
+    ) -> f32 {
+        text::measure_text_with_family(
+            self.text_measurer,
+            self.text_measurer_id,
+            s,
+            font_size,
+            bold,
+            family,
+        )
     }
 }
 

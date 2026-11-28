@@ -11,6 +11,13 @@ const ALLOWED_DATA_MIMES: &[&str] = &[
     "application/javascript",
     "text/javascript",
     "text/plain",
+    "font/ttf",
+    "font/otf",
+    "font/sfnt",
+    "application/font-sfnt",
+    "application/x-font-ttf",
+    "application/x-font-truetype",
+    "application/vnd.ms-opentype",
 ];
 
 fn normalize_data_mime(raw_meta: &str) -> (&str, bool) {

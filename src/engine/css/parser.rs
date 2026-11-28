@@ -3,6 +3,7 @@ use std::borrow::Cow;
 use super::ext_parse::{
     compound_hover_focus, scan_paren_arg, selector_specificity, supports_condition_matches,
 };
+use super::font_face::{parse_font_face_rule, FontFaceRule};
 use super::media::MediaQuery;
 use super::motion::KeyframesRule;
 use super::motion_parse::parse_keyframes_rule;
@@ -22,6 +23,7 @@ pub fn parse_stylesheet(input: &str) -> Stylesheet {
     let stripped = strip_comments(input);
     let mut media_queries = Vec::new();
     let mut keyframes = Vec::new();
+    let mut font_faces = Vec::new();
     let mut parser = CssParser {
         src: &stripped,
         pos: 0,
@@ -30,6 +32,7 @@ pub fn parse_stylesheet(input: &str) -> Stylesheet {
         media_chain: Vec::new(),
         media_queries: &mut media_queries,
         keyframes: &mut keyframes,
+        font_faces: &mut font_faces,
     };
     let rules = parser.parse_rules();
     let mut has_hover = false;
@@ -53,6 +56,7 @@ pub fn parse_stylesheet(input: &str) -> Stylesheet {
         rules,
         media_queries,
         keyframes,
+        font_faces,
         has_hover,
         has_focus,
         hover_segments,
@@ -121,6 +125,7 @@ struct CssParser<'a, 'm> {
     media_chain: Vec<usize>,
     media_queries: &'m mut Vec<MediaQuery>,
     keyframes: &'m mut Vec<KeyframesRule>,
+    font_faces: &'m mut Vec<FontFaceRule>,
 }
 
 impl<'a, 'm> CssParser<'a, 'm> {
@@ -236,6 +241,15 @@ impl<'a, 'm> CssParser<'a, 'm> {
                         let chain = self.media_chain.clone();
                         self.parse_nested(inner, chain, rules);
                     }
+                } else if starts_with_ci(header, "@font-face")
+                    && header
+                        .as_bytes()
+                        .get(10)
+                        .is_none_or(|b| b.is_ascii_whitespace())
+                {
+                    if let Some(ff) = parse_font_face_rule(inner) {
+                        self.font_faces.push(ff);
+                    }
                 } else if let Some(kf) =
                     parse_keyframes_rule(header, inner, parse_declaration_block)
                 {
@@ -260,6 +274,7 @@ impl<'a, 'm> CssParser<'a, 'm> {
             media_chain,
             media_queries: self.media_queries,
             keyframes: self.keyframes,
+            font_faces: self.font_faces,
         };
         let mut inner_rules = nested.parse_rules();
         self.order = nested.order;
