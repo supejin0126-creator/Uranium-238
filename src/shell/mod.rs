@@ -1,4 +1,5 @@
 mod autocomplete;
+mod bfcache;
 mod bookmarks_bar;
 mod chrome;
 mod context_menu;
@@ -12,6 +13,7 @@ mod frame;
 mod input;
 mod js_async;
 mod motion;
+mod nav_images;
 mod navigation;
 #[cfg(test)]
 mod tests;
@@ -19,6 +21,9 @@ mod view_source;
 mod webfonts;
 
 pub use autocomplete::{AutocompleteState, OmniboxSuggestion, SuggestionSource};
+pub use bfcache::{
+    BfCacheEntry, BfCacheStats, TabBfCache, BFCACHE_MAX_DOM_NODES, BFCACHE_MAX_ENTRIES,
+};
 pub use context_menu::{ContextMenuAction, ContextMenuItem, ContextMenuState};
 pub use convenience::ClosedTabEntry;
 pub use devtools::{DevToolsState, DevToolsTab};
@@ -122,6 +127,10 @@ pub struct TabState {
     pub layout_dirty: bool,
     pub image_sizes: HashMap<String, (u32, u32)>,
     pub session_storage: BTreeMap<String, BTreeMap<String, String>>,
+    pub bfcache: bfcache::TabBfCache,
+    pub(super) has_loaded_page: bool,
+    pub(super) skip_next_bfcache_save: bool,
+    pub(super) pending_bfcache_slot: Option<(usize, String)>,
     pub(super) pending_restore_url: Option<(u64, String)>,
     pub(super) pending_restore_scroll_y: Option<f32>,
     pub(super) smooth_scroll_target_y: Option<f32>,
@@ -151,6 +160,10 @@ impl TabState {
             layout_dirty: false,
             image_sizes: HashMap::new(),
             session_storage: BTreeMap::new(),
+            bfcache: bfcache::TabBfCache::default(),
+            has_loaded_page: false,
+            skip_next_bfcache_save: false,
+            pending_bfcache_slot: None,
             pending_restore_url: None,
             pending_restore_scroll_y: None,
             smooth_scroll_target_y: None,
@@ -306,6 +319,7 @@ impl BrowserShell {
         let (lw, lh) = self.layout_dimensions_for(active_zoom);
         for (i, tab) in self.tabs.iter_mut().enumerate() {
             tab.doc.set_text_measurer(measurer.clone());
+            tab.bfcache.mark_all_layout_dirty();
             if i == self.active_tab {
                 tab.doc.relayout(lw, lh);
                 tab.layout_dirty = false;

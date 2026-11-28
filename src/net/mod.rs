@@ -6,6 +6,7 @@ mod data_svg;
 mod download;
 pub mod encoding;
 mod fetch;
+mod http_cache;
 mod http_client;
 mod js_fetch;
 mod js_lab;
@@ -29,11 +30,16 @@ pub use download::{
 };
 pub use encoding::{decode_css_bytes, decode_html_bytes, decode_plain_bytes};
 pub use fetch::{
-    decode_image_rgba, fetch_bytes, fetch_bytes_with_cookies, fetch_external_stylesheets,
-    fetch_external_stylesheets_logged, fetch_external_stylesheets_with_base_logged,
-    fetch_font_for_page, fetch_font_for_page_logged, fetch_image_for_page,
-    fetch_image_for_page_with_cookies, fetch_url, fetch_url_with_cookies, post_form_url,
-    post_form_url_with_cookies,
+    decode_image_rgba, fetch_bytes, fetch_bytes_with_cache, fetch_bytes_with_cookies,
+    fetch_external_stylesheets, fetch_external_stylesheets_logged,
+    fetch_external_stylesheets_with_base_logged, fetch_font_for_page, fetch_font_for_page_logged,
+    fetch_image_for_page, fetch_image_for_page_with_cookies, fetch_url, fetch_url_with_cache,
+    fetch_url_with_cookies, post_form_url, post_form_url_with_cookies,
+};
+pub use http_cache::{
+    canonical_url, clear_http_cache, cookie_fingerprint, http_cache_stats,
+    invalidate_http_cache_for_reload, shared_http_cache, CacheControl, CacheLookup, CacheStats,
+    HttpCache, HttpResponse,
 };
 pub use http_client::{fetch_page_stylesheets_logged, validated_base_href};
 pub use js_fetch::execute_js_fetch;

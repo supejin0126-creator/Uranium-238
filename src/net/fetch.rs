@@ -11,8 +11,9 @@ use crate::storage::CookieJar;
 use super::builtin::{builtin_page, embedded_logo_png_bytes};
 use super::data_svg::decode_data_uri;
 use super::encoding::{decode_css_bytes, decode_html_bytes, decode_plain_bytes};
+use super::http_cache::{shared_http_cache, HttpCache};
 use super::http_client::{
-    execute_http_request, fetch_stylesheets_recursive, ACCEPT_ANY, ACCEPT_CSS, ACCEPT_DOCUMENT,
+    execute_http_cached_with, fetch_stylesheets_recursive, ACCEPT_ANY, ACCEPT_CSS, ACCEPT_DOCUMENT,
     ACCEPT_IMAGE,
 };
 use super::svg_raster::{decode_svg_rgba, looks_like_svg};
@@ -55,17 +56,10 @@ pub fn post_form_url_with_cookies(
         )));
     }
     let body = encode_form_urlencoded(params);
-    let (final_url, response) = execute_http_request(
-        HttpMethod::Post,
-        &url,
-        Some(&body),
-        cookies,
-        false,
-        ACCEPT_DOCUMENT,
-        Some(&url),
-        true,
+    let resp = execute_http_cached_with(
+        shared_http_cache(), HttpMethod::Post, &url, Some(&body), cookies, false, ACCEPT_DOCUMENT, Some(&url), true,
     )?;
-    read_http_html_response(&final_url, response, start)
+    Ok(http_response_to_fetch_response(resp, start))
 }
 
 /// Fetch a URL and return its HTML document along with microsecond fetch timing.
@@ -77,6 +71,23 @@ pub fn fetch_url(raw_url: &str) -> Result<FetchResponse, NetError> {
 pub fn fetch_url_with_cookies(
     raw_url: &str,
     cookies: Option<&Arc<Mutex<CookieJar>>>,
+) -> Result<FetchResponse, NetError> {
+    fetch_url_inner(raw_url, cookies, None)
+}
+
+/// Cookie- and explicit-`HttpCache`-aware HTML document fetch (used for isolated cache tests).
+pub fn fetch_url_with_cache(
+    raw_url: &str,
+    cookies: Option<&Arc<Mutex<CookieJar>>>,
+    cache: &HttpCache,
+) -> Result<FetchResponse, NetError> {
+    fetch_url_inner(raw_url, cookies, Some(cache))
+}
+
+fn fetch_url_inner(
+    raw_url: &str,
+    cookies: Option<&Arc<Mutex<CookieJar>>>,
+    cache: Option<&HttpCache>,
 ) -> Result<FetchResponse, NetError> {
     let start = Instant::now();
     let url = normalize_url(raw_url);
@@ -100,7 +111,7 @@ pub fn fetch_url_with_cookies(
     }
 
     if is_http_url(&url) {
-        return fetch_http(&url, cookies, start);
+        return fetch_http(&url, cookies, cache, start);
     }
 
     Err(NetError::InvalidUrl(url))
@@ -116,7 +127,16 @@ pub fn fetch_bytes_with_cookies(
     raw_url: &str,
     cookies: Option<&Arc<Mutex<CookieJar>>>,
 ) -> Result<FetchBytesResponse, NetError> {
-    fetch_bytes_with_options(raw_url, cookies, ACCEPT_ANY, None)
+    fetch_bytes_with_options(raw_url, cookies, ACCEPT_ANY, None, None)
+}
+
+/// Cookie- and explicit-`HttpCache`-aware raw resource byte fetch.
+pub fn fetch_bytes_with_cache(
+    raw_url: &str,
+    cookies: Option<&Arc<Mutex<CookieJar>>>,
+    cache: &HttpCache,
+) -> Result<FetchBytesResponse, NetError> {
+    fetch_bytes_with_options(raw_url, cookies, ACCEPT_ANY, None, Some(cache))
 }
 
 fn fetch_bytes_with_options(
@@ -124,6 +144,7 @@ fn fetch_bytes_with_options(
     cookies: Option<&Arc<Mutex<CookieJar>>>,
     accept: &str,
     referer: Option<&str>,
+    cache: Option<&HttpCache>,
 ) -> Result<FetchBytesResponse, NetError> {
     let start = Instant::now();
     let trimmed = raw_url.trim();
@@ -185,28 +206,13 @@ fn fetch_bytes_with_options(
     }
 
     if is_http_url(&url) {
-        let (final_url, response) = execute_http_request(
-            HttpMethod::Get,
-            &url,
-            None,
-            cookies,
-            true,
-            accept,
-            referer,
-            false,
+        let resp = execute_http_cached_with(
+            cache.unwrap_or_else(|| shared_http_cache()),
+            HttpMethod::Get, &url, None, cookies, true, accept, referer, false,
         )?;
-        let status = response.status();
-        let content_type = response
-            .header("Content-Type")
-            .unwrap_or("application/octet-stream")
-            .to_string();
-        let buf = read_bounded_http_body(&final_url, response, "Resource")?;
         return Ok(FetchBytesResponse {
-            url: final_url,
-            bytes: buf,
-            status,
-            content_type,
-            fetch_us: start.elapsed().as_micros() as u64,
+            url: resp.url, bytes: resp.body, status: resp.status,
+            content_type: resp.content_type, fetch_us: start.elapsed().as_micros() as u64,
         });
     }
 
@@ -284,7 +290,7 @@ pub(super) fn fetch_image_for_page_logged(
         )));
     }
     let start = Instant::now();
-    let res = fetch_bytes_with_options(&resolved, cookies, ACCEPT_IMAGE, Some(page_url))?;
+    let res = fetch_bytes_with_options(&resolved, cookies, ACCEPT_IMAGE, Some(page_url), None)?;
     let bytes_len = res.bytes.len();
     let decoded = decode_image_rgba(&res.bytes)?;
     let elapsed = start.elapsed().as_micros() as u64;
@@ -323,7 +329,7 @@ pub fn fetch_font_for_page_logged(
         )));
     }
     let start = Instant::now();
-    let res = fetch_bytes_with_options(&resolved, cookies, ACCEPT_ANY, Some(page_url))?;
+    let res = fetch_bytes_with_options(&resolved, cookies, ACCEPT_ANY, Some(page_url), None)?;
     if res.bytes.is_empty() || res.bytes.len() > MAX_BODY_BYTES {
         return Err(NetError::Decode(format!(
             "Font payload size {} outside 1..={MAX_BODY_BYTES}",
@@ -379,7 +385,7 @@ pub(super) fn fetch_css_text_logged(
     url: &str,
     cookies: Option<&Arc<Mutex<CookieJar>>>,
 ) -> (String, NetworkLogEntry) {
-    match fetch_bytes_with_options(url, cookies, ACCEPT_CSS, Some(referer_url)) {
+    match fetch_bytes_with_options(url, cookies, ACCEPT_CSS, Some(referer_url), None) {
         Ok(res) => {
             let bytes = res.bytes.len();
             let css = decode_css_bytes(&res.bytes, &res.content_type);
@@ -495,19 +501,19 @@ pub(super) enum HttpMethod {
 fn fetch_http(
     url: &str,
     cookies: Option<&Arc<Mutex<CookieJar>>>,
+    cache: Option<&HttpCache>,
     start: Instant,
 ) -> Result<FetchResponse, NetError> {
-    let (final_url, response) = execute_http_request(
-        HttpMethod::Get,
-        url,
-        None,
-        cookies,
-        false,
-        ACCEPT_DOCUMENT,
-        None,
-        true,
+    let resp = execute_http_cached_with(
+        cache.unwrap_or_else(|| shared_http_cache()),
+        HttpMethod::Get, url, None, cookies, false, ACCEPT_DOCUMENT, None, true,
     )?;
-    read_http_html_response(&final_url, response, start)
+    Ok(http_response_to_fetch_response(resp, start))
+}
+
+pub(super) fn outgoing_cookie_header(url: &str, cookies: Option<&Arc<Mutex<CookieJar>>>) -> Option<String> {
+    let mut jar = cookies?.lock().ok()?;
+    jar.cookie_header_for_url(url)
 }
 
 pub(super) fn apply_cookie_header(
@@ -515,12 +521,8 @@ pub(super) fn apply_cookie_header(
     url: &str,
     cookies: Option<&Arc<Mutex<CookieJar>>>,
 ) -> ureq::Request {
-    if let Some(jar_lock) = cookies {
-        if let Ok(mut jar) = jar_lock.lock() {
-            if let Some(hdr) = jar.cookie_header_for_url(url) {
-                req = req.set("Cookie", &hdr);
-            }
-        }
+    if let Some(hdr) = outgoing_cookie_header(url, cookies) {
+        req = req.set("Cookie", &hdr);
     }
     req
 }
@@ -530,22 +532,12 @@ pub(super) fn store_response_cookies(
     response: &ureq::Response,
     cookies: Option<&Arc<Mutex<CookieJar>>>,
 ) {
-    let Some(jar_lock) = cookies else {
-        return;
-    };
+    let Some(jar_lock) = cookies else { return; };
     if let Ok(mut jar) = jar_lock.lock() {
         for set_cookie in response.all("Set-Cookie") {
             jar.store_set_cookie(url, set_cookie);
         }
     }
-}
-
-fn read_bounded_http_body(
-    final_url: &str,
-    response: ureq::Response,
-    label: &str,
-) -> Result<Vec<u8>, NetError> {
-    read_bounded_http_body_limit(final_url, response, label, MAX_BODY_BYTES)
 }
 
 pub(super) fn read_bounded_http_body_limit(
@@ -556,13 +548,9 @@ pub(super) fn read_bounded_http_body_limit(
 ) -> Result<Vec<u8>, NetError> {
     let mut reader = response.into_reader().take((limit_bytes + 1) as u64);
     let mut buf = Vec::with_capacity(16 * 1024);
-    reader
-        .read_to_end(&mut buf)
-        .map_err(|e| NetError::Io(format!("Failed reading {final_url}: {e}")))?;
+    reader.read_to_end(&mut buf).map_err(|e| NetError::Io(format!("Failed reading {final_url}: {e}")))?;
     if buf.len() > limit_bytes {
-        return Err(NetError::Http(format!(
-            "{label} from {final_url} exceeded {limit_bytes} bytes"
-        )));
+        return Err(NetError::Http(format!("{label} from {final_url} exceeded {limit_bytes} bytes")));
     }
     Ok(buf)
 }
@@ -573,32 +561,41 @@ pub(super) fn read_http_html_response(
     start: Instant,
 ) -> Result<FetchResponse, NetError> {
     let status = response.status();
-    let content_type = response
-        .header("Content-Type")
-        .unwrap_or("text/html; charset=utf-8")
-        .to_string();
-    let buf = read_bounded_http_body(final_url, response, "Response")?;
-    let bytes = buf.len();
+    let content_type = response.header("Content-Type").unwrap_or("text/html; charset=utf-8").to_string();
+    let buf = read_bounded_http_body_limit(final_url, response, "Response", MAX_BODY_BYTES)?;
+    Ok(bytes_to_html_fetch_response(final_url.to_string(), status, content_type, &buf, start))
+}
 
+fn http_response_to_fetch_response(resp: super::http_cache::HttpResponse, start: Instant) -> FetchResponse {
+    let ct = if resp.content_type == "application/octet-stream" && resp.header("content-type").is_none() {
+        "text/html; charset=utf-8".to_string()
+    } else {
+        resp.content_type
+    };
+    bytes_to_html_fetch_response(resp.url, resp.status, ct, &resp.body, start)
+}
+
+fn bytes_to_html_fetch_response(
+    final_url: String,
+    status: u16,
+    content_type: String,
+    buf: &[u8],
+    start: Instant,
+) -> FetchResponse {
+    let bytes = buf.len();
     let html = if content_type.to_ascii_lowercase().contains("text/plain") {
-        let body = decode_plain_bytes(&buf, &content_type);
-        let safe_url = escape_html(final_url);
+        let body = decode_plain_bytes(buf, &content_type);
+        let safe_url = escape_html(&final_url);
         let safe_body = escape_html(&body);
         format!(
             "<!DOCTYPE html><html><head><title>{safe_url}</title></head>\
              <body style=\"background-color:#0f172a;color:#e2e8f0;padding:24px;\"><p>{safe_body}</p></body></html>"
         )
     } else {
-        decode_html_bytes(&buf, &content_type)
+        decode_html_bytes(buf, &content_type)
     };
-
-    let elapsed = start.elapsed().as_micros() as u64;
-    Ok(FetchResponse {
-        url: final_url.to_string(),
-        html,
-        status,
-        content_type,
-        fetch_us: elapsed,
-        bytes,
-    })
+    FetchResponse {
+        url: final_url, html, status, content_type,
+        fetch_us: start.elapsed().as_micros() as u64, bytes,
+    }
 }

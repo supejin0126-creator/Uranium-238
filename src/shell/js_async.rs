@@ -121,6 +121,34 @@ impl BrowserShell {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_loaded_html(
+        &mut self,
+        tab_idx: usize,
+        final_url: String,
+        html: String,
+        extra_css: String,
+        fetch_us: u64,
+        status_code: u16,
+        push_history: bool,
+        content_w: f32,
+        content_h: f32,
+    ) {
+        let empty = HashMap::new();
+        self.apply_loaded_with_scripts(
+            tab_idx,
+            final_url,
+            html,
+            extra_css,
+            &empty,
+            fetch_us,
+            status_code,
+            push_history,
+            content_w,
+            content_h,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn apply_loaded_with_scripts(
         &mut self,
         tab_idx: usize,
@@ -170,6 +198,43 @@ impl BrowserShell {
             .unwrap_or(0.0);
         doc.sync_viewport_scroll(initial_scroll, cw, ch);
 
+        let old_dims = self.layout_dimensions_for(self.tabs[tab_idx].zoom);
+        let tab_id = self.tabs[tab_idx].id;
+        self.sync_pending_js_fetches
+            .retain(|(tid, _, _, _)| *tid != tab_id);
+
+        let skip_save = std::mem::take(&mut self.tabs[tab_idx].skip_next_bfcache_save);
+        let explicit_slot = self.tabs[tab_idx].pending_bfcache_slot.take();
+        let was_loaded = self.tabs[tab_idx].has_loaded_page;
+        let prev_status = self.tabs[tab_idx].status_code;
+        let save_slot = if !skip_save && was_loaded && prev_status < 500 {
+            if let Some(slot) = explicit_slot {
+                Some(slot)
+            } else if push_history {
+                let prev_url = self.tabs[tab_idx]
+                    .pending_restore_url
+                    .as_ref()
+                    .map(|(_, u)| u.clone())
+                    .or_else(|| {
+                        self.tabs[tab_idx]
+                            .history
+                            .get(self.tabs[tab_idx].history_idx)
+                            .cloned()
+                    })
+                    .unwrap_or_else(|| self.tabs[tab_idx].url.clone());
+                Some((self.tabs[tab_idx].history_idx, prev_url))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let prev_doc = std::mem::replace(&mut self.tabs[tab_idx].doc, doc);
+        if let Some((save_idx, save_url)) = save_slot {
+            self.save_prev_doc_to_bfcache(tab_idx, save_idx, save_url, prev_doc, old_dims);
+        }
+
         let tab = &mut self.tabs[tab_idx];
         tab.title = title.clone();
         tab.url = final_url.clone();
@@ -178,13 +243,13 @@ impl BrowserShell {
         tab.extra_css = extra_css;
         tab.external_scripts = external_scripts.clone();
         tab.reader_mode = false;
-        tab.doc = doc;
         tab.fetch_us = fetch_us;
         tab.status_code = status_code;
         tab.scroll_y = initial_scroll;
         tab.clear_smooth_scroll();
         tab.layout_dirty = false;
         tab.is_loading = false;
+        tab.has_loaded_page = true;
         tab.pending_restore_url = None;
         tab.image_sizes = cached_sizes;
 
@@ -194,6 +259,7 @@ impl BrowserShell {
                 tab.history.push(final_url.clone());
                 tab.history_idx = tab.history.len() - 1;
             }
+            tab.bfcache.prune_from(tab.history_idx);
         } else if let Some(slot) = tab.history.get_mut(tab.history_idx) {
             *slot = final_url.clone();
         }
