@@ -358,7 +358,9 @@ pub(super) fn resolve_single_node_cached<'a, 'idx>(
     };
 
     let has_href = el.tag == "a" && el.attr("href").is_some();
-    let cacheable = parent_key != 0 && index.is_element_cacheable(el, node_id, ctx);
+    let cacheable = !index.has_sensitive_ancestor_selectors
+        && parent_key != 0
+        && index.is_element_cacheable(el, node_id, ctx);
     if cacheable {
         if let Some((st, op, rfs, self_key)) = scratch.share_cache.get(parent_key, el, has_href) {
             return (st.clone(), op, rfs, self_key);

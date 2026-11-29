@@ -1,8 +1,10 @@
 mod apply;
+mod cascade;
 mod fast_index;
 mod matcher;
 mod motion;
 mod parallel;
+mod rule_index;
 mod ua;
 
 #[cfg(test)]
@@ -17,16 +19,18 @@ use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, OnceLock};
 
-use apply::{
-    apply_custom_vars_from_decls, apply_decls_pass, apply_font_size_from_decls,
-    propagate_body_background, resolve_em_rem, LengthExt,
+use apply::propagate_body_background;
+use cascade::{
+    apply_custom_vars_from_decls, apply_decls_pass, apply_font_size_from_decls, resolve_em_rem,
+    LengthExt,
 };
 use fast_index::{
     build_style_ctx, collect_dom_checked, resolve_node_seq, resolve_single_node_cached,
     StyleShareCache,
 };
-use matcher::{selector_matches, IndexedSelector, RuleIndex};
+use matcher::selector_matches;
 use parallel::{resolve_styles_parallel, PARALLEL_STYLE_THRESHOLD};
+use rule_index::{IndexedSelector, RuleIndex};
 use ua::apply_ua_defaults;
 
 use crate::engine::arena::NodeId;

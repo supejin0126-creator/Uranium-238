@@ -1,10 +1,11 @@
 use super::calc::{parse_calc, CalcLength};
-use super::parser::parse_selector_list;
-use super::values::{parse_length, split_top_level, starts_with_ci, strip_suffix_ci};
-use super::{
-    ClearMode, Combinator, CompoundSelector, Declaration, FloatMode, Length, Property,
-    PseudoClass, Selector, Specificity,
+use super::effects::{parse_grid_template, GridTemplate};
+use super::selector_parse::{parse_selector_list, selector_contains_never_match};
+use super::values::{
+    contains_ci, parse_length, split_top_level, split_ws_respecting_parens, starts_with_ci,
+    strip_prefix_ci, strip_suffix_ci,
 };
+use super::{ClearMode, Declaration, FloatMode, Length, Property};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StyleMathSlot {
@@ -129,7 +130,8 @@ fn eval_supports_expr(expr: &str, depth: usize) -> bool {
         .or_else(|| (starts_with_ci(s, "selector(")).then(|| &s["selector(".len()..]))
     {
         if let Some(inner) = rest.strip_suffix(')') {
-            return !parse_selector_list(inner).is_empty();
+            let sels = parse_selector_list(inner);
+            return !sels.is_empty() && sels.iter().all(|s| !selector_contains_never_match(s));
         }
     }
     true
@@ -457,95 +459,6 @@ pub fn property_math_slot(name: &str) -> Option<StyleMathSlot> {
     })
 }
 
-/// Computes maximum specificity contributed by a selector list (`:is()` / `:not()`).
-pub fn max_selector_specificity(sels: &[Selector]) -> Specificity {
-    sels.iter().map(|s| s.specificity).max().unwrap_or_default()
-}
-
-/// Computes full specificity of a selector including `:where()` (0) and `:is()`/`:not()`.
-pub fn selector_specificity(segments: &[(Option<Combinator>, CompoundSelector)]) -> Specificity {
-    let mut sp = Specificity::default();
-    for (_, comp) in segments {
-        if comp.id.is_some() {
-            sp.ids = sp.ids.saturating_add(1);
-        }
-        sp.classes = sp
-            .classes
-            .saturating_add((comp.classes.len() + comp.attrs.len()) as u16);
-        for p in &comp.pseudos {
-            match p {
-                PseudoClass::Where(_) => {}
-                PseudoClass::Is(sels) | PseudoClass::Not(sels) => {
-                    let sub = max_selector_specificity(sels);
-                    sp.ids = sp.ids.saturating_add(sub.ids);
-                    sp.classes = sp.classes.saturating_add(sub.classes);
-                    sp.tags = sp.tags.saturating_add(sub.tags);
-                }
-                _ => sp.classes = sp.classes.saturating_add(1),
-            }
-        }
-        if comp.tag.is_some() {
-            sp.tags = sp.tags.saturating_add(1);
-        }
-    }
-    sp
-}
-
-/// Scans `(...)` argument starting immediately after `'('`, respecting nested parens and quotes.
-pub fn scan_paren_arg(input: &str, start: usize) -> (&str, usize) {
-    let bytes = input.as_bytes();
-    let mut pos = start;
-    let mut depth = 1usize;
-    let mut quote: Option<u8> = None;
-    while pos < bytes.len() && depth > 0 {
-        let b = bytes[pos];
-        if let Some(q) = quote {
-            if b == b'\\' && pos + 1 < bytes.len() {
-                pos += 2;
-                continue;
-            }
-            if b == q {
-                quote = None;
-            }
-        } else if b == b'"' || b == b'\'' {
-            quote = Some(b);
-        } else if b == b'(' {
-            depth += 1;
-        } else if b == b')' {
-            depth -= 1;
-            if depth == 0 {
-                break;
-            }
-        }
-        pos += 1;
-    }
-    let arg = input[start..pos].trim();
-    let next = if pos < bytes.len() { pos + 1 } else { pos };
-    (arg, next)
-}
-
-/// Checks if a compound selector (or nested `:is`/`:where`/`:not`) references `:hover` or `:focus`.
-pub fn compound_hover_focus(comp: &CompoundSelector) -> (bool, bool) {
-    let (mut h, mut f) = (false, false);
-    for p in &comp.pseudos {
-        match p {
-            PseudoClass::Hover => h = true,
-            PseudoClass::Focus => f = true,
-            PseudoClass::Is(sels) | PseudoClass::Where(sels) | PseudoClass::Not(sels) => {
-                for s in sels {
-                    for (_, c) in &s.segments {
-                        let (ch, cf) = compound_hover_focus(c);
-                        h |= ch;
-                        f |= cf;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    (h, f)
-}
-
 /// Returns `true` if `prop` can produce `position: sticky` or any CSS transform/transition/animation.
 pub(super) fn is_motion_or_sticky_decl(prop: &Property) -> bool {
     match prop {
@@ -615,4 +528,60 @@ pub(super) fn expand_float_clear_property(
         out.push(Declaration { property, important });
     }
     true
+}
+
+/// Parses `grid-template-columns` / `grid-template-rows`, handling `[line-name]` brackets,
+/// `min-content`, `max-content`, `fit-content(...)`, `repeat(...)`, `minmax(...)`, `auto`, and `fr`.
+pub fn parse_grid_template_columns(val: &str) -> Option<GridTemplate> {
+    if !val.contains('[')
+        && !contains_ci(val, "min-content")
+        && !contains_ci(val, "max-content")
+        && !contains_ci(val, "fit-content(")
+    {
+        return parse_grid_template(val);
+    }
+    let stripped = strip_grid_line_names(val)?;
+    let norm = normalize_grid_track_tokens(&stripped);
+    parse_grid_template(&norm)
+}
+
+fn strip_grid_line_names(val: &str) -> Option<String> {
+    let mut out = String::with_capacity(val.len());
+    let mut depth = 0usize;
+    for ch in val.chars() {
+        match ch {
+            '[' => { depth += 1; out.push(' '); }
+            ']' if depth > 0 => { depth -= 1; out.push(' '); }
+            ']' => return None,
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    (depth == 0).then_some(out)
+}
+
+fn normalize_grid_track_tokens(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for (idx, tok) in split_ws_respecting_parens(s).into_iter().enumerate() {
+        if idx > 0 { out.push(' '); }
+        if tok.eq_ignore_ascii_case("min-content") {
+            out.push_str("minmax(min-content, min-content)");
+        } else if tok.eq_ignore_ascii_case("max-content") {
+            out.push_str("minmax(max-content, max-content)");
+        } else if let Some(inner) = strip_prefix_ci(tok, "fit-content(").and_then(|r| r.strip_suffix(')')) {
+            out.push_str("minmax(auto, "); out.push_str(inner.trim()); out.push(')');
+        } else if let Some(inner) = strip_prefix_ci(tok, "repeat(").and_then(|r| r.strip_suffix(')')) {
+            if let Some(c) = split_top_level(inner, ',').first().map(|p| p.len()) {
+                if c < inner.len() {
+                    out.push_str("repeat("); out.push_str(inner[..c].trim()); out.push_str(", ");
+                    out.push_str(&normalize_grid_track_tokens(inner[c + 1..].trim())); out.push(')');
+                    continue;
+                }
+            }
+            out.push_str(tok);
+        } else {
+            out.push_str(tok);
+        }
+    }
+    out
 }

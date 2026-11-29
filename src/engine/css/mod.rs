@@ -9,6 +9,7 @@ pub mod motion_parse;
 mod parser;
 mod properties;
 mod properties_box;
+mod selector_parse;
 mod values;
 
 #[cfg(test)]
@@ -28,9 +29,10 @@ pub use motion::{
     KeyframesRule, StepPosition, TimingFunction, TransformOp, TransformOrigin, TransitionProperty,
     TransitionSpec,
 };
-pub use parser::{parse_inline_declarations, parse_selector_list, parse_stylesheet};
+pub use parser::{parse_inline_declarations, parse_stylesheet};
 pub use properties::expand_property_resolved;
-pub(crate) use values::contains_ci;
+pub use selector_parse::parse_selector_list;
+pub(crate) use values::{contains_ci, starts_with_ci, strip_suffix_ci};
 pub use values::{parse_length, parse_length_or_auto, resolve_css_vars, resolve_css_vars_fast};
 
 use std::sync::Arc;
@@ -57,6 +59,8 @@ pub enum Combinator {
 pub enum AttrOp {
     Exists,
     Equals,
+    WordMatch,
+    DashMatch,
     Prefix,
     Suffix,
     Contains,
@@ -67,6 +71,7 @@ pub struct AttrSelector {
     pub name: String,
     pub op: AttrOp,
     pub value: String,
+    pub case_insensitive: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

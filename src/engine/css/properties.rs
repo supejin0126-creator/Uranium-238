@@ -1,8 +1,8 @@
 use super::colors::parse_color;
-use super::effects::{
-    parse_box_shadow, parse_grid_placement, parse_grid_template, parse_linear_gradient,
+use super::effects::{parse_box_shadow, parse_grid_placement, parse_linear_gradient};
+use super::ext_parse::{
+    parse_clip_empty, parse_grid_template_columns, parse_math_len_expr, property_math_slot,
 };
-use super::ext_parse::{parse_clip_empty, parse_math_len_expr, property_math_slot};
 use super::properties_box::expand_box_property;
 use super::values::{
     contains_ci, parse_background_color_fallback, parse_font_size, parse_length,
@@ -410,12 +410,12 @@ pub fn expand_property_resolved(
             }
         }
         "grid-template-columns" => {
-            if let Some(gt) = parse_grid_template(val) {
+            if let Some(gt) = parse_grid_template_columns(val) {
                 push(Property::GridTemplateColumns(gt));
             }
         }
         "grid-template-rows" => {
-            if let Some(gt) = parse_grid_template(val) {
+            if let Some(gt) = parse_grid_template_columns(val) {
                 push(Property::GridTemplateRows(gt));
             }
         }

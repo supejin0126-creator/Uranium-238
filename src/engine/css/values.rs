@@ -1,21 +1,27 @@
 use std::collections::HashMap;
 
 use super::colors::parse_color;
-use super::parser::is_ident_char;
+use super::selector_parse::is_ident_char;
 use super::{Length, LengthOrAuto};
 use crate::engine::Color;
 
 const MAX_VAR_DEPTH: usize = 16;
+
+#[derive(Clone, Copy)]
+enum VarResult<'v> {
+    Ok,
+    Invalid,
+    Cycle(&'v str),
+}
 
 /// Resolves `var(--name[, fallback])` references using `vars`, returning `None`
 /// if an unprovided variable without fallback or a reference cycle is encountered.
 pub fn resolve_css_vars(raw: &str, vars: &HashMap<String, String>) -> Option<String> {
     let mut visited = Vec::new();
     let mut out = String::new();
-    if resolve_css_vars_into(raw, vars, 0, &mut visited, &mut out) {
-        Some(out)
-    } else {
-        None
+    match resolve_css_vars_into(raw, vars, 0, &mut visited, &mut out) {
+        VarResult::Ok => Some(out),
+        VarResult::Invalid | VarResult::Cycle(_) => None,
     }
 }
 
@@ -35,7 +41,7 @@ pub fn resolve_css_vars_fast<'a>(
                 && !inside.contains('(')
             {
                 if let Some(val) = vars.get(name) {
-                    if !contains_ci(val, "var(") {
+                    if !contains_ci(val, "var(") && !val.trim().eq_ignore_ascii_case("initial") {
                         return Some(val.as_str());
                     }
                 }
@@ -44,10 +50,9 @@ pub fn resolve_css_vars_fast<'a>(
     }
     scratch.clear();
     let mut visited: Vec<&'a str> = Vec::new();
-    if resolve_css_vars_into(raw, vars, 0, &mut visited, scratch) {
-        Some(scratch.as_str())
-    } else {
-        None
+    match resolve_css_vars_into(raw, vars, 0, &mut visited, scratch) {
+        VarResult::Ok => Some(scratch.as_str()),
+        VarResult::Invalid | VarResult::Cycle(_) => None,
     }
 }
 
@@ -57,13 +62,13 @@ fn resolve_css_vars_into<'v>(
     depth: usize,
     visited: &mut Vec<&'v str>,
     out: &mut String,
-) -> bool {
+) -> VarResult<'v> {
     if depth > MAX_VAR_DEPTH {
-        return false;
+        return VarResult::Invalid;
     }
     if !contains_ci(raw, "var(") {
         out.push_str(raw);
-        return true;
+        return VarResult::Ok;
     }
     let bytes = raw.as_bytes();
     out.reserve(raw.len());
@@ -106,34 +111,64 @@ fn resolve_css_vars_into<'v>(
                 j += 1;
             }
             if paren != 0 {
-                return false;
+                return VarResult::Invalid;
             }
             let inside = &raw[inner_start..j];
             let (var_name, fallback) = split_var_args(inside);
             let var_name = var_name.trim();
-            if !var_name.starts_with("--") || visited.contains(&var_name) {
-                return false;
+            if !var_name.starts_with("--") {
+                return VarResult::Invalid;
             }
+            if let Some(&cycle_key) = visited.iter().find(|&&v| v == var_name) {
+                return VarResult::Cycle(cycle_key);
+            }
+            let saved_len = out.len();
+            let mut need_fallback = false;
             if let Some((k, val)) = vars.get_key_value(var_name) {
-                if !contains_ci(val, "var(") {
+                if val.trim().eq_ignore_ascii_case("initial") {
+                    need_fallback = true;
+                } else if !contains_ci(val, "var(") {
                     out.push_str(val);
                 } else {
                     visited.push(k.as_str());
-                    let ok = resolve_css_vars_into(val, vars, depth + 1, visited, out);
+                    let res = resolve_css_vars_into(val, vars, depth + 1, visited, out);
                     visited.pop();
-                    if !ok {
-                        return false;
+                    match res {
+                        VarResult::Ok => {}
+                        VarResult::Invalid => {
+                            out.truncate(saved_len);
+                            need_fallback = true;
+                        }
+                        VarResult::Cycle(root) => {
+                            out.truncate(saved_len);
+                            if root == k.as_str() {
+                                // All cycle members unwound; outer caller may use its fallback.
+                                need_fallback = true;
+                            } else {
+                                return VarResult::Cycle(root);
+                            }
+                        }
                     }
                 }
-            } else if let Some(fb) = fallback {
+            } else {
+                need_fallback = true;
+            }
+            if need_fallback {
+                let Some(fb) = fallback else {
+                    return VarResult::Invalid;
+                };
                 let fb = fb.trim();
                 if !contains_ci(fb, "var(") {
                     out.push_str(fb);
-                } else if !resolve_css_vars_into(fb, vars, depth + 1, visited, out) {
-                    return false;
+                } else {
+                    match resolve_css_vars_into(fb, vars, depth + 1, visited, out) {
+                        VarResult::Ok => {}
+                        err => {
+                            out.truncate(saved_len);
+                            return err;
+                        }
+                    }
                 }
-            } else {
-                return false;
             }
             i = j + 1;
             chunk_start = i;
@@ -144,7 +179,7 @@ fn resolve_css_vars_into<'v>(
     if chunk_start < raw.len() {
         out.push_str(&raw[chunk_start..]);
     }
-    true
+    VarResult::Ok
 }
 
 fn split_var_args(inside: &str) -> (&str, Option<&str>) {
@@ -266,7 +301,7 @@ pub fn parse_length_or_auto(val: &str) -> Option<LengthOrAuto> {
 }
 
 #[inline]
-pub(super) fn starts_with_ci(s: &str, prefix: &str) -> bool {
+pub(crate) fn starts_with_ci(s: &str, prefix: &str) -> bool {
     let pb = prefix.as_bytes();
     s.as_bytes()
         .get(..pb.len())
@@ -287,7 +322,7 @@ pub(super) fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
 }
 
 #[inline]
-pub(super) fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
+pub(crate) fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
     let sb = suffix.as_bytes();
     if s.len() >= sb.len() {
         let idx = s.len() - sb.len();

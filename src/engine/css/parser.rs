@@ -1,24 +1,16 @@
 use std::borrow::Cow;
 
-use super::ext_parse::{
-    compound_hover_focus, is_motion_or_sticky_decl, scan_paren_arg, selector_specificity,
-    supports_condition_matches,
-};
+use super::ext_parse::{is_motion_or_sticky_decl, supports_condition_matches};
 use super::font_face::{parse_font_face_rule, FontFaceRule};
 use super::media::MediaQuery;
 use super::motion::KeyframesRule;
 use super::motion_parse::parse_keyframes_rule;
 use super::properties::expand_property_resolved;
-use super::values::{
-    contains_ci, split_top_level, starts_with_ci, strip_quotes, strip_suffix_ci,
-};
-use super::{
-    AttrOp, AttrSelector, Combinator, CompoundSelector, Declaration, Property, PseudoClass, Rule,
-    Selector, Stylesheet,
-};
+use super::selector_parse::{compound_hover_focus, parse_selector_list, to_ascii_lower_cow};
+use super::values::{contains_ci, split_top_level, starts_with_ci, strip_suffix_ci};
+use super::{Declaration, Property, Rule, Stylesheet};
 
 const MAX_CSS_MEDIA_DEPTH: usize = 16;
-const MAX_SELECTOR_DEPTH: usize = 16;
 
 pub fn parse_stylesheet(input: &str) -> Stylesheet {
     let stripped = strip_comments(input);
@@ -41,7 +33,11 @@ pub fn parse_stylesheet(input: &str) -> Stylesheet {
     let mut has_motion_or_sticky = !keyframes.is_empty();
     let mut hover_segments = Vec::new();
     for (r_idx, r) in rules.iter().enumerate() {
-        if !has_motion_or_sticky && r.declarations.iter().any(|d| is_motion_or_sticky_decl(&d.property)) {
+        if !has_motion_or_sticky
+            && r.declarations
+                .iter()
+                .any(|d| is_motion_or_sticky_decl(&d.property))
+        {
             has_motion_or_sticky = true;
         }
         for (s_idx, sel) in r.selectors.iter().enumerate() {
@@ -58,16 +54,14 @@ pub fn parse_stylesheet(input: &str) -> Stylesheet {
         }
     }
     Stylesheet {
-        rules, media_queries, keyframes, font_faces, has_hover, has_focus, has_motion_or_sticky, hover_segments,
-    }
-}
-
-#[inline]
-fn to_ascii_lower_cow(s: &str) -> Cow<'_, str> {
-    if s.bytes().any(|b| b.is_ascii_uppercase()) {
-        Cow::Owned(s.to_ascii_lowercase())
-    } else {
-        Cow::Borrowed(s)
+        rules,
+        media_queries,
+        keyframes,
+        font_faces,
+        has_hover,
+        has_focus,
+        has_motion_or_sticky,
+        hover_segments,
     }
 }
 
@@ -123,6 +117,15 @@ fn strip_comments(input: &str) -> Cow<'_, str> {
     }
     out.push_str(&input[chunk_start..]);
     Cow::Owned(out)
+}
+
+#[inline]
+fn is_at_keyword(header: &str, kw: &str) -> bool {
+    starts_with_ci(header, kw)
+        && header
+            .as_bytes()
+            .get(kw.len())
+            .is_none_or(|&b| b.is_ascii_whitespace() || b == b'(')
 }
 
 struct CssParser<'a, 'm> {
@@ -232,29 +235,25 @@ impl<'a, 'm> CssParser<'a, 'm> {
                 let header = self.src[start..self.pos].trim();
                 self.pos += 1; // skip '{'
                 let inner = self.consume_block();
-                if self.media_depth < MAX_CSS_MEDIA_DEPTH && starts_with_ci(header, "@media") {
+                if self.media_depth < MAX_CSS_MEDIA_DEPTH && is_at_keyword(header, "@media") {
                     let mq = MediaQuery::parse(header);
                     let mq_idx = self.media_queries.len();
                     self.media_queries.push(mq);
                     let mut child_chain = self.media_chain.clone();
                     child_chain.push(mq_idx);
                     self.parse_nested(inner, child_chain, rules);
-                } else if self.media_depth < MAX_CSS_MEDIA_DEPTH && starts_with_ci(header, "@layer") {
+                } else if self.media_depth < MAX_CSS_MEDIA_DEPTH && is_at_keyword(header, "@layer")
+                {
                     let chain = self.media_chain.clone();
                     self.parse_nested(inner, chain, rules);
                 } else if self.media_depth < MAX_CSS_MEDIA_DEPTH
-                    && starts_with_ci(header, "@supports")
+                    && is_at_keyword(header, "@supports")
                 {
                     if supports_condition_matches(header) {
                         let chain = self.media_chain.clone();
                         self.parse_nested(inner, chain, rules);
                     }
-                } else if starts_with_ci(header, "@font-face")
-                    && header
-                        .as_bytes()
-                        .get(10)
-                        .is_none_or(|b| b.is_ascii_whitespace())
-                {
+                } else if is_at_keyword(header, "@font-face") {
                     if let Some(ff) = parse_font_face_rule(inner) {
                         self.font_faces.push(ff);
                     }
@@ -331,267 +330,10 @@ impl<'a, 'm> CssParser<'a, 'm> {
     }
 }
 
-pub fn parse_selector_list(input: &str) -> Vec<Selector> {
-    parse_selector_list_depth(input, 0)
-}
-
-fn parse_selector_list_depth(input: &str, depth: usize) -> Vec<Selector> {
-    if depth > MAX_SELECTOR_DEPTH {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    for raw in split_top_level(input, ',') {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(sel) = parse_selector(trimmed, depth) {
-            out.push(sel);
-        }
-    }
-    out
-}
-
-fn parse_selector(input: &str, depth: usize) -> Option<Selector> {
-    let mut segments = Vec::new();
-    let bytes = input.as_bytes();
-    let mut pos = 0usize;
-    let mut pending_comb: Option<Combinator> = None;
-
-    while pos < bytes.len() {
-        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
-            if !segments.is_empty() && pending_comb.is_none() {
-                pending_comb = Some(Combinator::Descendant);
-            }
-            pos += 1;
-        }
-        if pos >= bytes.len() {
-            break;
-        }
-        match bytes[pos] {
-            b'>' => {
-                pending_comb = Some(Combinator::Child);
-                pos += 1;
-                continue;
-            }
-            b'+' => {
-                pending_comb = Some(Combinator::AdjacentSibling);
-                pos += 1;
-                continue;
-            }
-            b'~' => {
-                pending_comb = Some(Combinator::GeneralSibling);
-                pos += 1;
-                continue;
-            }
-            _ => {}
-        }
-
-        let (compound, next_pos) = parse_compound_selector(input, pos, depth)?;
-        pos = next_pos;
-        let comb = if segments.is_empty() {
-            None
-        } else {
-            Some(pending_comb.unwrap_or(Combinator::Descendant))
-        };
-        pending_comb = None;
-        segments.push((comb, compound));
-    }
-
-    if segments.is_empty() {
-        return None;
-    }
-
-    let specificity = selector_specificity(&segments);
-    Some(Selector {
-        segments,
-        specificity,
-    })
-}
-
-fn parse_compound_selector(
-    input: &str,
-    mut pos: usize,
-    depth: usize,
-) -> Option<(CompoundSelector, usize)> {
-    let bytes = input.as_bytes();
-    let mut comp = CompoundSelector::default();
-    let mut matched_any = false;
-
-    if pos < bytes.len() && bytes[pos] == b'*' {
-        matched_any = true;
-        pos += 1;
-    } else if pos < bytes.len() && is_ident_start(bytes[pos]) {
-        let start = pos;
-        while pos < bytes.len() && is_ident_char(bytes[pos]) {
-            pos += 1;
-        }
-        comp.tag = Some(input[start..pos].to_ascii_lowercase());
-        matched_any = true;
-    }
-
-    while pos < bytes.len() {
-        match bytes[pos] {
-            b'#' => {
-                pos += 1;
-                let start = pos;
-                while pos < bytes.len() && is_ident_char(bytes[pos]) {
-                    pos += 1;
-                }
-                if pos == start {
-                    return None;
-                }
-                comp.id = Some(input[start..pos].to_owned());
-                matched_any = true;
-            }
-            b'.' => {
-                pos += 1;
-                let start = pos;
-                while pos < bytes.len() && is_ident_char(bytes[pos]) {
-                    pos += 1;
-                }
-                if pos == start {
-                    return None;
-                }
-                comp.classes.push(input[start..pos].to_owned());
-                matched_any = true;
-            }
-            b'[' => {
-                pos += 1;
-                let start = pos;
-                while pos < bytes.len() && bytes[pos] != b']' {
-                    pos += 1;
-                }
-                if pos >= bytes.len() {
-                    return None;
-                }
-                let inner = &input[start..pos];
-                pos += 1;
-                if let Some(attr_sel) = parse_attr_selector(inner) {
-                    comp.attrs.push(attr_sel);
-                }
-                matched_any = true;
-            }
-            b':' => {
-                pos += 1;
-                let is_pseudo_elem = pos < bytes.len() && bytes[pos] == b':';
-                if is_pseudo_elem {
-                    pos += 1;
-                }
-                let start = pos;
-                while pos < bytes.len() && is_ident_char(bytes[pos]) {
-                    pos += 1;
-                }
-                let pname = to_ascii_lower_cow(&input[start..pos]);
-                let mut arg = None;
-                if pos < bytes.len() && bytes[pos] == b'(' {
-                    let (a, next) = scan_paren_arg(input, pos + 1);
-                    arg = Some(a);
-                    pos = next;
-                }
-                let pseudo = if is_pseudo_elem {
-                    PseudoClass::NeverMatch
-                } else {
-                    match pname.as_ref() {
-                        "root" => PseudoClass::Root,
-                        "first-child" => PseudoClass::FirstChild,
-                        "last-child" => PseudoClass::LastChild,
-                        "link" => PseudoClass::Link,
-                        "hover" => PseudoClass::Hover,
-                        "focus" => PseudoClass::Focus,
-                        "checked" => PseudoClass::Checked,
-                        "nth-child" => parse_nth_child(arg.unwrap_or("")),
-                        "is" | "where" | "not" if depth >= MAX_SELECTOR_DEPTH => {
-                            PseudoClass::NeverMatch
-                        }
-                        "is" => PseudoClass::Is(parse_selector_list_depth(arg.unwrap_or(""), depth + 1)),
-                        "where" => {
-                            PseudoClass::Where(parse_selector_list_depth(arg.unwrap_or(""), depth + 1))
-                        }
-                        "not" => PseudoClass::Not(parse_selector_list_depth(arg.unwrap_or(""), depth + 1)),
-                        _ => PseudoClass::NeverMatch,
-                    }
-                };
-                comp.pseudos.push(pseudo);
-                matched_any = true;
-            }
-            _ => break,
-        }
-    }
-
-    if matched_any {
-        Some((comp, pos))
-    } else {
-        None
-    }
-}
-
-fn parse_attr_selector(inner: &str) -> Option<AttrSelector> {
-    let trimmed = inner.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    for (sym, op) in [
-        ("^=", AttrOp::Prefix),
-        ("$=", AttrOp::Suffix),
-        ("*=", AttrOp::Contains),
-        ("=", AttrOp::Equals),
-    ] {
-        if let Some(idx) = trimmed.find(sym) {
-            let name = trimmed[..idx].trim().to_ascii_lowercase();
-            let val = strip_quotes(trimmed[idx + sym.len()..].trim()).to_owned();
-            return Some(AttrSelector {
-                name,
-                op,
-                value: val,
-            });
-        }
-    }
-    Some(AttrSelector {
-        name: trimmed.to_ascii_lowercase(),
-        op: AttrOp::Exists,
-        value: String::new(),
-    })
-}
-
-fn parse_nth_child(arg: &str) -> PseudoClass {
-    let s_cow = to_ascii_lower_cow(arg.trim());
-    let s = s_cow.as_ref();
-    if s == "odd" {
-        return PseudoClass::NthChild(2, 1);
-    }
-    if s == "even" {
-        return PseudoClass::NthChild(2, 0);
-    }
-    if let Ok(n) = s.parse::<i32>() {
-        return PseudoClass::NthChild(0, n);
-    }
-    if let Some(n_pos) = s.find('n') {
-        let a_str = s[..n_pos].trim();
-        let a = match a_str {
-            "" | "+" => 1,
-            "-" => -1,
-            _ => a_str.parse::<i32>().unwrap_or(0),
-        };
-        let b_str = s[n_pos + 1..].trim().replace(' ', "");
-        let b = if b_str.is_empty() {
-            0
-        } else {
-            b_str.parse::<i32>().unwrap_or(0)
-        };
-        return PseudoClass::NthChild(a, b);
-    }
-    PseudoClass::NeverMatch
-}
-
-#[inline]
-fn is_ident_start(b: u8) -> bool {
-    b.is_ascii_alphabetic() || b == b'_' || b == b'-'
-}
-
-#[inline]
-pub(super) fn is_ident_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+fn strip_important_suffix(val: &str) -> Option<&str> {
+    let before_kw = strip_suffix_ci(val.trim_end(), "important")?;
+    let before_bang = before_kw.trim_end().strip_suffix('!')?;
+    Some(before_bang.trim_end())
 }
 
 fn parse_declaration_block(block: &str) -> Vec<Declaration> {
@@ -607,9 +349,9 @@ fn parse_declaration_block(block: &str) -> Vec<Declaration> {
         let raw_name = trimmed[..colon].trim();
         let mut val_raw = trimmed[colon + 1..].trim();
         let mut important = false;
-        if let Some(stripped) = strip_suffix_ci(val_raw, "!important") {
+        if let Some(stripped) = strip_important_suffix(val_raw) {
             important = true;
-            val_raw = stripped.trim();
+            val_raw = stripped;
         }
         if raw_name.starts_with("--") {
             decls.push(Declaration {

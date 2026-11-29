@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::apply::{layout_affecting_props_equal, propagate_body_background};
-use super::matcher::{IndexedSelector, RuleIndex};
+use super::rule_index::{IndexedSelector, RuleIndex};
 use super::{
     resolve_single_node_cached, resolve_single_node_style, ComputedStyle, StyleContext,
     StyleScratch,
