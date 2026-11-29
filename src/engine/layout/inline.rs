@@ -2,6 +2,9 @@ use super::float_ctx::{
     advance_band_to_fit, commit_float_box, current_band, layout_float_candidate, FloatContext,
 };
 use super::geometry::resolve_len;
+use super::positioned::{
+    collect_inline_pieces_with_oof, flush_inline_oof_markers, has_inline_oof, OutOfFlowChild,
+};
 use super::text::{collect_inline_pieces_range, InlinePiece};
 use super::{layout_node, InlineFragment, LayoutBox, LayoutContext};
 use crate::engine::arena::NodeId;
@@ -257,10 +260,18 @@ pub(super) fn layout_inline_range(
     white_space: WhiteSpace,
     ellipsis: bool,
     floats: &mut Option<FloatContext>,
+    out_of_flow: &mut Vec<OutOfFlowChild>,
 ) -> (Vec<InlineFragment>, f32, f32) {
     let mut pieces = Vec::new();
-    collect_inline_pieces_range(ctx, first, stop_before, None, white_space, &mut pieces);
-    if pieces.is_empty() {
+    let mut oof_markers = Vec::new();
+    if has_inline_oof(ctx, first, stop_before) {
+        collect_inline_pieces_with_oof(
+            ctx, first, stop_before, None, white_space, &mut pieces, &mut oof_markers,
+        );
+    } else {
+        collect_inline_pieces_range(ctx, first, stop_before, None, white_space, &mut pieces);
+    }
+    if pieces.is_empty() && oof_markers.is_empty() {
         return (Vec::new(), 0.0, 0.0);
     }
 
@@ -273,10 +284,18 @@ pub(super) fn layout_inline_range(
     let mut cur_x = 0.0_f32;
     let mut cur_h = 0.0_f32;
     let mut pending_space: Option<PendingSpace> = None;
+    let mut oof_cursor = 0usize;
     let (mut line_left, mut line_avail_w) =
         current_band(floats.as_ref(), y, 1.0, origin_x, full_w);
 
-    for piece in pieces {
+    for (piece_idx, piece) in pieces.into_iter().enumerate() {
+        if !oof_markers.is_empty() {
+            let sp_w = pending_space.map(|p| p.width).unwrap_or(0.0);
+            flush_inline_oof_markers(
+                ctx, &oof_markers, &mut oof_cursor, piece_idx, false, origin_x, line_left, cur_x,
+                cur_h, y, sp_w, !cur_items.is_empty(), out_of_flow,
+            );
+        }
         match piece {
             InlinePiece::Newline { line_height } => {
                 cur_h = cur_h.max(line_height);
@@ -359,8 +378,7 @@ pub(super) fn layout_inline_range(
                             &mut max_used_w, &mut fragments,
                         );
                     } else if pending_space.is_some() {
-                        cur_x += space_w;
-                        pending_space = None;
+                        emit_pending_space(pending_space.take(), &mut cur_items, &mut cur_x);
                     }
                 }
                 if cur_items.is_empty() {
@@ -484,6 +502,14 @@ pub(super) fn layout_inline_range(
                 cur_h = cur_h.max(line_height);
             }
         }
+    }
+
+    if !oof_markers.is_empty() {
+        let sp_w = pending_space.map(|p| p.width).unwrap_or(0.0);
+        flush_inline_oof_markers(
+            ctx, &oof_markers, &mut oof_cursor, usize::MAX, true, origin_x, line_left, cur_x,
+            cur_h, y, sp_w, !cur_items.is_empty(), out_of_flow,
+        );
     }
 
     if !cur_items.is_empty() {

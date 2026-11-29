@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use crate::engine::arena::NodeId;
 use crate::engine::css::{Length, Overflow, Position, Visibility};
 use crate::engine::display_list_paint::{
-    paint_borders, paint_inline_bg_frag, paint_inline_text_frag, paint_scrollbar,
-    push_vector_cmd_shifted, resolve_radius,
+    is_collapsed_overflow_clip, paint_borders, paint_inline_bg_frag, paint_inline_text_frag,
+    paint_scrollbar, push_vector_cmd_shifted, resolve_radius, subtree_has_visible_descendant,
 };
 use crate::engine::layout::sticky::{
     compute_sticky_offset, resolve_box_transform, shift_rect, transform_rect_y_bounds,
@@ -173,7 +173,17 @@ fn append_fixed_boxes(
         let fixed_sp = Rect::new(0.0, 0.0, env.vp.viewport_w.max(1.0), env.vp.viewport_h.max(1.0));
         cmds.push(DisplayCommand::PushFixed);
         for (_, _, fbox) in fixed {
-            paint_box(fbox, fixed_env, 0.0, 0.0, fixed_sp, fixed_sp, cull_y, None, cmds);
+            let hidden_by_ancestor_op = fbox.node_id.is_some_and(|id| {
+                let has_ov_op = env
+                    .motion_overrides
+                    .and_then(|m| m.get(&id))
+                    .and_then(|o| o.opacity)
+                    .is_some();
+                !has_ov_op && env.styles[id.0].effective_opacity <= 0.001
+            });
+            if !hidden_by_ancestor_op {
+                paint_box(fbox, fixed_env, 0.0, 0.0, fixed_sp, fixed_sp, cull_y, None, cmds);
+            }
         }
         cmds.push(DisplayCommand::PopFixed);
     }
@@ -258,6 +268,10 @@ fn paint_box(
     if own_opacity <= 0.001 || style.is_some_and(|s| s.clip_empty) {
         return;
     }
+    let visible = style.map(|s| s.visibility == Visibility::Visible).unwrap_or(true);
+    if !visible && !subtree_has_visible_descendant(lb, env.styles) {
+        return;
+    }
     let pushed_opacity = own_opacity < 0.999;
     if pushed_opacity {
         cmds.push(DisplayCommand::PushOpacity { opacity: own_opacity });
@@ -270,7 +284,6 @@ fn paint_box(
         false
     };
 
-    let visible = style.map(|s| s.visibility == Visibility::Visible).unwrap_or(true);
     let is_scrollable_box = lb.max_scroll_y > 0.0
         && style.is_some_and(|s| matches!(s.overflow, Overflow::Scroll | Overflow::Auto));
     let css_clip = style
@@ -279,6 +292,8 @@ fn paint_box(
 
     let pad_rect = shift_rect(lb.padding_rect, cur_dx, cur_dy);
     let content_rect = shift_rect(lb.content_rect, cur_dx, cur_dy);
+    let collapsed_overflow =
+        style.is_some_and(|st| is_collapsed_overflow_clip(st, box_rect, pad_rect));
     let mut clip_radius = 0.0_f32;
 
     if let Some(st) = style {
@@ -376,6 +391,16 @@ fn paint_box(
         }
     }
 
+    if collapsed_overflow {
+        if pushed_transform {
+            cmds.push(DisplayCommand::PopTransform);
+        }
+        if pushed_opacity {
+            cmds.push(DisplayCommand::PopOpacity);
+        }
+        return;
+    }
+
     if overflow_clip {
         if css_clip && clip_radius > 0.5 {
             cmds.push(DisplayCommand::PushRoundedClip {
@@ -419,7 +444,7 @@ fn paint_box(
         match frag {
             InlineFragment::BoxBg {
                 node_id, rect, bg_color, border_color, border_width, border_radius,
-            } if visible => {
+            } => {
                 paint_inline_bg_frag(
                     env.styles, env.motion_overrides, *node_id, *rect, *bg_color, *border_color,
                     *border_width, *border_radius, cur_dx, child_dy, is_form_ctl, cmds,

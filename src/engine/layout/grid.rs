@@ -1,29 +1,20 @@
-use super::block::layout_out_of_flow_node;
 use super::geometry::{
-    compute_box_geometry, compute_relative_offset, finalize_scroll_extent, is_out_of_flow,
-    resolve_definite_content_height, resolve_explicit_height, resolve_len, z_info,
+    clamp_border_width, compute_box_geometry, compute_relative_offset, finalize_scroll_extent,
+    is_out_of_flow, resolve_border_height, resolve_definite_content_height, resolve_explicit_height,
+    resolve_len, z_info,
 };
+use super::grid_tracks::{
+    expand_col_tracks, expand_row_tracks, measure_col_auto_width, measure_col_min_content_width,
+    resolve_track_sizes, span_extent, GridItemPlacement, MAX_GRID_COLS, MAX_GRID_ROWS,
+};
+use super::positioned::{layout_out_of_flow_node, OutOfFlowChild};
 use super::{layout_node, BoxType, CullBounds, LayoutBox, LayoutContext};
 use crate::engine::arena::NodeId;
 use crate::engine::css::{
-    AlignItems, AlignSelf, Display, GridAutoRepeat, GridPlacement, GridTrack, GridTrackBound,
-    LengthOrAuto, Position,
+    AlignItems, AlignSelf, Display, GridPlacement, GridTrack, LengthOrAuto, Position,
 };
 use crate::engine::dom::NodeKind;
 use crate::engine::Rect;
-
-const MAX_GRID_COLS: usize = 64;
-const MAX_GRID_ROWS: usize = 65_536;
-
-#[derive(Clone, Copy)]
-struct GridItemPlacement {
-    node_id: NodeId,
-    elem_index: usize,
-    col_start: usize,
-    col_span: usize,
-    row_start: usize,
-    row_span: usize,
-}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn layout_grid_node(
@@ -41,6 +32,7 @@ pub(super) fn layout_grid_node(
     let style = &ctx.styles[node_id.0];
     let geom = compute_box_geometry(style, origin_x, origin_y, containing_width, forced_border_width, ctx);
     let available_cw = geom.available_cw;
+    let shrink_auto_w = shrink_to_fit && geom.explicit_cw.is_none() && forced_border_width.is_none();
     let definite_ch = resolve_definite_content_height(
         style, &geom.padding, &geom.border, forced_border_height, containing_height, ctx,
     );
@@ -56,7 +48,7 @@ pub(super) fn layout_grid_node(
             if cstyle.display != Display::None {
                 child_elem_idx += 1;
                 if is_out_of_flow(cstyle) {
-                    out_of_flow.push((cid, child_elem_idx));
+                    out_of_flow.push((cid, child_elem_idx, flow_items.len()));
                 } else {
                     flow_items.push((cid, child_elem_idx));
                 }
@@ -75,24 +67,31 @@ pub(super) fn layout_grid_node(
             .unwrap_or(1)
             .clamp(1, col_tracks.len().clamp(1, MAX_GRID_COLS))
     } else {
-        used_cols.unwrap_or(initial_cols).clamp(1, MAX_GRID_COLS)
+        used_cols
+            .unwrap_or(initial_cols)
+            .max(initial_cols)
+            .clamp(1, MAX_GRID_COLS)
     };
     while col_tracks.len() < num_cols {
         col_tracks.push(GridTrack::Auto);
     }
 
-    let mut col_widths = resolve_track_sizes(&col_tracks[..num_cols], available_cw, col_gap, ctx, |c| {
-        measure_col_auto_width(ctx, &placements, c, available_cw)
-    });
-    if shrink_to_fit && geom.explicit_cw.is_none() && forced_border_width.is_none() {
-        for (c, tr) in col_tracks[..num_cols].iter().enumerate() {
-            if matches!(tr, GridTrack::Auto) {
-                col_widths[c] = col_widths[c].max(measure_col_auto_width(ctx, &placements, c, available_cw));
-            }
-        }
-    }
+    let col_widths = resolve_track_sizes(
+        &col_tracks[..num_cols],
+        available_cw,
+        col_gap,
+        shrink_auto_w,
+        ctx,
+        |c, budget| measure_col_auto_width(ctx, &placements, c, budget),
+        |c| measure_col_min_content_width(ctx, &placements, c, available_cw),
+    );
 
-    let num_rows = placements.iter().map(|p| p.row_start + p.row_span).max().unwrap_or(0).min(MAX_GRID_ROWS);
+    let num_rows = placements
+        .iter()
+        .map(|p| p.row_start + p.row_span)
+        .max()
+        .unwrap_or(0)
+        .min(MAX_GRID_ROWS);
     let mut col_x = vec![geom.content_x; num_cols];
     for c in 1..num_cols {
         col_x[c] = col_x[c - 1] + col_widths[c - 1] + col_gap;
@@ -103,12 +102,18 @@ pub(super) fn layout_grid_node(
         row_tracks.push(GridTrack::Auto);
     }
 
-    let child_pos_cb = Rect::new(
-        geom.box_x + geom.border.left,
-        geom.box_y + geom.border.top,
-        available_cw + geom.padding.horizontal(),
-        definite_ch.map(|h| h + geom.padding.vertical()).unwrap_or(0.0),
-    );
+    let child_pos_cb = if style.position != Position::Static {
+        Rect::new(
+            geom.box_x + geom.border.left,
+            geom.box_y + geom.border.top,
+            available_cw + geom.padding.horizontal(),
+            definite_ch
+                .map(|h| h + geom.padding.vertical())
+                .unwrap_or(positioned_cb.height),
+        )
+    } else {
+        positioned_cb
+    };
     let mut first_pass = Vec::with_capacity(placements.len());
     let mut row_auto_h = vec![0.0_f32; num_rows];
     for p in &placements {
@@ -145,7 +150,15 @@ pub(super) fn layout_grid_node(
         let base_h = definite_ch.unwrap_or_else(|| {
             row_auto_h.iter().sum::<f32>() + row_gap * num_rows.saturating_sub(1) as f32
         });
-        resolve_track_sizes(&row_tracks[..num_rows], base_h, row_gap, ctx, |r| row_auto_h[r])
+        resolve_track_sizes(
+            &row_tracks[..num_rows],
+            base_h,
+            row_gap,
+            definite_ch.is_none(),
+            ctx,
+            |r, _| row_auto_h[r],
+            |r| row_auto_h[r],
+        )
     };
 
     let mut row_y = vec![geom.content_y; num_rows];
@@ -215,9 +228,21 @@ pub(super) fn layout_grid_node(
         children_boxes.push(item_box);
     }
 
-    let final_cw = if shrink_to_fit && geom.explicit_cw.is_none() && forced_border_width.is_none() {
+    let final_cw = if shrink_auto_w {
         let used_w = col_widths.iter().sum::<f32>() + col_gap * num_cols.saturating_sub(1) as f32;
-        used_w.min(available_cw).max(0.0)
+        let desired_cw = if used_w > 0.0 { used_w + 0.5 } else { 0.0 };
+        let desired_bw = desired_cw + geom.padding.horizontal() + geom.border.horizontal();
+        let clamped_bw = clamp_border_width(
+            desired_bw
+                .min((containing_width - geom.margin.horizontal()).max(0.0))
+                .max(0.0),
+            style,
+            containing_width,
+            &geom.padding,
+            &geom.border,
+            ctx,
+        );
+        (clamped_bw - geom.padding.horizontal() - geom.border.horizontal()).max(0.0)
     } else {
         available_cw
     };
@@ -237,20 +262,52 @@ pub(super) fn layout_grid_node(
     );
 
     let border_w = final_cw + geom.padding.horizontal() + geom.border.horizontal();
-    let border_h = final_ch + geom.padding.vertical() + geom.border.vertical();
+    let border_h = resolve_border_height(
+        style,
+        &geom.padding,
+        &geom.border,
+        containing_height,
+        final_ch,
+        ctx,
+    );
     let padding_rect = Rect::new(
         geom.box_x + geom.border.left,
         geom.box_y + geom.border.top,
-        border_w - geom.border.horizontal(),
-        border_h - geom.border.vertical(),
+        (border_w - geom.border.horizontal()).max(0.0),
+        (border_h - geom.border.vertical()).max(0.0),
     );
     let oof_cb = if style.position != Position::Static {
         padding_rect
     } else {
         positioned_cb
     };
-    for (oof_id, oof_idx) in out_of_flow {
-        children_boxes.push(layout_out_of_flow_node(ctx, oof_id, oof_idx, oof_cb));
+    let flow_len = children_boxes.len();
+    for (oof_id, oof_idx, before_idx) in out_of_flow {
+        let (static_x, static_y) = if before_idx == 0 || flow_len == 0 {
+            (geom.content_x, geom.content_y)
+        } else {
+            let prev_idx = before_idx.saturating_sub(1).min(flow_len - 1);
+            let prev = &children_boxes[prev_idx];
+            let prev_col_end = placements
+                .get(prev_idx)
+                .map(|p| p.col_start + p.col_span)
+                .unwrap_or(num_cols);
+            if prev_col_end >= num_cols {
+                (geom.content_x, prev.rect.y + prev.rect.height + prev.margin.bottom + row_gap)
+            } else {
+                (prev.rect.x + prev.rect.width + prev.margin.right + col_gap, prev.rect.y)
+            }
+        };
+        children_boxes.push(layout_out_of_flow_node(
+            ctx,
+            OutOfFlowChild {
+                node_id: oof_id,
+                elem_index: oof_idx,
+                static_x,
+                static_y,
+            },
+            oof_cb,
+        ));
     }
 
     let (z_index, has_z_index) = z_info(style);
@@ -277,210 +334,6 @@ pub(super) fn layout_grid_node(
     let (dx, dy) = compute_relative_offset(style, containing_width, border_h, ctx);
     lb.translate(dx, dy);
     lb
-}
-
-#[inline]
-fn span_extent(sizes: &[f32], start: usize, span: usize, gap: f32) -> f32 {
-    if start >= sizes.len() || span == 0 {
-        return 0.0;
-    }
-    let end = (start + span).min(sizes.len());
-    let sum: f32 = sizes[start..end].iter().sum();
-    let gaps = (end - start).saturating_sub(1) as f32 * gap;
-    (sum + gaps).max(0.0)
-}
-
-fn expand_col_tracks(
-    tpl: Option<&crate::engine::css::GridTemplate>,
-    available_cw: f32,
-    col_gap: f32,
-    ctx: &LayoutContext,
-) -> (Vec<GridTrack>, bool) {
-    let Some(t) = tpl else {
-        return (vec![GridTrack::Fr(1.0)], false);
-    };
-    let mut out = t.tracks.clone();
-    let mut is_auto_fit = false;
-    if let Some(ar) = &t.auto_repeat {
-        let (pattern, fit) = match ar {
-            GridAutoRepeat::None => return (out, false),
-            GridAutoRepeat::AutoFill(v) => (v.as_slice(), false),
-            GridAutoRepeat::AutoFit(v) => (v.as_slice(), true),
-        };
-        is_auto_fit = fit;
-        if !pattern.is_empty() {
-            let unit_w: f32 = pattern
-                .iter()
-                .map(|tr| track_min_hint(*tr, available_cw, ctx).max(20.0))
-                .sum::<f32>()
-                + col_gap * pattern.len().saturating_sub(1) as f32;
-            let stride = (unit_w + col_gap).max(20.0);
-            let reps = (((available_cw + col_gap) / stride).floor() as usize)
-                .max(1)
-                .min(MAX_GRID_COLS / pattern.len().max(1));
-            for _ in 0..reps {
-                if out.len() + pattern.len() > MAX_GRID_COLS {
-                    break;
-                }
-                out.extend_from_slice(pattern);
-            }
-        }
-    }
-    if out.is_empty() {
-        out.push(GridTrack::Fr(1.0));
-    }
-    (out, is_auto_fit)
-}
-
-fn expand_row_tracks(tpl: Option<&crate::engine::css::GridTemplate>, count: usize) -> Vec<GridTrack> {
-    let mut out = tpl.map(|t| t.tracks.clone()).unwrap_or_default();
-    if out.len() > count.max(1) && out.len() > MAX_GRID_ROWS {
-        out.truncate(MAX_GRID_ROWS);
-    }
-    out
-}
-
-fn track_min_hint(tr: GridTrack, pct_base: f32, ctx: &LayoutContext) -> f32 {
-    match tr {
-        GridTrack::Length(l) => resolve_len(l, pct_base, ctx).max(0.0),
-        GridTrack::MinMax(min_b, _) => bound_px(min_b, pct_base, ctx, 40.0),
-        GridTrack::Fr(_) | GridTrack::Auto => 80.0,
-    }
-}
-
-fn bound_px(b: GridTrackBound, pct_base: f32, ctx: &LayoutContext, auto_fallback: f32) -> f32 {
-    match b {
-        GridTrackBound::Length(l) => resolve_len(l, pct_base, ctx).max(0.0),
-        GridTrackBound::MinContent | GridTrackBound::MaxContent | GridTrackBound::Auto => {
-            auto_fallback
-        }
-        GridTrackBound::Fr(_) => auto_fallback,
-    }
-}
-
-fn resolve_track_sizes(
-    tracks: &[GridTrack],
-    total_space: f32,
-    gap: f32,
-    ctx: &LayoutContext,
-    mut auto_size_fn: impl FnMut(usize) -> f32,
-) -> Vec<f32> {
-    let n = tracks.len();
-    if n == 0 {
-        return Vec::new();
-    }
-    let mut sizes = vec![0.0_f32; n];
-    let mut fr_weights = vec![0.0_f32; n];
-    let mut min_floors = vec![0.0_f32; n];
-    let mut used = gap * n.saturating_sub(1) as f32;
-
-    for (i, &tr) in tracks.iter().enumerate() {
-        match tr {
-            GridTrack::Length(l) => {
-                let s = resolve_len(l, total_space, ctx).max(0.0);
-                sizes[i] = s;
-                used += s;
-            }
-            GridTrack::Auto => {
-                let s = auto_size_fn(i).max(0.0);
-                sizes[i] = s;
-                used += s;
-            }
-            GridTrack::Fr(w) => {
-                fr_weights[i] = w.max(0.0);
-            }
-            GridTrack::MinMax(min_b, max_b) => {
-                let needs_auto = matches!(
-                    min_b,
-                    GridTrackBound::MinContent | GridTrackBound::MaxContent | GridTrackBound::Auto
-                ) || !matches!(max_b, GridTrackBound::Fr(_));
-                let auto_s = if needs_auto {
-                    auto_size_fn(i).max(0.0)
-                } else {
-                    0.0
-                };
-                let min_s = bound_px(min_b, total_space, ctx, auto_s).max(0.0);
-                match max_b {
-                    GridTrackBound::Fr(w) => {
-                        min_floors[i] = min_s;
-                        fr_weights[i] = w.max(0.0);
-                    }
-                    _ => {
-                        let max_s = bound_px(max_b, total_space, ctx, auto_s).max(min_s);
-                        let s = auto_s.clamp(min_s, max_s);
-                        sizes[i] = s;
-                        used += s;
-                    }
-                }
-            }
-        }
-    }
-
-    let fr_sum: f32 = fr_weights.iter().sum();
-    if fr_sum > 0.0 {
-        let min_sum: f32 = min_floors.iter().sum();
-        let avail = (total_space - used).max(min_sum);
-        // Reserve minimum floors cleanly without negative fr sizes
-        let mut remaining_fr_sum = fr_sum;
-        let mut remaining_space = avail;
-        let mut fixed_floor = vec![false; n];
-        loop {
-            let mut clamped_any = false;
-            for i in 0..n {
-                if fr_weights[i] > 0.0 && !fixed_floor[i] {
-                    let share = remaining_space * (fr_weights[i] / remaining_fr_sum);
-                    if share < min_floors[i] {
-                        sizes[i] = min_floors[i];
-                        remaining_space = (remaining_space - min_floors[i]).max(0.0);
-                        remaining_fr_sum -= fr_weights[i];
-                        fixed_floor[i] = true;
-                        clamped_any = true;
-                    }
-                }
-            }
-            if !clamped_any || remaining_fr_sum <= 0.0 {
-                break;
-            }
-        }
-        if remaining_fr_sum > 0.0 {
-            for i in 0..n {
-                if fr_weights[i] > 0.0 && !fixed_floor[i] {
-                    sizes[i] = (remaining_space * (fr_weights[i] / remaining_fr_sum)).max(0.0);
-                }
-            }
-        }
-    }
-
-    sizes
-}
-
-fn measure_col_auto_width(
-    ctx: &LayoutContext,
-    placements: &[GridItemPlacement],
-    col_idx: usize,
-    available_cw: f32,
-) -> f32 {
-    let mut w = 0.0_f32;
-    let dummy_cb = Rect::new(0.0, 0.0, available_cw, 0.0);
-    for p in placements {
-        if p.col_start == col_idx && p.col_span == 1 {
-            let lb = layout_node(
-                ctx,
-                p.node_id,
-                p.elem_index,
-                0.0,
-                0.0,
-                available_cw,
-                None,
-                dummy_cb,
-                None,
-                None,
-                true,
-            );
-            w = w.max(lb.rect.width + lb.margin.horizontal());
-        }
-    }
-    w
 }
 
 fn resolve_span_axis(gp: GridPlacement, explicit_tracks: usize, cap: usize) -> (Option<usize>, usize) {

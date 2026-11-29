@@ -1,6 +1,10 @@
 use super::{EdgeOffsets, InlineFragment, LayoutBox, LayoutContext};
+use crate::engine::arena::NodeId;
 use crate::engine::css::ext_parse::StyleMathSlot;
-use crate::engine::css::{BoxSizing, CalcLength, Length, LengthOrAuto, Overflow, Position, ZIndex};
+use crate::engine::css::{
+    BoxSizing, CalcLength, Display, Length, LengthOrAuto, Overflow, Position, WhiteSpace, ZIndex,
+};
+use crate::engine::dom::NodeKind;
 use crate::engine::style::ComputedStyle;
 
 #[inline]
@@ -454,4 +458,98 @@ pub(super) fn flex_cross_offset(
         AlignItems::FlexEnd => (line_cross - item_cross - mc_e).max(0.0),
         _ => mc_s,
     }
+}
+
+/// Resolves the final border-box height, clamping cleanly for `border-box` `max-height`
+/// and collapsed `max-height: 0; overflow: hidden` containers.
+pub(super) fn resolve_border_height(
+    style: &ComputedStyle,
+    padding: &EdgeOffsets,
+    border: &EdgeOffsets,
+    containing_height: Option<f32>,
+    final_ch: f32,
+    ctx: &LayoutContext,
+) -> f32 {
+    let raw = final_ch + padding.vertical() + border.vertical();
+    let max_opt = if style.has_math_slot(StyleMathSlot::MaxHeight) {
+        containing_height.and_then(|ch| {
+            style.math_len(StyleMathSlot::MaxHeight, ch, ctx.viewport_width, ctx.viewport_height)
+        })
+    } else {
+        style.max_height.and_then(|mx| resolve_height_len(mx, containing_height, ctx))
+    };
+    if let Some(max_h) = max_opt {
+        let max_h = max_h.max(0.0);
+        if style.box_sizing == BoxSizing::BorderBox
+            || (style.overflow == Overflow::Hidden && max_h <= 0.5)
+        {
+            return raw.min(max_h);
+        }
+    }
+    raw
+}
+
+/// Computes an item's minimum border-box width (longest unbreakable word + horizontal padding/border)
+/// used to prevent 1-character vertical text wrapping during Flex shrinking or Grid `minmax(auto, 1fr)`.
+pub(super) fn min_content_border_width(
+    ctx: &LayoutContext,
+    node_id: NodeId,
+    containing_width: f32,
+) -> f32 {
+    let root_style = &ctx.styles[node_id.0];
+    let (_, pad, bdr, _, _) = resolve_edges(root_style, containing_width, ctx);
+    let own_pb = pad.horizontal() + bdr.horizontal();
+    if root_style.overflow != Overflow::Visible {
+        return own_pb;
+    }
+
+    let mut max_w = own_pb;
+    let mut stack = vec![(node_id, own_pb)];
+    let mut visited = 0usize;
+    while let Some((id, acc_pb)) = stack.pop() {
+        visited += 1;
+        if visited > 128 {
+            break;
+        }
+        match &ctx.dom.node(id).kind {
+            NodeKind::Text(t) => {
+                let st = &ctx.styles[id.0];
+                if st.clip_empty {
+                    continue;
+                }
+                let fam = st.font_family.as_deref();
+                if matches!(st.white_space, WhiteSpace::Nowrap | WhiteSpace::Pre) {
+                    let trimmed = t.trim();
+                    if !trimmed.is_empty() {
+                        let w = ctx.measure_text_family(trimmed, st.font_size, st.bold, fam);
+                        max_w = max_w.max(acc_pb + w + 0.5);
+                    }
+                } else {
+                    for word in t.split_whitespace() {
+                        let w = ctx.measure_text_family(word, st.font_size, st.bold, fam);
+                        max_w = max_w.max(acc_pb + w + 0.5);
+                    }
+                }
+            }
+            NodeKind::Element(_) => {
+                let st = &ctx.styles[id.0];
+                let next_pb = if id == node_id {
+                    acc_pb
+                } else {
+                    if st.display == Display::None || is_out_of_flow(st) || st.clip_empty {
+                        continue;
+                    }
+                    let (_, cp, cb, _, _) = resolve_edges(st, containing_width, ctx);
+                    acc_pb + cp.horizontal() + cb.horizontal()
+                };
+                let mut c = ctx.dom.node(id).first_child;
+                while let Some(cid) = c {
+                    stack.push((cid, next_pb));
+                    c = ctx.dom.node(cid).next_sibling;
+                }
+            }
+            _ => {}
+        }
+    }
+    max_w
 }

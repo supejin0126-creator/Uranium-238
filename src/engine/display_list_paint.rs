@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::engine::arena::NodeId;
-use crate::engine::css::{CalcLength, Length, TextDecoration, Visibility};
+use crate::engine::css::{CalcLength, Length, Overflow, TextDecoration, Visibility};
 use crate::engine::layout::sticky::shift_rect;
-use crate::engine::layout::EdgeOffsets;
+use crate::engine::layout::{EdgeOffsets, InlineFragment, LayoutBox};
 use crate::engine::motion::NodeMotionOverride;
 use crate::engine::style::ComputedStyle;
 use crate::engine::{Color, DisplayCommand, Rect};
@@ -220,8 +220,14 @@ pub(super) fn paint_inline_bg_frag(
 ) {
     let r = shift_rect(rect, cur_dx, child_dy);
     let st = &styles[node_id.0];
+    if st.visibility != Visibility::Visible || st.clip_empty {
+        return;
+    }
     let iov = motion_overrides.and_then(|m| m.get(&node_id));
     let live_op = iov.and_then(|o| o.opacity).unwrap_or(st.inline_opacity);
+    if live_op <= 0.001 {
+        return;
+    }
     let live_bg = if is_form_ctl {
         bg_color
     } else {
@@ -267,19 +273,20 @@ pub(super) fn paint_inline_text_frag(
     cmds: &mut Vec<DisplayCommand>,
 ) {
     let tstyle = &styles[node_id.0];
-    if tstyle.visibility != Visibility::Visible || text.is_empty() {
+    if tstyle.visibility != Visibility::Visible || tstyle.clip_empty || text.is_empty() {
+        return;
+    }
+    let tov = motion_overrides.and_then(|m| m.get(&node_id));
+    let live_op = tov.and_then(|o| o.opacity).unwrap_or(tstyle.inline_opacity);
+    if live_op <= 0.001 {
         return;
     }
     let col = if is_form_ctl {
-        let tov = motion_overrides.and_then(|m| m.get(&node_id));
-        let op = tov.and_then(|o| o.opacity).unwrap_or(tstyle.inline_opacity);
-        scale_alpha(color, op)
-    } else if motion_overrides.is_none() && tstyle.inline_opacity >= 0.999 {
+        scale_alpha(color, live_op)
+    } else if motion_overrides.is_none() && live_op >= 0.999 {
         child_color_ov.unwrap_or(tstyle.color)
     } else {
-        let tov = motion_overrides.and_then(|m| m.get(&node_id));
         let base_col = tov.and_then(|o| o.color).or(child_color_ov).unwrap_or(tstyle.color);
-        let live_op = tov.and_then(|o| o.opacity).unwrap_or(tstyle.inline_opacity);
         scale_alpha(base_col, live_op)
     };
     if col.a == 0 {
@@ -301,4 +308,67 @@ pub(super) fn paint_inline_text_frag(
     if lt {
         cmds.push(DisplayCommand::SolidRect { rect: Rect::new(r.x, r.y + font_size * 0.55, r.width, 1.0), color: col, border_radius: 0.0 });
     }
+}
+
+/// Returns `true` if any non-fixed descendant inside `lb` explicitly overrides `visibility: visible`.
+pub(super) fn subtree_has_visible_descendant(lb: &LayoutBox, styles: &[ComputedStyle]) -> bool {
+    for frag in &lb.inline_items {
+        match frag {
+            InlineFragment::Text { node_id, .. } | InlineFragment::BoxBg { node_id, .. } => {
+                if styles[node_id.0].visibility == Visibility::Visible {
+                    return true;
+                }
+            }
+            InlineFragment::InlineBox(ib)
+                if !ib.is_fixed
+                    && (ib.node_id.is_some_and(|id| styles[id.0].visibility == Visibility::Visible)
+                        || subtree_has_visible_descendant(ib, styles)) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    for child in &lb.children {
+        if child.is_fixed {
+            continue;
+        }
+        if child.node_id.is_some_and(|id| styles[id.0].visibility == Visibility::Visible)
+            || subtree_has_visible_descendant(child, styles)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` when an `overflow: hidden` (or `clip`) box is collapsed to zero size,
+/// has `max-height: 0`, or matches the `.sr-only` / `.visually-hidden` (`<= 1.5px x 1.5px`)
+/// pattern so its descendants never leak into the DisplayList.
+#[inline]
+pub(super) fn is_collapsed_overflow_clip(
+    st: &ComputedStyle,
+    box_rect: Rect,
+    pad_rect: Rect,
+) -> bool {
+    if st.overflow != Overflow::Hidden {
+        return false;
+    }
+    if pad_rect.height <= 0.5 || pad_rect.width <= 0.5 {
+        return true;
+    }
+    if box_rect.width <= 1.5 && box_rect.height <= 1.5 {
+        return true;
+    }
+    matches!(
+        st.max_height,
+        Some(
+            Length::Px(v)
+                | Length::Em(v)
+                | Length::Rem(v)
+                | Length::Percent(v)
+                | Length::Vh(v)
+                | Length::Vw(v)
+        ) if v <= 0.5
+    )
 }

@@ -1,12 +1,12 @@
 use std::ops::Range;
 
-use super::block::layout_out_of_flow_node;
 use super::flex_lines::{layout_flex_lines, partition_flex_lines, resolve_align_self, FlexItemMeta};
 use super::geometry::{
     clamp_border_width, compute_box_geometry, compute_relative_offset, finalize_scroll_extent,
-    is_out_of_flow, resolve_definite_content_height, resolve_edges, resolve_explicit_height,
-    resolve_len, resolve_slot_len, z_info,
+    is_out_of_flow, resolve_border_height, resolve_definite_content_height, resolve_edges,
+    resolve_explicit_height, resolve_len, resolve_slot_len, z_info,
 };
+use super::positioned::{layout_out_of_flow_node, OutOfFlowChild};
 use super::{
     layout_node, BoxType, CullBounds, EdgeOffsets, InlineFragment, LayoutBox, LayoutContext,
 };
@@ -106,8 +106,10 @@ pub(super) fn layout_flex_node(
         positioned_cb
     };
 
+    let container_shrink_auto_w =
+        shrink_to_fit && geom.explicit_cw.is_none() && forced_border_width.is_none();
     let mut metas: Vec<FlexItemMeta> = Vec::with_capacity(4);
-    let mut out_of_flow: Vec<(NodeId, usize)> = Vec::new();
+    let mut out_of_flow: Vec<(NodeId, usize, usize)> = Vec::new();
     let mut child_elem_idx = 0usize;
     for item_id in ctx.dom.children(node_id) {
         match &ctx.dom.node(item_id).kind {
@@ -121,7 +123,7 @@ pub(super) fn layout_flex_node(
             && is_out_of_flow(&ctx.styles[item_id.0])
         {
             child_elem_idx += 1;
-            out_of_flow.push((item_id, child_elem_idx));
+            out_of_flow.push((item_id, child_elem_idx, metas.len()));
             continue;
         }
 
@@ -129,13 +131,20 @@ pub(super) fn layout_flex_node(
             let trimmed_cow = super::text::apply_text_transform(text.trim(), ctx.styles[item_id.0].text_transform);
             let trimmed = trimmed_cow.as_ref();
             let tstyle = &ctx.styles[item_id.0];
-            let w = ctx.measure_text(trimmed, tstyle.font_size, tstyle.bold).min(available_cw);
+            let raw_w = ctx.measure_text_family(
+                trimmed,
+                tstyle.font_size,
+                tstyle.bold,
+                tstyle.font_family.as_deref(),
+            );
+            let w = (if raw_w > 0.0 { raw_w + 0.5 } else { 0.0 }).min(available_cw);
             let h = tstyle.line_height_px;
             metas.push(FlexItemMeta {
                 node_id: item_id,
                 elem_index: 1,
                 base_main: if is_row { w } else { h },
                 resolved_main: if is_row { w } else { h },
+                pad_border_main: 0.0,
                 grow: 0.0,
                 shrink: 1.0,
                 margin_main_start: 0.0,
@@ -188,14 +197,17 @@ pub(super) fn layout_flex_node(
             (imargin.top, imargin.bottom, imargin.left, imargin.right, [mt_auto, mb_auto, ml_auto, mr_auto])
         };
 
+        let pad_border_main = if is_row {
+            ipadding.horizontal() + iborder.horizontal()
+        } else {
+            ipadding.vertical() + iborder.vertical()
+        };
         let basis_opt = match istyle.flex_basis {
             LengthOrAuto::Length(l) => resolve_flex_len(l, main_pct_base, ctx).map(|raw| {
                 if istyle.box_sizing == BoxSizing::BorderBox {
                     raw
-                } else if is_row {
-                    raw + ipadding.horizontal() + iborder.horizontal()
                 } else {
-                    raw + ipadding.vertical() + iborder.vertical()
+                    raw + pad_border_main
                 }
             }),
             LengthOrAuto::Auto => {
@@ -205,10 +217,8 @@ pub(super) fn layout_flex_node(
                     LengthOrAuto::Length(l) => resolve_flex_len(l, main_pct_base, ctx).map(|raw| {
                         if istyle.box_sizing == BoxSizing::BorderBox {
                             raw
-                        } else if is_row {
-                            raw + ipadding.horizontal() + iborder.horizontal()
                         } else {
-                            raw + ipadding.vertical() + iborder.vertical()
+                            raw + pad_border_main
                         }
                     }),
                 }
@@ -221,7 +231,10 @@ pub(super) fn layout_flex_node(
             !matches!(istyle.width, LengthOrAuto::Auto)
         };
         let effective_align = resolve_align_self(istyle.align_self, style.align_items);
-        let forced_cross_w = if !is_row && effective_align == AlignItems::Stretch && !explicit_cross
+        let forced_cross_w = if !is_row
+            && effective_align == AlignItems::Stretch
+            && !explicit_cross
+            && !container_shrink_auto_w
         {
             Some((available_cw - mc_s - mc_e).max(0.0))
         } else {
@@ -269,6 +282,7 @@ pub(super) fn layout_flex_node(
             elem_index: child_elem_idx,
             base_main,
             resolved_main: base_main,
+            pad_border_main,
             grow: istyle.flex_grow,
             shrink: istyle.flex_shrink,
             margin_main_start: mm_s,
@@ -309,6 +323,7 @@ pub(super) fn layout_flex_node(
         lines,
         is_row,
         is_reverse,
+        container_shrink_auto_w,
         available_cw,
         explicit_container_ch,
         geom.explicit_cw,
@@ -323,13 +338,13 @@ pub(super) fn layout_flex_node(
         &mut children_boxes,
     );
 
-    let final_cw = if shrink_to_fit && geom.explicit_cw.is_none() && forced_border_width.is_none()
-    {
+    let final_cw = if container_shrink_auto_w {
         let used_w = if is_row { max_line_main } else { cross_cursor };
-        let desired_bw = used_w + geom.padding.horizontal() + geom.border.horizontal();
+        let desired_cw = if used_w > 0.0 { used_w + 0.5 } else { 0.0 };
+        let desired_bw = desired_cw + geom.padding.horizontal() + geom.border.horizontal();
         let clamped_bw = clamp_border_width(
             desired_bw
-                .min(containing_width - geom.margin.horizontal())
+                .min((containing_width - geom.margin.horizontal()).max(0.0))
                 .max(0.0),
             style,
             containing_width,
@@ -354,12 +369,19 @@ pub(super) fn layout_flex_node(
     );
 
     let border_w = final_cw + geom.padding.horizontal() + geom.border.horizontal();
-    let border_h = final_ch + geom.padding.vertical() + geom.border.vertical();
+    let border_h = resolve_border_height(
+        style,
+        &geom.padding,
+        &geom.border,
+        containing_height,
+        final_ch,
+        ctx,
+    );
     let padding_rect = Rect::new(
         geom.box_x + geom.border.left,
         geom.box_y + geom.border.top,
-        border_w - geom.border.horizontal(),
-        border_h - geom.border.vertical(),
+        (border_w - geom.border.horizontal()).max(0.0),
+        (border_h - geom.border.vertical()).max(0.0),
     );
 
     let oof_cb = if style.position != Position::Static {
@@ -367,8 +389,33 @@ pub(super) fn layout_flex_node(
     } else {
         positioned_cb
     };
-    for (oof_id, oof_idx) in out_of_flow {
-        children_boxes.push(layout_out_of_flow_node(ctx, oof_id, oof_idx, oof_cb));
+    let flow_len = children_boxes.len();
+    for (oof_id, oof_idx, before_idx) in out_of_flow {
+        let (static_x, static_y) = if before_idx == 0 || flow_len == 0 {
+            (geom.content_x, geom.content_y)
+        } else {
+            let prev_idx = if is_reverse {
+                flow_len.saturating_sub(before_idx).min(flow_len - 1)
+            } else {
+                before_idx.saturating_sub(1).min(flow_len - 1)
+            };
+            let prev = &children_boxes[prev_idx];
+            if is_row {
+                (prev.rect.x + prev.rect.width + prev.margin.right + main_gap, prev.rect.y)
+            } else {
+                (geom.content_x, prev.rect.y + prev.rect.height + prev.margin.bottom + main_gap)
+            }
+        };
+        children_boxes.push(layout_out_of_flow_node(
+            ctx,
+            OutOfFlowChild {
+                node_id: oof_id,
+                elem_index: oof_idx,
+                static_x,
+                static_y,
+            },
+            oof_cb,
+        ));
     }
 
     let (z_index, has_z_index) = z_info(style);

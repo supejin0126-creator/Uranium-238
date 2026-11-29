@@ -3,101 +3,24 @@ use super::float_ctx::{
 };
 use super::geometry::{
     clamp_border_width, compute_box_geometry, compute_relative_offset, finalize_scroll_extent,
-    is_out_of_flow, resolve_definite_content_height, resolve_edges, resolve_explicit_height,
+    is_out_of_flow, resolve_border_height, resolve_definite_content_height, resolve_explicit_height,
     resolve_len_auto, z_info,
 };
 use super::inline::layout_inline_range;
 use super::parallel::{
     layout_block_run_parallel, PARALLEL_LAYOUT_THRESHOLD, PARALLEL_MIN_BLOCK_RUN,
 };
+use super::positioned::{layout_out_of_flow_node, OutOfFlowChild};
 use super::{
     layout_node, BoxType, CullBounds, EdgeOffsets, InlineFragment, LayoutBox, LayoutContext,
 };
 use crate::engine::arena::NodeId;
 use crate::engine::css::{
-    ClearMode, Display, FloatMode, LengthOrAuto, ListStyleType, Overflow, Position, TextOverflow,
-    WhiteSpace,
+    ClearMode, Display, FloatMode, LengthOrAuto, ListStyleType, Overflow, Position, TextAlign,
+    TextOverflow, WhiteSpace,
 };
 use crate::engine::dom::NodeKind;
 use crate::engine::Rect;
-
-pub(super) fn layout_out_of_flow_node(
-    ctx: &LayoutContext,
-    node_id: NodeId,
-    elem_index: usize,
-    cb: Rect,
-) -> LayoutBox {
-    let style = &ctx.styles[node_id.0];
-    let is_fixed = style.position == Position::Fixed;
-    let effective_cb = if is_fixed {
-        Rect::new(0.0, 0.0, ctx.viewport_width, ctx.viewport_height)
-    } else {
-        cb
-    };
-
-    let (margin, _, _, _, _) = resolve_edges(style, effective_cb.width, ctx);
-    let left_opt = resolve_len_auto(style.left, effective_cb.width, ctx);
-    let right_opt = resolve_len_auto(style.right, effective_cb.width, ctx);
-    let top_opt = resolve_len_auto(style.top, effective_cb.height, ctx);
-    let bottom_opt = resolve_len_auto(style.bottom, effective_cb.height, ctx);
-
-    let forced_w = if matches!(style.width, LengthOrAuto::Auto) {
-        if let (Some(l), Some(r)) = (left_opt, right_opt) {
-            Some((effective_cb.width - l - r - margin.horizontal()).max(0.0))
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    let forced_h = if matches!(style.height, LengthOrAuto::Auto) {
-        if let (Some(t), Some(b)) = (top_opt, bottom_opt) {
-            Some((effective_cb.height - t - b - margin.vertical()).max(0.0))
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    let shrink = matches!(style.width, LengthOrAuto::Auto) && forced_w.is_none();
-    let mut lb = layout_node(
-        ctx,
-        node_id,
-        elem_index,
-        0.0,
-        0.0,
-        effective_cb.width,
-        Some(effective_cb.height),
-        effective_cb,
-        forced_w,
-        forced_h,
-        shrink,
-    );
-
-    let target_x = if let Some(l) = left_opt {
-        effective_cb.x + l + margin.left
-    } else if let Some(r) = right_opt {
-        effective_cb.x + effective_cb.width - r - margin.right - lb.rect.width
-    } else {
-        effective_cb.x + margin.left
-    };
-
-    let target_y = if let Some(t) = top_opt {
-        effective_cb.y + t + margin.top
-    } else if let Some(b) = bottom_opt {
-        effective_cb.y + effective_cb.height - b - margin.bottom - lb.rect.height
-    } else {
-        effective_cb.y + margin.top
-    };
-
-    let dx = target_x - lb.rect.x;
-    let dy = target_y - lb.rect.y;
-    lb.translate(dx, dy);
-    lb.is_fixed = is_fixed;
-    lb
-}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn layout_block_node(
@@ -113,17 +36,8 @@ pub(super) fn layout_block_node(
     shrink_to_fit: bool,
 ) -> LayoutBox {
     layout_block_node_in_bfc(
-        ctx,
-        node_id,
-        elem_index,
-        origin_x,
-        origin_y,
-        containing_width,
-        containing_height,
-        positioned_cb,
-        forced_border_width,
-        shrink_to_fit,
-        None,
+        ctx, node_id, elem_index, origin_x, origin_y, containing_width, containing_height,
+        positioned_cb, forced_border_width, shrink_to_fit, None,
     )
 }
 
@@ -149,30 +63,27 @@ pub(super) fn layout_block_node_in_bfc(
         _ => &mut local_floats,
     };
     let geom = compute_box_geometry(
-        style,
-        origin_x,
-        origin_y,
-        containing_width,
-        forced_border_width,
-        ctx,
+        style, origin_x, origin_y, containing_width, forced_border_width, ctx,
     );
     let available_cw = geom.available_cw;
     let definite_ch = resolve_definite_content_height(
-        style,
-        &geom.padding,
-        &geom.border,
-        None,
-        containing_height,
-        ctx,
+        style, &geom.padding, &geom.border, None, containing_height, ctx,
     );
 
     let mut children_boxes = Vec::new();
     let mut inline_items = Vec::new();
-    let mut out_of_flow: Vec<(NodeId, usize)> = Vec::new();
+    let mut out_of_flow: Vec<OutOfFlowChild> = Vec::new();
     let mut cursor_y = geom.content_y;
     let mut prev_margin_bottom = 0.0_f32;
     let mut max_inline_used_width = 0.0_f32;
     let mut max_child_right = geom.content_x;
+    let shrink_auto_w =
+        shrink_to_fit && geom.explicit_cw.is_none() && forced_border_width.is_none();
+    let inline_align = if shrink_auto_w {
+        TextAlign::Left
+    } else {
+        style.text_align
+    };
 
     // Optional list-item marker for <li>
     if let Some(el) = ctx.dom.node(node_id).as_element() {
@@ -229,36 +140,13 @@ pub(super) fn layout_block_node_in_bfc(
     }
 
     if !has_any_block {
-        // Collect any out-of-flow children first while scanning; inline formatting skips out-of-flow.
-        let mut scan_oof = first_child;
-        let mut idx = 0usize;
-        while let Some(cid) = scan_oof {
-            if matches!(ctx.dom.node(cid).kind, NodeKind::Element(_))
-                && ctx.styles[cid.0].display != Display::None
-            {
-                idx += 1;
-                if is_out_of_flow(&ctx.styles[cid.0]) {
-                    out_of_flow.push((cid, idx));
-                }
-            }
-            scan_oof = ctx.dom.node(cid).next_sibling;
-        }
         if let Some(fc) = first_child {
             let ellipsis = matches!(style.white_space, WhiteSpace::Nowrap)
                 && style.overflow != Overflow::Visible
                 && style.text_overflow == TextOverflow::Ellipsis;
             let (frags, used_h, used_w) = layout_inline_range(
-                ctx,
-                fc,
-                None,
-                geom.content_x,
-                cursor_y,
-                available_cw,
-                child_pos_cb,
-                style.text_align,
-                style.white_space,
-                ellipsis,
-                active_floats,
+                ctx, fc, None, geom.content_x, cursor_y, available_cw, child_pos_cb,
+                inline_align, style.white_space, ellipsis, active_floats, &mut out_of_flow,
             );
             inline_items.extend(frags);
             cursor_y += used_h;
@@ -278,7 +166,10 @@ pub(super) fn layout_block_node_in_bfc(
             }
             if matches!(ctx.dom.node(cid).kind, NodeKind::Element(_)) && is_out_of_flow(cstyle) {
                 child_elem_idx += 1;
-                out_of_flow.push((cid, child_elem_idx));
+                out_of_flow.push(OutOfFlowChild {
+                    node_id: cid, elem_index: child_elem_idx,
+                    static_x: geom.content_x, static_y: cursor_y + prev_margin_bottom,
+                });
                 cur = ctx.dom.node(cid).next_sibling;
                 continue;
             }
@@ -287,25 +178,17 @@ pub(super) fn layout_block_node_in_bfc(
                 if cstyle.float_mode != FloatMode::None {
                     child_elem_idx += 1;
                     let lb = layout_float_candidate(
-                        ctx,
-                        cid,
-                        child_elem_idx,
-                        available_cw,
-                        definite_ch,
-                        child_pos_cb,
+                        ctx, cid, child_elem_idx, available_cw, definite_ch, child_pos_cb,
                     );
                     let fctx = active_floats.get_or_insert_with(FloatContext::default);
                     let (placed_lb, placed_x, outer_w) = commit_float_box(
-                        ctx,
-                        fctx,
-                        lb,
-                        available_cw,
-                        cursor_y + prev_margin_bottom,
-                        geom.content_x,
-                        geom.content_x + available_cw,
+                        ctx, fctx, lb, available_cw, cursor_y + prev_margin_bottom,
+                        geom.content_x, geom.content_x + available_cw,
                     );
                     if cstyle.float_mode == FloatMode::Left {
                         max_child_right = max_child_right.max(placed_x + outer_w);
+                    } else if cstyle.float_mode == FloatMode::Right {
+                        max_child_right = max_child_right.max(geom.content_x + outer_w);
                     }
                     children_boxes.push(placed_lb);
                     cur = ctx.dom.node(cid).next_sibling;
@@ -315,10 +198,7 @@ pub(super) fn layout_block_node_in_bfc(
                 let can_parallel = active_floats.is_none()
                     && ctx.allow_parallel
                     && ctx.dom.node_count() >= PARALLEL_LAYOUT_THRESHOLD
-                    && std::thread::available_parallelism()
-                        .map(|n| n.get())
-                        .unwrap_or(1)
-                        > 1;
+                    && std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) > 1;
                 if can_parallel {
                     let mut run: Vec<(NodeId, usize)> = Vec::new();
                     let mut scan = Some(cid);
@@ -348,21 +228,10 @@ pub(super) fn layout_block_node_in_bfc(
                     }
                     if run.len() >= PARALLEL_MIN_BLOCK_RUN {
                         child_elem_idx = next_elem_idx;
-                        let parent_shrink_auto_w = shrink_to_fit
-                            && geom.explicit_cw.is_none()
-                            && forced_border_width.is_none();
                         layout_block_run_parallel(
-                            ctx,
-                            &run,
-                            geom.content_x,
-                            &mut cursor_y,
-                            &mut prev_margin_bottom,
-                            available_cw,
-                            definite_ch,
-                            child_pos_cb,
-                            parent_shrink_auto_w,
-                            &mut max_child_right,
-                            &mut children_boxes,
+                            ctx, &run, geom.content_x, &mut cursor_y, &mut prev_margin_bottom,
+                            available_cw, definite_ch, child_pos_cb, shrink_auto_w,
+                            &mut max_child_right, &mut children_boxes,
                         );
                         cur = scan;
                         continue;
@@ -378,64 +247,38 @@ pub(super) fn layout_block_node_in_bfc(
                         start_border_y = fctx.clearance_y(cstyle.clear_mode, hyp_border_y);
                     }
                 }
-                let child_shrink = shrink_to_fit
-                    && geom.explicit_cw.is_none()
-                    && forced_border_width.is_none()
-                    && matches!(cstyle.width, LengthOrAuto::Auto);
+                let child_shrink = shrink_auto_w && matches!(cstyle.width, LengthOrAuto::Auto);
                 let child_is_bfc = is_bfc_root(cstyle) || is_replaced_elem(ctx, cid);
                 let child_box = if child_is_bfc
                     && active_floats.as_ref().is_some_and(|f| !f.is_empty())
                 {
                     let fctx = active_floats.as_ref().expect("checked is_some");
                     layout_bfc_beside_floats(
-                        ctx,
-                        fctx,
-                        cid,
-                        child_elem_idx,
-                        geom.content_x,
-                        available_cw,
-                        definite_ch,
-                        child_pos_cb,
-                        child_shrink,
-                        start_border_y,
+                        ctx, fctx, cid, child_elem_idx, geom.content_x, available_cw, definite_ch,
+                        child_pos_cb, child_shrink, start_border_y,
                     )
                 } else if !child_is_bfc && cstyle.display == Display::Block {
                     layout_block_node_in_bfc(
-                        ctx,
-                        cid,
-                        child_elem_idx,
-                        geom.content_x,
-                        start_border_y - child_mt,
-                        available_cw,
-                        definite_ch,
-                        child_pos_cb,
-                        None,
-                        child_shrink,
+                        ctx, cid, child_elem_idx, geom.content_x, start_border_y - child_mt,
+                        available_cw, definite_ch, child_pos_cb, None, child_shrink,
                         Some(active_floats),
                     )
                 } else {
                     layout_node(
-                        ctx,
-                        cid,
-                        child_elem_idx,
-                        geom.content_x,
-                        start_border_y - child_mt,
-                        available_cw,
-                        definite_ch,
-                        child_pos_cb,
-                        None,
-                        None,
-                        child_shrink,
+                        ctx, cid, child_elem_idx, geom.content_x, start_border_y - child_mt,
+                        available_cw, definite_ch, child_pos_cb, None, None, child_shrink,
                     )
                 };
                 cursor_y = child_box.rect.y + child_box.rect.height;
                 prev_margin_bottom = child_box.margin.bottom;
-                max_child_right = max_child_right.max(child_box.rect.x + child_box.rect.width);
+                max_child_right = max_child_right
+                    .max(child_box.rect.x + child_box.rect.width + child_box.margin.right);
                 children_boxes.push(child_box);
                 cur = ctx.dom.node(cid).next_sibling;
             } else {
                 let start = cid;
                 let mut only_ws = true;
+                let mut run_oof: Vec<(NodeId, usize)> = Vec::new();
                 let mut scan_inline = Some(cid);
                 while let Some(sid) = scan_inline {
                     if is_in_flow_block_level(ctx, sid) {
@@ -447,7 +290,7 @@ pub(super) fn layout_block_node_in_bfc(
                     {
                         child_elem_idx += 1;
                         if is_out_of_flow(sstyle) {
-                            out_of_flow.push((sid, child_elem_idx));
+                            run_oof.push((sid, child_elem_idx));
                         } else {
                             only_ws = false;
                         }
@@ -464,23 +307,24 @@ pub(super) fn layout_block_node_in_bfc(
                 let stop = scan_inline;
                 cur = stop;
 
-                if !only_ws {
+                if only_ws {
+                    let static_y = cursor_y + prev_margin_bottom;
+                    for (oid, oidx) in run_oof {
+                        out_of_flow.push(OutOfFlowChild {
+                            node_id: oid,
+                            elem_index: oidx,
+                            static_x: geom.content_x,
+                            static_y,
+                        });
+                    }
+                } else {
                     let inline_y = cursor_y + prev_margin_bottom;
                     let ellipsis = matches!(style.white_space, WhiteSpace::Nowrap)
                         && style.overflow != Overflow::Visible
                         && style.text_overflow == TextOverflow::Ellipsis;
                     let (frags, used_h, used_w) = layout_inline_range(
-                        ctx,
-                        start,
-                        stop,
-                        geom.content_x,
-                        inline_y,
-                        available_cw,
-                        child_pos_cb,
-                        style.text_align,
-                        style.white_space,
-                        ellipsis,
-                        active_floats,
+                        ctx, start, stop, geom.content_x, inline_y, available_cw, child_pos_cb,
+                        inline_align, style.white_space, ellipsis, active_floats, &mut out_of_flow,
                     );
                     if used_h > 0.0 {
                         cursor_y = inline_y + used_h;
@@ -514,19 +358,13 @@ pub(super) fn layout_block_node_in_bfc(
         cursor_y += prev_margin_bottom;
     }
 
-    let final_cw = if shrink_to_fit && geom.explicit_cw.is_none() && forced_border_width.is_none()
-    {
+    let final_cw = if shrink_auto_w {
         let child_max_w = (max_child_right - geom.content_x).max(max_inline_used_width);
-        let desired_bw = child_max_w + geom.padding.horizontal() + geom.border.horizontal();
+        let desired_cw = if child_max_w > 0.0 { child_max_w + 0.5 } else { 0.0 };
+        let desired_bw = desired_cw + geom.padding.horizontal() + geom.border.horizontal();
         let clamped_bw = clamp_border_width(
-            desired_bw
-                .min(containing_width - geom.margin.horizontal())
-                .max(0.0),
-            style,
-            containing_width,
-            &geom.padding,
-            &geom.border,
-            ctx,
+            desired_bw.min((containing_width - geom.margin.horizontal()).max(0.0)).max(0.0),
+            style, containing_width, &geom.padding, &geom.border, ctx,
         );
         (clamped_bw - geom.padding.horizontal() - geom.border.horizontal()).max(0.0)
     } else {
@@ -542,31 +380,41 @@ pub(super) fn layout_block_node_in_bfc(
         }
     }
     let final_ch = resolve_explicit_height(
-        style,
-        &geom.padding,
-        &geom.border,
-        None,
-        containing_height,
-        auto_ch,
-        ctx,
+        style, &geom.padding, &geom.border, None, containing_height, auto_ch, ctx,
     );
 
     let border_w = final_cw + geom.padding.horizontal() + geom.border.horizontal();
-    let border_h = final_ch + geom.padding.vertical() + geom.border.vertical();
+    let border_h = resolve_border_height(
+        style, &geom.padding, &geom.border, containing_height, final_ch, ctx,
+    );
     let padding_rect = Rect::new(
         geom.box_x + geom.border.left,
         geom.box_y + geom.border.top,
-        border_w - geom.border.horizontal(),
-        border_h - geom.border.vertical(),
+        (border_w - geom.border.horizontal()).max(0.0),
+        (border_h - geom.border.vertical()).max(0.0),
     );
 
+    let is_root_html = ctx
+        .dom
+        .node(node_id)
+        .as_element()
+        .is_some_and(|el| el.tag == "html");
     let oof_cb = if style.position != Position::Static {
-        padding_rect
+        if is_root_html {
+            Rect::new(
+                padding_rect.x,
+                padding_rect.y,
+                padding_rect.width,
+                padding_rect.height.max(ctx.viewport_height - geom.border.vertical()),
+            )
+        } else {
+            padding_rect
+        }
     } else {
         positioned_cb
     };
-    for (oof_id, oof_idx) in out_of_flow {
-        children_boxes.push(layout_out_of_flow_node(ctx, oof_id, oof_idx, oof_cb));
+    for oof in out_of_flow {
+        children_boxes.push(layout_out_of_flow_node(ctx, oof, oof_cb));
     }
 
     let (z_index, has_z_index) = z_info(style);

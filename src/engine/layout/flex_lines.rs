@@ -1,10 +1,12 @@
 use std::ops::Range;
 
-use super::geometry::{flex_cross_offset, resolve_slot_len};
+use super::geometry::{
+    flex_cross_offset, min_content_border_width, resolve_len, resolve_slot_len,
+};
 use super::{layout_node, LayoutBox, LayoutContext};
 use crate::engine::arena::NodeId;
 use crate::engine::css::ext_parse::StyleMathSlot;
-use crate::engine::css::{AlignItems, AlignSelf, FlexWrap, JustifyContent};
+use crate::engine::css::{AlignItems, AlignSelf, BoxSizing, FlexWrap, JustifyContent, Overflow};
 use crate::engine::Rect;
 
 pub(super) struct FlexItemMeta {
@@ -12,6 +14,7 @@ pub(super) struct FlexItemMeta {
     pub(super) elem_index: usize,
     pub(super) base_main: f32,
     pub(super) resolved_main: f32,
+    pub(super) pad_border_main: f32,
     pub(super) grow: f32,
     pub(super) shrink: f32,
     pub(super) margin_main_start: f32,
@@ -79,6 +82,7 @@ pub(super) fn layout_flex_lines(
     lines: &[Range<usize>],
     is_row: bool,
     is_reverse: bool,
+    shrink_auto_w: bool,
     available_cw: f32,
     explicit_container_ch: Option<f32>,
     explicit_cw: Option<f32>,
@@ -106,51 +110,20 @@ pub(super) fn layout_flex_lines(
             + gap_total;
 
         if can_flex_main {
-            let free = container_main - used_base;
-            if free > 0.0 {
-                let total_grow: f32 = metas[line_range.clone()].iter().map(|m| m.grow).sum();
-                if total_grow > 0.0 {
-                    for m in &mut metas[line_range.clone()] {
-                        m.resolved_main = m.base_main + free * (m.grow / total_grow);
-                    }
-                }
-            } else if free < 0.0 {
-                let weighted_shrink: f32 = metas[line_range.clone()]
-                    .iter()
-                    .map(|m| m.shrink * m.base_main.max(1.0))
-                    .sum();
-                if weighted_shrink > 0.0 {
-                    for m in &mut metas[line_range.clone()] {
-                        let ratio = (m.shrink * m.base_main.max(1.0)) / weighted_shrink;
-                        let istyle = &ctx.styles[m.node_id.0];
-                        let min_m = if is_row {
-                            resolve_slot_len(
-                                istyle,
-                                StyleMathSlot::MinWidth,
-                                istyle.min_width,
-                                available_cw,
-                                ctx,
-                            )
-                        } else {
-                            resolve_slot_len(
-                                istyle,
-                                StyleMathSlot::MinHeight,
-                                istyle.min_height,
-                                container_main,
-                                ctx,
-                            )
-                        }
-                        .max(0.0);
-                        m.resolved_main = (m.base_main + free * ratio).max(min_m);
-                    }
-                }
-            }
+            resolve_line_flexible_lengths(
+                ctx,
+                &mut metas[line_range.clone()],
+                is_row,
+                available_cw,
+                container_main,
+                container_main - used_base,
+            );
         }
 
         let mut line_cross = 0.0_f32;
         for m in &mut metas[line_range.clone()] {
             if m.laid_out.is_none() {
-                let rm = m.resolved_main;
+                let rm = m.resolved_main.max(m.pad_border_main);
                 if (rm - m.base_main).abs() < 0.01 {
                     if let Some(p) = m.probe.take() {
                         m.laid_out = Some(p);
@@ -188,7 +161,7 @@ pub(super) fn layout_flex_lines(
                 line_cross = line_cross.max(cw);
             }
         }
-        if !is_row && explicit_container_ch.is_none() {
+        if !is_row && explicit_container_ch.is_none() && !shrink_auto_w {
             line_cross = line_cross.max(available_cw);
         }
 
@@ -205,6 +178,22 @@ pub(super) fn layout_flex_lines(
                         lb.rect.height = target_h;
                         lb.padding_rect.height += extra;
                         lb.content_rect.height += extra;
+                    }
+                }
+            }
+        } else if shrink_auto_w {
+            for m in &mut metas[line_range.clone()] {
+                let istyle = &ctx.styles[m.node_id.0];
+                let effective_align = resolve_align_self(istyle.align_self, align_items);
+                if effective_align == AlignItems::Stretch && !m.explicit_cross {
+                    let target_w =
+                        (line_cross - m.margin_cross_start - m.margin_cross_end).max(0.0);
+                    let lb = m.laid_out.as_mut().unwrap();
+                    if target_w > lb.rect.width {
+                        let extra = target_w - lb.rect.width;
+                        lb.rect.width = target_w;
+                        lb.padding_rect.width += extra;
+                        lb.content_rect.width += extra;
                     }
                 }
             }
@@ -318,4 +307,156 @@ pub(super) fn layout_flex_lines(
         cross_cursor = (cross_cursor - cross_gap).max(0.0);
     }
     (cross_cursor, max_line_main)
+}
+
+fn item_main_bounds(
+    ctx: &LayoutContext,
+    m: &FlexItemMeta,
+    is_row: bool,
+    available_cw: f32,
+    container_main: f32,
+    shrinking: bool,
+) -> (f32, Option<f32>) {
+    let st = &ctx.styles[m.node_id.0];
+    let raw_min = if is_row {
+        resolve_slot_len(st, StyleMathSlot::MinWidth, st.min_width, available_cw, ctx)
+    } else {
+        resolve_slot_len(st, StyleMathSlot::MinHeight, st.min_height, container_main, ctx)
+    }
+    .max(0.0);
+    let mut min_bw = if st.box_sizing == BoxSizing::BorderBox {
+        raw_min.max(m.pad_border_main)
+    } else {
+        raw_min + m.pad_border_main
+    };
+    if is_row && shrinking && st.overflow == Overflow::Visible && raw_min <= 0.01 {
+        let auto_min = min_content_border_width(ctx, m.node_id, available_cw).min(m.base_main);
+        min_bw = min_bw.max(auto_min);
+    }
+
+    let raw_max = if is_row {
+        st.math_len(StyleMathSlot::MaxWidth, available_cw, ctx.viewport_width, ctx.viewport_height)
+            .or_else(|| st.max_width.map(|l| resolve_len(l, available_cw, ctx)))
+    } else {
+        st.math_len(StyleMathSlot::MaxHeight, container_main, ctx.viewport_width, ctx.viewport_height)
+            .or_else(|| st.max_height.map(|l| resolve_len(l, container_main, ctx)))
+    };
+    let max_bw = raw_max.map(|mx| {
+        let mx = mx.max(0.0);
+        let bw = if st.box_sizing == BoxSizing::BorderBox {
+            mx
+        } else {
+            mx + m.pad_border_main
+        };
+        bw.max(min_bw)
+    });
+    (min_bw, max_bw)
+}
+
+fn resolve_line_flexible_lengths(
+    ctx: &LayoutContext,
+    line: &mut [FlexItemMeta],
+    is_row: bool,
+    available_cw: f32,
+    container_main: f32,
+    initial_free: f32,
+) {
+    let n = line.len();
+    if n == 0 {
+        return;
+    }
+    if initial_free > 0.0 {
+        let mut frozen = vec![false; n];
+        let mut bounds = Vec::with_capacity(n);
+        for (i, m) in line.iter().enumerate() {
+            let b = item_main_bounds(ctx, m, is_row, available_cw, container_main, false);
+            bounds.push(b);
+            if m.grow <= 0.0 {
+                frozen[i] = true;
+            }
+        }
+        let mut rem_free = initial_free;
+        for _ in 0..n {
+            let total_grow: f32 = line
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| !frozen[i])
+                .map(|(_, m)| m.grow)
+                .sum();
+            if total_grow <= 0.0 || rem_free <= 0.01 {
+                break;
+            }
+            let mut clamped_any = false;
+            for i in 0..n {
+                if frozen[i] {
+                    continue;
+                }
+                let target = line[i].base_main + rem_free * (line[i].grow / total_grow);
+                let (min_b, max_b) = bounds[i];
+                if target < min_b {
+                    line[i].resolved_main = min_b;
+                    rem_free = (rem_free - (min_b - line[i].base_main)).max(0.0);
+                    frozen[i] = true;
+                    clamped_any = true;
+                    continue;
+                }
+                if let Some(mx) = max_b {
+                    if target > mx {
+                        line[i].resolved_main = mx;
+                        rem_free = (rem_free - (mx - line[i].base_main)).max(0.0);
+                        frozen[i] = true;
+                        clamped_any = true;
+                        continue;
+                    }
+                }
+                line[i].resolved_main = target;
+            }
+            if !clamped_any {
+                break;
+            }
+        }
+    } else if initial_free < 0.0 {
+        let mut frozen = vec![false; n];
+        let mut bounds = Vec::with_capacity(n);
+        for (i, m) in line.iter().enumerate() {
+            let b = item_main_bounds(ctx, m, is_row, available_cw, container_main, true);
+            bounds.push(b);
+            if m.shrink <= 0.0 {
+                frozen[i] = true;
+            }
+        }
+        let mut rem_deficit = initial_free;
+        for _ in 0..n {
+            let weighted: f32 = line
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| !frozen[i])
+                .map(|(_, m)| m.shrink * m.base_main.max(1.0))
+                .sum();
+            if weighted <= 0.0 || rem_deficit >= -0.01 {
+                break;
+            }
+            let mut clamped_any = false;
+            for i in 0..n {
+                if frozen[i] {
+                    continue;
+                }
+                let ratio = (line[i].shrink * line[i].base_main.max(1.0)) / weighted;
+                let target = line[i].base_main + rem_deficit * ratio;
+                let min_b = bounds[i].0;
+                if target < min_b {
+                    let shrunk = line[i].base_main - min_b;
+                    line[i].resolved_main = min_b;
+                    rem_deficit = (rem_deficit + shrunk).min(0.0);
+                    frozen[i] = true;
+                    clamped_any = true;
+                } else {
+                    line[i].resolved_main = target;
+                }
+            }
+            if !clamped_any {
+                break;
+            }
+        }
+    }
 }
