@@ -28,8 +28,16 @@ pub(super) fn apply_ua_defaults(
 
     match tag {
         "head" | "title" | "style" | "script" | "meta" | "link" | "noscript" | "template"
-        | "source" => {
+        | "source" | "datalist" | "defs" | "symbol" | "clippath" | "lineargradient"
+        | "radialgradient" | "mask" | "pattern" | "marker" | "metadata" | "desc" => {
             style.display = Display::None;
+        }
+        "dialog" => {
+            style.display = if el.attr("open").is_none() {
+                Display::None
+            } else {
+                Display::Block
+            };
         }
         "html" => {
             style.display = Display::Block;

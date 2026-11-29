@@ -164,6 +164,25 @@ pub(super) fn collect_inline_pieces_range(
                             node_id: id,
                             elem_index: elem_idx,
                         });
+                    } else if matches!(
+                        style.display,
+                        Display::Block | Display::Flex | Display::Grid | Display::Table
+                    ) {
+                        while matches!(out.last(), Some(InlinePiece::Space { .. })) {
+                            out.pop();
+                        }
+                        if out.last().is_some_and(|p| !matches!(p, InlinePiece::Newline { .. })) {
+                            out.push(InlinePiece::Newline {
+                                line_height: style.line_height_px,
+                            });
+                        }
+                        out.push(InlinePiece::InlineBox {
+                            node_id: id,
+                            elem_index: elem_idx,
+                        });
+                        out.push(InlinePiece::Newline {
+                            line_height: style.line_height_px,
+                        });
                     } else if let Some(fc) = ctx.dom.node(id).first_child {
                         collect_inline_pieces_range(
                             ctx,
@@ -179,6 +198,45 @@ pub(super) fn collect_inline_pieces_range(
             NodeKind::Document => {}
         }
         cur = ctx.dom.node(id).next_sibling;
+    }
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn push_word(
+    out: &mut Vec<InlinePiece>,
+    node_id: NodeId,
+    inline_elem: Option<NodeId>,
+    text: String,
+    width: f32,
+    style: &ComputedStyle,
+    ul: bool,
+    lt: bool,
+) {
+    out.push(InlinePiece::Word {
+        node_id, inline_elem, text, width, font_size: style.font_size,
+        bold: style.bold, line_height: style.line_height_px, color: style.color,
+        underline: ul, line_through: lt,
+    });
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn push_space(
+    out: &mut Vec<InlinePiece>,
+    node_id: NodeId,
+    inline_elem: Option<NodeId>,
+    width: f32,
+    style: &ComputedStyle,
+    ul: bool,
+    lt: bool,
+) {
+    if !matches!(out.last(), Some(InlinePiece::Space { .. })) {
+        out.push(InlinePiece::Space {
+            node_id, inline_elem, width, font_size: style.font_size,
+            bold: style.bold, line_height: style.line_height_px, color: style.color,
+            underline: ul, line_through: lt,
+        });
     }
 }
 
@@ -200,7 +258,10 @@ fn tokenize_text_into_pieces(
     let fam = style.font_family.as_deref();
     let mut cached_space_w: Option<f32> = None;
     let get_space_w = |slot: &mut Option<f32>| -> f32 {
-        *slot.get_or_insert_with(|| ctx.char_advance_family(' ', style.font_size, style.bold, fam))
+        *slot.get_or_insert_with(|| {
+            let w = ctx.char_advance_family(' ', style.font_size, style.bold, fam);
+            if w > 0.0 { w } else { style.font_size * 0.28 }
+        })
     };
 
     if preserve_ws {
@@ -228,51 +289,18 @@ fn tokenize_text_into_pieces(
                     let is_ws = ch == ' ';
                     if cur_ws.is_some_and(|p| p != is_ws) {
                         let w = ctx.measure_text_family(&cur, style.font_size, style.bold, fam);
-                        out.push(InlinePiece::Word {
-                            node_id,
-                            inline_elem,
-                            text: std::mem::take(&mut cur),
-                            width: w,
-                            font_size: style.font_size,
-                            bold: style.bold,
-                            line_height: style.line_height_px,
-                            color: style.color,
-                            underline: ul,
-                            line_through: lt,
-                        });
+                        push_word(out, node_id, inline_elem, std::mem::take(&mut cur), w, style, ul, lt);
                     }
                     cur_ws = Some(is_ws);
                     cur.push(ch);
                 }
                 if !cur.is_empty() {
                     let w = ctx.measure_text_family(&cur, style.font_size, style.bold, fam);
-                    out.push(InlinePiece::Word {
-                        node_id,
-                        inline_elem,
-                        text: cur,
-                        width: w,
-                        font_size: style.font_size,
-                        bold: style.bold,
-                        line_height: style.line_height_px,
-                        color: style.color,
-                        underline: ul,
-                        line_through: lt,
-                    });
+                    push_word(out, node_id, inline_elem, cur, w, style, ul, lt);
                 }
             } else {
                 let w = ctx.measure_text_family(&expanded, style.font_size, style.bold, fam);
-                out.push(InlinePiece::Word {
-                    node_id,
-                    inline_elem,
-                    text: expanded.into_owned(),
-                    width: w,
-                    font_size: style.font_size,
-                    bold: style.bold,
-                    line_height: style.line_height_px,
-                    color: style.color,
-                    underline: ul,
-                    line_through: lt,
-                });
+                push_word(out, node_id, inline_elem, expanded.into_owned(), w, style, ul, lt);
             }
         }
         return;
@@ -289,21 +317,17 @@ fn tokenize_text_into_pieces(
         ) {
             if bytes
                 .iter()
-                .all(|&b| b == b'\n' || b == b'\r' || (0x20..=0x7E).contains(&b))
+                .all(|&b| b.is_ascii_whitespace() || (0x20..=0x7E).contains(&b))
             {
                 with_ascii_widths(m, ctx.text_measurer_id, style.font_size, style.bold, |w| {
-                    let sw = w[0];
+                    let sw = if w[0] > 0.0 { w[0] } else { style.font_size * 0.28 };
                     let mut i = 0usize;
                     let mut in_space = false;
                     while i < bytes.len() {
                         if bytes[i].is_ascii_whitespace() {
                             if !in_space {
                                 in_space = true;
-                                out.push(InlinePiece::Space {
-                                    node_id, inline_elem, width: sw, font_size: style.font_size,
-                                    bold: style.bold, line_height: style.line_height_px, color: style.color,
-                                    underline: ul, line_through: lt,
-                                });
+                                push_space(out, node_id, inline_elem, sw, style, ul, lt);
                             }
                             i += 1;
                         } else {
@@ -314,12 +338,7 @@ fn tokenize_text_into_pieces(
                                 word_w += w[(bytes[i] - 0x20) as usize];
                                 i += 1;
                             }
-                            out.push(InlinePiece::Word {
-                                node_id, inline_elem, text: text[start..i].to_owned(), width: word_w,
-                                font_size: style.font_size, bold: style.bold,
-                                line_height: style.line_height_px, color: style.color,
-                                underline: ul, line_through: lt,
-                            });
+                            push_word(out, node_id, inline_elem, text[start..i].to_owned(), word_w, style, ul, lt);
                         }
                     }
                 });
@@ -332,11 +351,8 @@ fn tokenize_text_into_pieces(
             if bytes[i].is_ascii_whitespace() {
                 if !in_space {
                     in_space = true;
-                    out.push(InlinePiece::Space {
-                        node_id, inline_elem, width: get_space_w(&mut cached_space_w), font_size: style.font_size,
-                        bold: style.bold, line_height: style.line_height_px, color: style.color,
-                        underline: ul, line_through: lt,
-                    });
+                    let sw = get_space_w(&mut cached_space_w);
+                    push_space(out, node_id, inline_elem, sw, style, ul, lt);
                 }
                 i += 1;
             } else {
@@ -347,12 +363,7 @@ fn tokenize_text_into_pieces(
                 }
                 let word = &text[start..i];
                 let w = ctx.measure_text_family(word, style.font_size, style.bold, fam);
-                out.push(InlinePiece::Word {
-                    node_id, inline_elem, text: word.to_owned(), width: w,
-                    font_size: style.font_size, bold: style.bold,
-                    line_height: style.line_height_px, color: style.color,
-                    underline: ul, line_through: lt,
-                });
+                push_word(out, node_id, inline_elem, word.to_owned(), w, style, ul, lt);
             }
         }
         return;
@@ -361,24 +372,16 @@ fn tokenize_text_into_pieces(
     let mut word_start: Option<usize> = None;
     let mut in_space = false;
     for (byte_idx, ch) in text.char_indices() {
-        if ch.is_whitespace() {
+        if ch.is_ascii_whitespace() {
             if let Some(ws_start) = word_start.take() {
                 let word = &text[ws_start..byte_idx];
                 let w = ctx.measure_text_family(word, style.font_size, style.bold, fam);
-                out.push(InlinePiece::Word {
-                    node_id, inline_elem, text: word.to_owned(), width: w,
-                    font_size: style.font_size, bold: style.bold,
-                    line_height: style.line_height_px, color: style.color,
-                    underline: ul, line_through: lt,
-                });
+                push_word(out, node_id, inline_elem, word.to_owned(), w, style, ul, lt);
             }
             if !in_space {
                 in_space = true;
-                out.push(InlinePiece::Space {
-                    node_id, inline_elem, width: get_space_w(&mut cached_space_w), font_size: style.font_size,
-                    bold: style.bold, line_height: style.line_height_px, color: style.color,
-                    underline: ul, line_through: lt,
-                });
+                let sw = get_space_w(&mut cached_space_w);
+                push_space(out, node_id, inline_elem, sw, style, ul, lt);
             }
         } else {
             in_space = false;
@@ -388,12 +391,7 @@ fn tokenize_text_into_pieces(
     if let Some(ws_start) = word_start {
         let word = &text[ws_start..];
         let w = ctx.measure_text_family(word, style.font_size, style.bold, fam);
-        out.push(InlinePiece::Word {
-            node_id, inline_elem, text: word.to_owned(), width: w,
-            font_size: style.font_size, bold: style.bold,
-            line_height: style.line_height_px, color: style.color,
-            underline: ul, line_through: lt,
-        });
+        push_word(out, node_id, inline_elem, word.to_owned(), w, style, ul, lt);
     }
 }
 
@@ -434,6 +432,9 @@ pub fn char_advance(ch: char, font_size: f32, bold: bool) -> f32 {
             return font_size * base;
         }
         return font_size * base * if bold { 1.06 } else { 1.0 };
+    }
+    if code == 0x00A0 {
+        return font_size * 0.28;
     }
     let is_wide = (0xAC00..=0xD7A3).contains(&code)
         || (0x1100..=0x11FF).contains(&code)

@@ -9,6 +9,17 @@ use crate::engine::dom::{DomTree, ElementData};
 use crate::engine::style::ComputedStyle;
 use crate::engine::{Color, DisplayCommand, Rect};
 
+fn parse_html_px(s: &str) -> Option<f32> {
+    let t = s.trim();
+    let b = t.as_bytes();
+    let num = if b.len() >= 2 && b[b.len() - 2..].eq_ignore_ascii_case(b"px") {
+        t[..b.len() - 2].trim()
+    } else {
+        t
+    };
+    num.parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn layout_image_node(
     ctx: &LayoutContext,
@@ -31,8 +42,8 @@ pub(super) fn layout_image_node(
         ctx,
     );
     let src = crate::engine::real_web::resolve_image_src_attr(ctx.dom, node_id, el).unwrap_or_default();
-    let html_w = el.attr("width").and_then(|s| s.trim().parse::<f32>().ok());
-    let html_h = el.attr("height").and_then(|s| s.trim().parse::<f32>().ok());
+    let html_w = el.attr("width").and_then(parse_html_px);
+    let html_h = el.attr("height").and_then(parse_html_px);
 
     let (intr_w, intr_h) = if let Some(&(w, h)) = ctx.image_sizes.get(&src) {
         if w > 0 && h > 0 {
@@ -81,7 +92,7 @@ pub(super) fn layout_image_node(
         (None, None) => (intr_w, intr_h),
     };
 
-    if css_w.is_none() && css_h.is_none() {
+    if (css_w.is_none() && css_h.is_none()) || (geom.explicit_cw.is_none() && style.max_width.is_some()) {
         let max_cw = geom.available_cw;
         if cw > max_cw && max_cw > 0.0 {
             let scale = max_cw / cw;

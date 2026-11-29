@@ -3,7 +3,7 @@ use super::geometry::{
 };
 use super::{BoxType, CullBounds, InlineFragment, LayoutBox, LayoutContext};
 use crate::engine::arena::NodeId;
-use crate::engine::css::{parse_color, Position};
+use crate::engine::css::{parse_color, Display, Position};
 use crate::engine::dom::ElementData;
 use crate::engine::{Color, DisplayCommand, Rect};
 
@@ -62,8 +62,8 @@ pub(super) fn layout_svg_node(
     );
 
     let viewbox = el.attr("viewbox").and_then(parse_viewbox);
-    let html_w = el.attr("width").and_then(parse_svg_len);
-    let html_h = el.attr("height").and_then(parse_svg_len);
+    let html_w = el.attr("width").and_then(|s| parse_svg_dim(s, style.font_size));
+    let html_h = el.attr("height").and_then(|s| parse_svg_dim(s, style.font_size));
     let css_w = geom.explicit_cw.or(html_w);
     let css_h = resolve_definite_content_height(
         style,
@@ -78,14 +78,22 @@ pub(super) fn layout_svg_node(
     let vb_aspect = viewbox
         .filter(|vb| vb.3 > 0.0)
         .map(|vb| vb.2 / vb.3)
-        .unwrap_or(2.0);
+        .unwrap_or(1.0);
     let (cw, ch) = match (css_w, css_h) {
         (Some(w), Some(h)) => (w.max(0.0), h.max(0.0)),
         (Some(w), None) => (w.max(0.0), (w / vb_aspect).max(0.0)),
         (None, Some(h)) => ((h * vb_aspect).max(0.0), h.max(0.0)),
-        (None, None) => viewbox
-            .map(|vb| (vb.2.max(1.0).min(geom.available_cw), vb.3.max(1.0)))
-            .unwrap_or((300.0_f32.min(geom.available_cw), 150.0)),
+        (None, None) => match viewbox {
+            Some((_, _, vw, vh)) if vw <= 64.0 && vh <= 64.0 => (vw.max(1.0), vh.max(1.0)),
+            Some((_, _, vw, vh)) => {
+                let s = 24.0 / vw.max(vh);
+                ((vw * s).max(1.0), (vh * s).max(1.0))
+            }
+            None => {
+                let base = style.font_size.clamp(16.0, 24.0);
+                (base, base)
+            }
+        },
     };
 
     let (vx, vy, vw, vh) = viewbox.unwrap_or((0.0, 0.0, cw.max(1.0), ch.max(1.0)));
@@ -103,8 +111,10 @@ pub(super) fn layout_svg_node(
     };
 
     let mut inline_items = Vec::new();
-    let root_paint = apply_svg_attrs(el, SvgPaint::default());
-    collect_svg_children(ctx, node_id, root_paint, vp, &mut inline_items);
+    if cw > 0.0 && ch > 0.0 {
+        let root_paint = apply_svg_attrs(el, SvgPaint::default());
+        collect_svg_children(ctx, node_id, root_paint, vp, &mut inline_items);
+    }
 
     let border_w = cw + geom.padding.horizontal() + geom.border.horizontal();
     let border_h = ch + geom.padding.vertical() + geom.border.vertical();
@@ -151,6 +161,16 @@ fn collect_svg_children(
             break;
         }
         if let Some(el) = ctx.dom.node(cid).as_element() {
+            if ctx.styles[cid.0].display == Display::None
+                || matches!(
+                    el.tag.as_str(),
+                    "defs" | "symbol" | "clippath" | "lineargradient" | "radialgradient"
+                        | "mask" | "pattern" | "title" | "desc" | "style" | "metadata" | "marker"
+                )
+            {
+                cur = ctx.dom.node(cid).next_sibling;
+                continue;
+            }
             let cur_paint = apply_svg_attrs(el, paint);
             let tx = |x: f32| vp.off_x + (x + cur_paint.dx) * vp.scale;
             let ty = |y: f32| vp.off_y + (y + cur_paint.dy) * vp.scale;
@@ -433,6 +453,28 @@ fn parse_viewbox(s: &str) -> Option<(f32, f32, f32, f32)> {
     }
 }
 
+fn parse_svg_dim(s: &str, font_size: f32) -> Option<f32> {
+    let t = s.trim();
+    let b = t.as_bytes();
+    if b.is_empty() || b.last() == Some(&b'%') {
+        return None;
+    }
+    let (num_str, mult) = if b.len() >= 3 && b[b.len() - 3..].eq_ignore_ascii_case(b"rem") {
+        (t[..b.len() - 3].trim(), 16.0)
+    } else if b.len() >= 2 && b[b.len() - 2..].eq_ignore_ascii_case(b"em") {
+        (t[..b.len() - 2].trim(), font_size.max(1.0))
+    } else if b.len() >= 2 && b[b.len() - 2..].eq_ignore_ascii_case(b"px") {
+        (t[..b.len() - 2].trim(), 1.0)
+    } else {
+        (t, 1.0)
+    };
+    num_str
+        .parse::<f32>()
+        .ok()
+        .map(|v| v * mult)
+        .filter(|v| v.is_finite() && *v >= 0.0)
+}
+
 fn parse_svg_len(s: &str) -> Option<f32> {
     let t = s.trim().trim_end_matches("px").trim();
     t.parse::<f32>().ok().filter(|v| v.is_finite())
@@ -493,82 +535,42 @@ fn parse_svg_path(d: &str) -> Vec<(Vec<(f32, f32)>, bool)> {
         };
         match c {
             b'M' | b'm' => {
-                let (x, n1) = match next_svg_num(d, i) {
-                    Some(v) => v,
-                    None => break,
-                };
-                let (y, n2) = match next_svg_num(d, n1) {
-                    Some(v) => v,
-                    None => break,
-                };
+                let Some((x, n1)) = next_svg_num(d, i) else { break; };
+                let Some((y, n2)) = next_svg_num(d, n1) else { break; };
                 i = n2;
                 if !cur_pts.is_empty() {
                     subpaths.push((std::mem::take(&mut cur_pts), false));
                 }
-                if c == b'm' {
-                    cx += x;
-                    cy += y;
-                } else {
-                    cx = x;
-                    cy = y;
-                }
+                if c == b'm' { cx += x; cy += y; } else { cx = x; cy = y; }
                 start_x = cx;
                 start_y = cy;
                 cur_pts.push((cx, cy));
                 cmd = Some(if c == b'm' { b'l' } else { b'L' });
             }
             b'L' | b'l' => {
-                let (x, n1) = match next_svg_num(d, i) {
-                    Some(v) => v,
-                    None => break,
-                };
-                let (y, n2) = match next_svg_num(d, n1) {
-                    Some(v) => v,
-                    None => break,
-                };
+                let Some((x, n1)) = next_svg_num(d, i) else { break; };
+                let Some((y, n2)) = next_svg_num(d, n1) else { break; };
                 i = n2;
-                if c == b'l' {
-                    cx += x;
-                    cy += y;
-                } else {
-                    cx = x;
-                    cy = y;
-                }
-                if cur_pts.is_empty() {
-                    cur_pts.push((start_x, start_y));
-                }
+                if c == b'l' { cx += x; cy += y; } else { cx = x; cy = y; }
+                if cur_pts.is_empty() { cur_pts.push((start_x, start_y)); }
                 cur_pts.push((cx, cy));
             }
             b'H' | b'h' => {
-                let (x, n1) = match next_svg_num(d, i) {
-                    Some(v) => v,
-                    None => break,
-                };
+                let Some((x, n1)) = next_svg_num(d, i) else { break; };
                 i = n1;
                 cx = if c == b'h' { cx + x } else { x };
-                if cur_pts.is_empty() {
-                    cur_pts.push((start_x, start_y));
-                }
+                if cur_pts.is_empty() { cur_pts.push((start_x, start_y)); }
                 cur_pts.push((cx, cy));
             }
             b'V' | b'v' => {
-                let (y, n1) = match next_svg_num(d, i) {
-                    Some(v) => v,
-                    None => break,
-                };
+                let Some((y, n1)) = next_svg_num(d, i) else { break; };
                 i = n1;
                 cy = if c == b'v' { cy + y } else { y };
-                if cur_pts.is_empty() {
-                    cur_pts.push((start_x, start_y));
-                }
+                if cur_pts.is_empty() { cur_pts.push((start_x, start_y)); }
                 cur_pts.push((cx, cy));
             }
             _ => {
-                if let Some((_, ni)) = next_svg_num(d, i) {
-                    i = ni;
-                } else {
-                    i += 1;
-                }
+                if let Some((_, ni)) = next_svg_num(d, i) { i = ni; } else { i += 1; }
             }
         }
     }
