@@ -10,27 +10,39 @@ pub struct ElementData {
 }
 
 impl ElementData {
-    pub fn new(tag: String, raw_attrs: Vec<(String, String)>) -> Self {
+    pub fn new(tag: String, mut raw_attrs: Vec<(String, String)>) -> Self {
         if raw_attrs.is_empty() {
-            return Self { tag, id: None, classes: Vec::new(), attrs: Vec::new() };
+            return Self { tag, id: None, classes: Vec::new(), attrs: raw_attrs };
         }
-        let (mut attrs, mut id, mut classes) = (Vec::with_capacity(raw_attrs.len()), None, Vec::new());
-        let check_dup = raw_attrs.len() > 1;
+        let (mut id, mut classes) = (None, Vec::new());
+        let mut i = 0;
         // HTML5 rule: on duplicate attribute names, keep the first attribute only.
-        for (k, v) in raw_attrs {
-            if check_dup && attrs.iter().any(|(ek, _)| ek == &k) { continue; }
+        while i < raw_attrs.len() {
+            if i > 0 && raw_attrs[..i].iter().any(|(ek, _)| ek == &raw_attrs[i].0) {
+                raw_attrs.remove(i);
+                continue;
+            }
+            let (ref k, ref v) = raw_attrs[i];
             if k == "id" && !v.is_empty() {
                 id = Some(v.clone());
-            } else if k == "class" {
-                for cls in v.split_whitespace() {
-                    if !cls.is_empty() && !classes.iter().any(|c| c == cls) {
-                        classes.push(cls.to_owned());
+            } else if k == "class" && !v.is_empty() {
+                if !v.bytes().any(|b| b >= 0x80 || b.is_ascii_whitespace()) {
+                    if classes.is_empty() {
+                        classes = vec![v.clone()];
+                    } else if !classes.iter().any(|c| c == v) {
+                        classes.push(v.clone());
+                    }
+                } else {
+                    for cls in v.split_whitespace() {
+                        if !cls.is_empty() && !classes.iter().any(|c| c == cls) {
+                            classes.push(cls.to_owned());
+                        }
                     }
                 }
             }
-            attrs.push((k, v));
+            i += 1;
         }
-        Self { tag, id, classes, attrs }
+        Self { tag, id, classes, attrs: raw_attrs }
     }
 
     #[inline]
@@ -169,7 +181,7 @@ pub struct DomNode {
 
 impl DomNode {
     #[inline]
-    fn new(kind: NodeKind) -> Self {
+    pub(crate) fn new(kind: NodeKind) -> Self {
         Self {
             kind,
             parent: None,
@@ -225,45 +237,94 @@ impl<'a> Iterator for ChildIter<'a> {
 /// Arena-backed DOM tree using intrusive child/sibling links.
 #[derive(Debug, Clone)]
 pub struct DomTree {
-    arena: Arena<DomNode>,
+    pub(crate) arena: Arena<DomNode>,
     pub root: NodeId,
-    style_nodes: Vec<NodeId>,
+    pub style_nodes: Vec<NodeId>,
+    pub form_control_nodes: Vec<NodeId>,
     pub(crate) has_script: bool,
     pub(crate) has_template: bool,
+    pub has_inline_style: bool,
 }
 
 impl Default for DomTree {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl DomTree {
-    pub fn new() -> Self { Self::with_capacity(64) }
+    pub fn new() -> Self {
+        Self::with_capacity(64)
+    }
 
     pub fn with_capacity(capacity: usize) -> Self {
+        Self::build_with_capacity(capacity, true)
+    }
+
+    pub(crate) fn with_capacity_chunk(capacity: usize) -> Self {
+        Self::build_with_capacity(capacity, false)
+    }
+
+    fn build_with_capacity(capacity: usize, with_root: bool) -> Self {
         let mut arena = Arena::with_capacity(capacity);
-        let root = arena.alloc(DomNode::new(NodeKind::Document));
-        Self { arena, root, style_nodes: Vec::new(), has_script: false, has_template: false }
+        let root = if with_root {
+            arena.alloc(DomNode::new(NodeKind::Document))
+        } else {
+            NodeId(usize::MAX)
+        };
+        let form_cap = if capacity >= 1024 { (capacity / 16).min(65_536) } else { 0 };
+        let style_cap = if capacity >= 1024 { 8 } else { 0 };
+        Self {
+            arena,
+            root,
+            style_nodes: Vec::with_capacity(style_cap),
+            form_control_nodes: Vec::with_capacity(form_cap),
+            has_script: false,
+            has_template: false,
+            has_inline_style: false,
+        }
     }
 
     #[inline]
-    pub fn node(&self, id: NodeId) -> &DomNode { &self.arena[id] }
+    pub fn node(&self, id: NodeId) -> &DomNode {
+        &self.arena[id]
+    }
 
     #[inline]
-    pub fn node_mut(&mut self, id: NodeId) -> &mut DomNode { &mut self.arena[id] }
+    pub fn node_mut(&mut self, id: NodeId) -> &mut DomNode {
+        &mut self.arena[id]
+    }
 
     #[inline]
-    pub fn get(&self, id: NodeId) -> Option<&DomNode> { self.arena.get(id) }
+    pub fn get(&self, id: NodeId) -> Option<&DomNode> {
+        self.arena.get(id)
+    }
 
     #[inline]
-    pub fn node_count(&self) -> usize { self.arena.len() }
+    pub fn node_count(&self) -> usize {
+        self.arena.len()
+    }
 
     #[inline]
     pub fn create_element(&mut self, tag: String, attrs: Vec<(String, String)>) -> NodeId {
-        let (is_style, is_script, is_tpl) = (tag == "style", tag == "script", tag == "template");
-        let id = self.arena.alloc(DomNode::new(NodeKind::Element(ElementData::new(tag, attrs))));
+        let (mut is_style, mut is_script, mut is_tpl, mut is_form) = (false, false, false, false);
+        match tag.as_str() {
+            "style" => is_style = true,
+            "script" => is_script = true,
+            "template" => is_tpl = true,
+            "input" | "textarea" | "select" | "button" | "option" | "label" | "fieldset" | "form" => {
+                is_form = true;
+            }
+            _ => {}
+        }
+        let el = ElementData::new(tag, attrs);
+        let has_inl = !self.has_inline_style && el.inline_style().is_some();
+        let id = self.arena.alloc(DomNode::new(NodeKind::Element(el)));
         if is_style { self.style_nodes.push(id); }
+        if is_form { self.form_control_nodes.push(id); }
         if is_script { self.has_script = true; }
         if is_tpl { self.has_template = true; }
+        if has_inl { self.has_inline_style = true; }
         id
     }
 
@@ -279,18 +340,30 @@ impl DomTree {
 
     /// Appends `child` as the last child of `parent`, coalescing adjacent text nodes.
     pub fn append_child(&mut self, parent: NodeId, child: NodeId) {
-        if let NodeKind::Text(ref new_text) = self.arena[child].kind {
-            if let Some(last_id) = self.arena[parent].last_child {
-                if let NodeKind::Text(ref existing) = self.arena[last_id].kind {
-                    let mut combined = String::with_capacity(existing.len() + new_text.len());
-                    combined.push_str(existing);
-                    combined.push_str(new_text);
-                    self.arena[last_id].kind = NodeKind::Text(combined);
-                    return;
-                }
+        if let Some(last_id) = self.arena[parent].last_child {
+            if self.try_coalesce_text(last_id, child) {
+                return;
             }
         }
+        self.append_child_non_text(parent, child);
+    }
 
+    #[inline]
+    pub(crate) fn try_coalesce_text(&mut self, last_id: NodeId, child: NodeId) -> bool {
+        if let NodeKind::Text(ref new_text) = self.arena[child].kind {
+            if let NodeKind::Text(ref existing) = self.arena[last_id].kind {
+                let mut combined = String::with_capacity(existing.len() + new_text.len());
+                combined.push_str(existing);
+                combined.push_str(new_text);
+                self.arena[last_id].kind = NodeKind::Text(combined);
+                return true;
+            }
+        }
+        false
+    }
+
+    #[inline]
+    pub(crate) fn append_child_non_text(&mut self, parent: NodeId, child: NodeId) {
         self.arena[child].parent = Some(parent);
         let prev_last = self.arena[parent].last_child;
         if let Some(last) = prev_last {
@@ -333,52 +406,6 @@ impl DomTree {
             next = self.arena[nid].next_sibling;
         }
         None
-    }
-
-    /// Recursively collects all descendant text content of `id` (iterative, stack-safe).
-    pub fn collect_text(&self, id: NodeId) -> String {
-        let mut out = String::new();
-        let mut stack = vec![id];
-        while let Some(cur) = stack.pop() {
-            match &self.arena[cur].kind {
-                NodeKind::Text(t) => out.push_str(t),
-                NodeKind::Document | NodeKind::Element(_) => {
-                    // Push children in reverse order so leftmost pops first
-                    let mut c = self.arena[cur].last_child;
-                    while let Some(cid) = c {
-                        stack.push(cid);
-                        c = self.arena[cid].prev_sibling;
-                    }
-                }
-                NodeKind::Comment(_) => {}
-            }
-        }
-        out
-    }
-
-    /// Finds the first `<title>` element and returns its trimmed text.
-    pub fn extract_title(&self) -> String {
-        if let Some(title_id) = self.find_first_tag(self.root, "title") {
-            return self.collect_text(title_id).trim().to_owned();
-        }
-        String::new()
-    }
-
-    /// Concatenates the text of all `<style>` elements in document order (O(#style_nodes)).
-    pub fn extract_styles(&self) -> String {
-        if self.style_nodes.is_empty() {
-            return String::new();
-        }
-        let mut css = String::new();
-        for &sid in &self.style_nodes {
-            if self.is_ancestor_or_self(self.root, sid)
-                && (!self.has_template || !crate::engine::real_web::has_template_ancestor(self, sid))
-            {
-                css.push_str(&self.collect_text(sid));
-                css.push('\n');
-            }
-        }
-        css
     }
 
     pub fn find_first_tag(&self, start: NodeId, tag: &str) -> Option<NodeId> {
@@ -425,181 +452,6 @@ impl DomTree {
                 return false;
             };
             node = p;
-        }
-    }
-
-    pub fn detach_node(&mut self, child: NodeId) -> bool {
-        let Some(parent) = self.arena.get(child).and_then(|n| n.parent) else {
-            return false;
-        };
-        let prev = self.arena[child].prev_sibling;
-        let next = self.arena[child].next_sibling;
-        if let Some(p) = prev {
-            self.arena[p].next_sibling = next;
-        } else {
-            self.arena[parent].first_child = next;
-        }
-        if let Some(n) = next {
-            self.arena[n].prev_sibling = prev;
-        } else {
-            self.arena[parent].last_child = prev;
-        }
-        self.arena[child].parent = None;
-        self.arena[child].prev_sibling = None;
-        self.arena[child].next_sibling = None;
-        true
-    }
-
-    pub fn append_child_checked(&mut self, parent: NodeId, child: NodeId) -> bool {
-        if parent.0 >= self.arena.len()
-            || child.0 >= self.arena.len()
-            || child == self.root
-            || self.is_ancestor_or_self(child, parent)
-        {
-            return false;
-        }
-        self.detach_node(child);
-        self.arena[child].parent = Some(parent);
-        if let Some(last) = self.arena[parent].last_child {
-            self.arena[last].next_sibling = Some(child);
-            self.arena[child].prev_sibling = Some(last);
-            self.arena[parent].last_child = Some(child);
-        } else {
-            self.arena[parent].first_child = Some(child);
-            self.arena[parent].last_child = Some(child);
-        }
-        true
-    }
-
-    pub fn remove_child(&mut self, parent: NodeId, child: NodeId) -> bool {
-        if self.arena.get(child).and_then(|n| n.parent) != Some(parent) {
-            return false;
-        }
-        self.detach_node(child)
-    }
-
-    pub fn clear_children(&mut self, parent: NodeId) {
-        let mut cur = self.arena.get(parent).and_then(|n| n.first_child);
-        while let Some(cid) = cur {
-            let next = self.arena[cid].next_sibling;
-            self.arena[cid].parent = None;
-            self.arena[cid].prev_sibling = None;
-            self.arena[cid].next_sibling = None;
-            cur = next;
-        }
-        if let Some(p) = self.arena.get_mut(parent) {
-            p.first_child = None;
-            p.last_child = None;
-        }
-    }
-
-    pub fn set_text_content(&mut self, id: NodeId, text: String) {
-        if id.0 >= self.arena.len() {
-            return;
-        }
-        if matches!(self.arena[id].kind, NodeKind::Text(_)) {
-            self.arena[id].kind = NodeKind::Text(text);
-            return;
-        }
-        if !text.is_empty() {
-            let first = self.arena[id].first_child;
-            if let (Some(cid), Some(lid)) = (first, self.arena[id].last_child) {
-                if cid == lid && matches!(self.arena[cid].kind, NodeKind::Text(_)) {
-                    self.arena[cid].kind = NodeKind::Text(text);
-                    return;
-                }
-            }
-        }
-        self.clear_children(id);
-        if !text.is_empty() {
-            let tid = self.create_text(text);
-            self.append_child_checked(id, tid);
-        }
-    }
-
-    pub fn inner_html(&self, id: NodeId) -> String {
-        let mut out = String::new();
-        let mut c = self.arena.get(id).and_then(|n| n.first_child);
-        while let Some(cid) = c {
-            self.serialize_node(cid, &mut out, 0);
-            c = self.arena[cid].next_sibling;
-        }
-        out
-    }
-
-    fn serialize_node(&self, id: NodeId, out: &mut String, depth: usize) {
-        if depth > 128 {
-            return;
-        }
-        match &self.arena[id].kind {
-            NodeKind::Text(t) => {
-                for ch in t.chars() {
-                    match ch {
-                        '&' => out.push_str("&amp;"),
-                        '<' => out.push_str("&lt;"),
-                        '>' => out.push_str("&gt;"),
-                        _ => out.push(ch),
-                    }
-                }
-            }
-            NodeKind::Comment(_) | NodeKind::Document => {}
-            NodeKind::Element(el) => {
-                out.push('<');
-                out.push_str(&el.tag);
-                for (k, v) in &el.attrs {
-                    out.push(' ');
-                    out.push_str(k);
-                    out.push_str("=\"");
-                    out.push_str(&v.replace('"', "&quot;"));
-                    out.push('"');
-                }
-                out.push('>');
-                let mut c = self.arena[id].first_child;
-                while let Some(cid) = c {
-                    self.serialize_node(cid, out, depth + 1);
-                    c = self.arena[cid].next_sibling;
-                }
-                out.push_str("</");
-                out.push_str(&el.tag);
-                out.push('>');
-            }
-        }
-    }
-
-    pub fn set_inner_html(&mut self, parent: NodeId, html_fragment: &str) {
-        if parent.0 >= self.arena.len() {
-            return;
-        }
-        self.clear_children(parent);
-        if html_fragment.is_empty() {
-            return;
-        }
-        let frag = crate::engine::html::parse_html(html_fragment);
-        let src_parent = frag
-            .find_first_tag(frag.root, "body")
-            .unwrap_or(frag.root);
-        let mut c = frag.node(src_parent).first_child;
-        while let Some(cid) = c {
-            self.clone_subtree_from(&frag, cid, parent, 0);
-            c = frag.node(cid).next_sibling;
-        }
-    }
-
-    fn clone_subtree_from(&mut self, src: &DomTree, src_id: NodeId, dst_parent: NodeId, depth: usize) {
-        if depth > 128 {
-            return;
-        }
-        let new_id = match &src.node(src_id).kind {
-            NodeKind::Element(el) => self.create_element(el.tag.clone(), el.attrs.clone()),
-            NodeKind::Text(t) => self.create_text(t.clone()),
-            NodeKind::Comment(c) => self.create_comment(c.clone()),
-            NodeKind::Document => return,
-        };
-        self.append_child_checked(dst_parent, new_id);
-        let mut c = src.node(src_id).first_child;
-        while let Some(cid) = c {
-            self.clone_subtree_from(src, cid, new_id, depth + 1);
-            c = src.node(cid).next_sibling;
         }
     }
 }

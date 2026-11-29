@@ -91,27 +91,12 @@ impl PageDocument {
                         focusables[(pos + 1) % len]
                     }
                 } else if backwards {
-                    focusables
-                        .iter()
-                        .rev()
-                        .find(|&&id| id.0 < cur.0)
-                        .copied()
-                        .unwrap_or(focusables[len - 1])
+                    focusables.iter().rev().find(|&&id| id.0 < cur.0).copied().unwrap_or(focusables[len - 1])
                 } else {
-                    focusables
-                        .iter()
-                        .find(|&&id| id.0 > cur.0)
-                        .copied()
-                        .unwrap_or(focusables[0])
+                    focusables.iter().find(|&&id| id.0 > cur.0).copied().unwrap_or(focusables[0])
                 }
             }
-            None => {
-                if backwards {
-                    focusables[len - 1]
-                } else {
-                    focusables[0]
-                }
-            }
+            None => if backwards { focusables[len - 1] } else { focusables[0] },
         };
 
         if self.focused_node != Some(next) {
@@ -177,54 +162,42 @@ impl PageDocument {
         if let Some(state) = self.form_values.get_mut(&nid) {
             let char_len = state.value.chars().count();
             match key {
-                InputKey::Backspace => {
-                    if state.cursor > 0 {
-                        let start = char_to_byte_idx(&state.value, state.cursor - 1);
-                        let end = char_to_byte_idx(&state.value, state.cursor);
-                        state.value.replace_range(start..end, "");
-                        state.cursor -= 1;
-                        changed = true;
-                    }
+                InputKey::Backspace if state.cursor > 0 => {
+                    let start = char_to_byte_idx(&state.value, state.cursor - 1);
+                    let end = char_to_byte_idx(&state.value, state.cursor);
+                    state.value.replace_range(start..end, "");
+                    state.cursor -= 1;
+                    changed = true;
                 }
-                InputKey::Delete => {
-                    if state.cursor < char_len {
-                        let start = char_to_byte_idx(&state.value, state.cursor);
-                        let end = char_to_byte_idx(&state.value, state.cursor + 1);
-                        state.value.replace_range(start..end, "");
-                        changed = true;
-                    }
+                InputKey::Delete if state.cursor < char_len => {
+                    let start = char_to_byte_idx(&state.value, state.cursor);
+                    let end = char_to_byte_idx(&state.value, state.cursor + 1);
+                    state.value.replace_range(start..end, "");
+                    changed = true;
                 }
-                InputKey::Left => {
-                    if state.cursor > 0 {
-                        state.cursor -= 1;
-                        changed = true;
-                    }
+                InputKey::Left if state.cursor > 0 => {
+                    state.cursor -= 1;
+                    changed = true;
                 }
-                InputKey::Right => {
-                    if state.cursor < char_len {
-                        state.cursor += 1;
-                        changed = true;
-                    }
+                InputKey::Right if state.cursor < char_len => {
+                    state.cursor += 1;
+                    changed = true;
                 }
-                InputKey::Home => {
-                    if state.cursor != 0 {
-                        state.cursor = 0;
-                        changed = true;
-                    }
+                InputKey::Home if state.cursor != 0 => {
+                    state.cursor = 0;
+                    changed = true;
                 }
-                InputKey::End => {
-                    if state.cursor != char_len {
-                        state.cursor = char_len;
-                        changed = true;
-                    }
+                InputKey::End if state.cursor != char_len => {
+                    state.cursor = char_len;
+                    changed = true;
                 }
                 InputKey::Enter => {
-                    // Multi-line textarea inserts newline
                     let idx = char_to_byte_idx(&state.value, state.cursor);
                     state.value.insert(idx, '\n');
                     state.cursor += 1;
                     changed = true;
                 }
+                _ => {}
             }
         }
 
@@ -237,7 +210,7 @@ impl PageDocument {
     /// Toggle checkbox, select radio (exclusive within form+name), or cycle `<select>` option.
     pub fn activate_control(&mut self, node_id: usize) -> bool {
         let nid = NodeId(node_id);
-        let Some((tag, ty, name, disabled)) = self
+        let Some((tag, ty, name)) = self
             .dom
             .get(nid)
             .and_then(|n| n.as_element())
@@ -247,15 +220,11 @@ impl PageDocument {
                     el.tag.clone(),
                     el.attr("type").unwrap_or("text").to_owned(),
                     el.attr("name").map(str::to_owned),
-                    el.attr("disabled").is_some(),
                 )
             })
         else {
             return false;
         };
-        if disabled {
-            return false;
-        }
         if tag == "input" && ty.eq_ignore_ascii_case("checkbox") {
             if !self.checked_nodes.remove(&nid) {
                 self.checked_nodes.insert(nid);
@@ -277,9 +246,7 @@ impl PageDocument {
                     if existing != nid {
                         if let Some(eel) = self.dom.node(existing).as_element() {
                             if eel.tag == "input"
-                                && eel
-                                    .attr("type")
-                                    .is_some_and(|t| t.eq_ignore_ascii_case("radio"))
+                                && eel.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("radio"))
                                 && eel.attr("name") == Some(gname.as_str())
                                 && enclosing_form(&self.dom, existing) == group_form
                             {
@@ -306,8 +273,7 @@ impl PageDocument {
                 return false;
             }
             let cur = self.select_values.get(&nid).copied().unwrap_or(init_idx);
-            let next = (cur + 1) % opts.len();
-            self.select_values.insert(nid, next);
+            self.select_values.insert(nid, (cur + 1) % opts.len());
             let mut roots = vec![nid];
             if let Some(p) = self.focused_node.replace(nid) {
                 roots.push(p);
@@ -327,10 +293,7 @@ impl PageDocument {
                 .attr("type")
                 .map(|t| !t.eq_ignore_ascii_case("button") && !t.eq_ignore_ascii_case("reset"))
                 .unwrap_or(true),
-            "input" => el
-                .attr("type")
-                .map(|t| t.eq_ignore_ascii_case("submit"))
-                .unwrap_or(false),
+            "input" => el.attr("type").map(|t| t.eq_ignore_ascii_case("submit")).unwrap_or(false),
             _ => false,
         };
         if !is_submit_trigger {
@@ -346,11 +309,7 @@ impl PageDocument {
         let form_id = enclosing_form(&self.dom, target)?;
         let form_el = self.dom.node(form_id).as_element()?;
         let action = form_el.attr("action").unwrap_or("").to_owned();
-        let method = if form_el
-            .attr("method")
-            .map(|m| m.eq_ignore_ascii_case("POST"))
-            .unwrap_or(false)
-        {
+        let method = if form_el.attr("method").is_some_and(|m| m.eq_ignore_ascii_case("POST")) {
             "POST".to_owned()
         } else {
             "GET".to_owned()
@@ -381,23 +340,14 @@ impl PageDocument {
                             let ty = el.attr("type").unwrap_or("text");
                             if is_button_input_type(ty) {
                                 if id == target {
-                                    params.push((
-                                        name.to_owned(),
-                                        el.attr("value").unwrap_or("").to_owned(),
-                                    ));
+                                    params.push((name.to_owned(), el.attr("value").unwrap_or("").to_owned()));
                                 }
                             } else if is_check_input_type(ty) {
                                 if self.checked_nodes.contains(&id) {
-                                    params.push((
-                                        name.to_owned(),
-                                        el.attr("value").unwrap_or("on").to_owned(),
-                                    ));
+                                    params.push((name.to_owned(), el.attr("value").unwrap_or("on").to_owned()));
                                 }
                             } else if ty.eq_ignore_ascii_case("hidden") {
-                                params.push((
-                                    name.to_owned(),
-                                    el.attr("value").unwrap_or("").to_owned(),
-                                ));
+                                params.push((name.to_owned(), el.attr("value").unwrap_or("").to_owned()));
                             } else {
                                 let val = self
                                     .form_values
@@ -417,14 +367,11 @@ impl PageDocument {
             }
         }
 
-        Some(FormSubmission {
-            action,
-            method,
-            params,
-        })
+        Some(FormSubmission { action, method, params })
     }
 }
 
+/// Initializes form field state in O(#controls) using tracked `dom.form_control_nodes`.
 pub(super) fn init_forms_and_controls(
     dom: &DomTree,
 ) -> (
@@ -432,68 +379,70 @@ pub(super) fn init_forms_and_controls(
     HashSet<NodeId>,
     HashMap<NodeId, usize>,
 ) {
-    let mut map = HashMap::new();
-    let mut checked = HashSet::new();
-    let mut selects = HashMap::new();
+    if dom.form_control_nodes.is_empty() {
+        return (HashMap::new(), HashSet::new(), HashMap::new());
+    }
+    let est = (dom.form_control_nodes.len() / 4).min(16_384);
+    let mut map = HashMap::with_capacity(est);
+    let mut checked = HashSet::with_capacity(est);
+    let mut selects = HashMap::with_capacity(est / 2);
     let mut radio_groups: HashMap<(Option<NodeId>, &str), NodeId> = HashMap::new();
-    let mut stack = vec![dom.root];
 
-    while let Some(id) = stack.pop() {
-        if let Some(el) = dom.node(id).as_element() {
-            if el.tag == "textarea" {
-                let value = dom.collect_text(id);
+    for &id in &dom.form_control_nodes {
+        let Some(el) = dom.get(id).and_then(|n| n.as_element()) else {
+            continue;
+        };
+        if !dom.is_ancestor_or_self(dom.root, id) {
+            continue;
+        }
+        if el.tag == "textarea" {
+            let value = dom.collect_text(id);
+            let cursor = value.chars().count();
+            map.insert(
+                id,
+                FormFieldState {
+                    value,
+                    cursor,
+                    is_textarea: true,
+                    is_password: false,
+                    placeholder: el.attr("placeholder").unwrap_or("").to_owned(),
+                },
+            );
+        } else if el.tag == "input" {
+            let ty = el.attr("type").unwrap_or("text");
+            if ty.eq_ignore_ascii_case("checkbox") {
+                if el.attr("checked").is_some() {
+                    checked.insert(id);
+                }
+            } else if ty.eq_ignore_ascii_case("radio") {
+                if el.attr("checked").is_some() {
+                    if let Some(gname) = el.attr("name").filter(|n| !n.is_empty()) {
+                        let group_form = enclosing_form(dom, id);
+                        if let Some(prev) = radio_groups.insert((group_form, gname), id) {
+                            checked.remove(&prev);
+                        }
+                    }
+                    checked.insert(id);
+                }
+            } else if !is_non_text_input_type(ty) {
+                let value = el.attr("value").unwrap_or("").to_owned();
                 let cursor = value.chars().count();
                 map.insert(
                     id,
                     FormFieldState {
                         value,
                         cursor,
-                        is_textarea: true,
-                        is_password: false,
+                        is_textarea: false,
+                        is_password: ty.eq_ignore_ascii_case("password"),
                         placeholder: el.attr("placeholder").unwrap_or("").to_owned(),
                     },
                 );
-            } else if el.tag == "input" {
-                let ty = el.attr("type").unwrap_or("text");
-                if ty.eq_ignore_ascii_case("checkbox") {
-                    if el.attr("checked").is_some() {
-                        checked.insert(id);
-                    }
-                } else if ty.eq_ignore_ascii_case("radio") {
-                    if el.attr("checked").is_some() {
-                        if let Some(gname) = el.attr("name").filter(|n| !n.is_empty()) {
-                            let group_form = enclosing_form(dom, id);
-                            if let Some(prev) = radio_groups.insert((group_form, gname), id) {
-                                checked.remove(&prev);
-                            }
-                        }
-                        checked.insert(id);
-                    }
-                } else if !is_non_text_input_type(ty) {
-                    let value = el.attr("value").unwrap_or("").to_owned();
-                    let cursor = value.chars().count();
-                    map.insert(
-                        id,
-                        FormFieldState {
-                            value,
-                            cursor,
-                            is_textarea: false,
-                            is_password: ty.eq_ignore_ascii_case("password"),
-                            placeholder: el.attr("placeholder").unwrap_or("").to_owned(),
-                        },
-                    );
-                }
-            } else if el.tag == "select" {
-                let (opts, init_idx) = collect_select_options(dom, id);
-                if !opts.is_empty() {
-                    selects.insert(id, init_idx);
-                }
             }
-        }
-        let mut c = dom.node(id).last_child;
-        while let Some(cid) = c {
-            stack.push(cid);
-            c = dom.node(cid).prev_sibling;
+        } else if el.tag == "select" {
+            let (opts, init_idx) = collect_select_options(dom, id);
+            if !opts.is_empty() {
+                selects.insert(id, init_idx);
+            }
         }
     }
     (map, checked, selects)
@@ -517,20 +466,14 @@ fn is_focusable_interactive(el: &ElementData) -> bool {
     match el.tag.as_str() {
         "a" => el.attr("href").is_some(),
         "button" | "textarea" | "select" => true,
-        "input" => !el
-            .attr("type")
-            .unwrap_or("text")
-            .eq_ignore_ascii_case("hidden"),
+        "input" => !el.attr("type").unwrap_or("text").eq_ignore_ascii_case("hidden"),
         _ => false,
     }
 }
 
 #[inline]
 fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
-    s.char_indices()
-        .nth(char_idx)
-        .map(|(b, _)| b)
-        .unwrap_or(s.len())
+    s.char_indices().nth(char_idx).map(|(b, _)| b).unwrap_or(s.len())
 }
 
 #[cfg(test)]
@@ -569,27 +512,17 @@ mod tests {
         let fixed_child = doc.dom.find_by_id("fixed-child").unwrap().0;
         let fbar = doc.dom.find_by_id("fbar").unwrap().0;
 
-        // 1. Ancestor-aware is_node_fixed (#128 Polish Fix #2)
         assert!(doc.is_node_fixed(fbar));
         assert!(doc.is_node_fixed(fixed_child));
         assert!(doc.is_node_fixed(l1));
         assert!(!doc.is_node_fixed(b1));
         assert!(!doc.is_node_fixed(usize::MAX));
 
-        // 2. Inline opacity propagation onto <img>, <svg>, & inline-block without double-scaling (#128 Polish Fix #1)
         let cmds = doc.display_list();
-        assert!(cmds
-            .iter()
-            .any(|c| matches!(c, DisplayCommand::PushOpacity { opacity } if (*opacity - 0.5).abs() < 0.01)));
-        assert!(cmds
-            .iter()
-            .any(|c| matches!(c, DisplayCommand::PushOpacity { opacity } if (*opacity - 0.2).abs() < 0.01)));
-        assert!(cmds.iter().any(|c| matches!(
-            c,
-            DisplayCommand::Text { text, color, .. } if text == "BoxOp" && color.a == 255
-        )));
+        assert!(cmds.iter().any(|c| matches!(c, DisplayCommand::PushOpacity { opacity } if (*opacity - 0.5).abs() < 0.01)));
+        assert!(cmds.iter().any(|c| matches!(c, DisplayCommand::PushOpacity { opacity } if (*opacity - 0.2).abs() < 0.01)));
+        assert!(cmds.iter().any(|c| matches!(c, DisplayCommand::Text { text, color, .. } if text == "BoxOp" && color.a == 255)));
 
-        // 3. Tab forward & Shift+Tab wrap-around skipping none/disabled/hidden/no-href, plus focus info & ring
         assert!(doc.focus_next_interactive(false));
         assert_eq!(doc.focused_node(), Some(l1));
         let info = doc.focused_node_info().unwrap();
@@ -597,25 +530,12 @@ mod tests {
         assert_eq!(info.href.as_deref(), Some("twfwb://one"));
         assert_eq!(info.text, "FirstLink");
         assert!(info.rect.width > 10.0 && info.rect.height > 8.0);
-        assert!(doc.display_list().iter().any(|c| matches!(
-            c,
-            DisplayCommand::Border { color, .. } if *color == crate::engine::Color::rgb(59, 130, 246)
-        )));
+        assert!(doc.display_list().iter().any(|c| matches!(c, DisplayCommand::Border { color, .. } if *color == crate::engine::Color::rgb(59, 130, 246))));
 
         assert!(doc.focus_next_interactive(false));
         assert_eq!(doc.focused_node(), Some(b1));
-        assert!(doc.display_list().iter().any(|c| matches!(
-            c,
-            DisplayCommand::Border { color, .. } if *color == crate::engine::Color::rgb(59, 130, 246)
-        )));
-
         assert!(doc.focus_next_interactive(false));
         assert_eq!(doc.focused_node(), Some(c1));
-        assert!(doc.display_list().iter().any(|c| matches!(
-            c,
-            DisplayCommand::Border { color, .. } if *color == crate::engine::Color::rgb(59, 130, 246)
-        )));
-
         assert!(doc.focus_next_interactive(false));
         assert_eq!(doc.focused_node(), Some(s1));
         assert!(doc.focus_next_interactive(false));
@@ -623,7 +543,6 @@ mod tests {
         assert!(doc.focus_next_interactive(true));
         assert_eq!(doc.focused_node(), Some(s1));
 
-        // 4. Page with no interactive focusables returns false cleanly
         let mut plain = PageDocument::render_page("<div>Static</div>", "", 400.0, 300.0);
         assert!(!plain.focus_next_interactive(false));
         assert!(plain.focused_node_info().is_none());

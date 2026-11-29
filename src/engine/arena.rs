@@ -67,6 +67,26 @@ impl<T> Arena<T> {
     pub fn iter(&self) -> impl Iterator<Item = (NodeId, &T)> {
         self.nodes.iter().enumerate().map(|(i, v)| (NodeId(i), v))
     }
+
+    #[inline]
+    pub(crate) fn reserve(&mut self, additional: usize) {
+        self.nodes.reserve(additional);
+    }
+
+    #[inline]
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [T] {
+        &mut self.nodes
+    }
+
+    #[inline]
+    pub(crate) fn into_vec(self) -> Vec<T> {
+        self.nodes
+    }
+
+    #[inline]
+    pub(crate) fn append_vec(&mut self, other: &mut Vec<T>) {
+        self.nodes.append(other);
+    }
 }
 
 impl<T> Index<NodeId> for Arena<T> {
