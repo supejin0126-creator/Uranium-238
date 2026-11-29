@@ -245,7 +245,7 @@ impl BrowserShell {
 
 fn is_local_or_data_url(url: &str) -> bool {
     let b = url.as_bytes();
-    b.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"twfwb://"))
+    b.get(..10).is_some_and(|p| p.eq_ignore_ascii_case(b"uranium://"))
         || b.get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"file://"))
         || b.get(..5).is_some_and(|p| p.eq_ignore_ascii_case(b"data:"))
 }

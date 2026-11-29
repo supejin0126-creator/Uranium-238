@@ -2,16 +2,16 @@ use std::collections::HashMap;
 use std::fs;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use twfwb::engine::{DisplayCommand, PageDocument};
-use twfwb::font::FontAtlas;
-use twfwb::gpu::{BatchBuffer, ViewportMetrics};
-use twfwb::net;
-use twfwb::shell::{BrowserShell, CHROME_TOP_HEIGHT, KeyAction, ShellAction, TAB_BAR_HEIGHT};
-use twfwb::storage::BrowserStorage;
+use uranium_238::engine::{DisplayCommand, PageDocument};
+use uranium_238::font::FontAtlas;
+use uranium_238::gpu::{BatchBuffer, ViewportMetrics};
+use uranium_238::net;
+use uranium_238::shell::{BrowserShell, CHROME_TOP_HEIGHT, KeyAction, ShellAction, TAB_BAR_HEIGHT};
+use uranium_238::storage::BrowserStorage;
 
 #[test]
 fn builtin_pages_render_end_to_end() {
-    for url in ["twfwb://welcome", "twfwb://bench", "twfwb://arch"] {
+    for url in ["uranium://welcome", "uranium://bench", "uranium://arch"] {
         let fetched = net::fetch_url(url).expect("built-in URL should fetch");
         let doc = PageDocument::render_page(&fetched.html, "", 1280.0, 800.0);
         let m = doc.metrics();
@@ -26,55 +26,55 @@ fn builtin_pages_render_end_to_end() {
 
 #[test]
 fn shell_navigation_history_and_tabs_work() {
-    let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
     assert_eq!(shell.tabs.len(), 1);
-    assert_eq!(shell.active().url, "twfwb://welcome");
+    assert_eq!(shell.active().url, "uranium://welcome");
     assert!(!shell.active().can_go_back());
 
-    shell.navigate("twfwb://bench");
-    assert_eq!(shell.active().url, "twfwb://bench");
+    shell.navigate("uranium://bench");
+    assert_eq!(shell.active().url, "uranium://bench");
     assert!(shell.active().can_go_back());
     assert!(!shell.active().can_go_forward());
 
     assert!(shell.go_back());
-    assert_eq!(shell.active().url, "twfwb://welcome");
+    assert_eq!(shell.active().url, "uranium://welcome");
     assert!(shell.active().can_go_forward());
 
     assert!(shell.go_forward());
-    assert_eq!(shell.active().url, "twfwb://bench");
+    assert_eq!(shell.active().url, "uranium://bench");
 
-    shell.new_tab("twfwb://arch");
+    shell.new_tab("uranium://arch");
     assert_eq!(shell.tabs.len(), 2);
     assert_eq!(shell.active_tab, 1);
-    assert_eq!(shell.active().url, "twfwb://arch");
+    assert_eq!(shell.active().url, "uranium://arch");
 
     shell.switch_tab(0);
     assert_eq!(shell.active_tab, 0);
-    assert_eq!(shell.active().url, "twfwb://bench");
+    assert_eq!(shell.active().url, "uranium://bench");
 
     shell.close_tab(0);
     assert_eq!(shell.tabs.len(), 1);
-    assert_eq!(shell.active().url, "twfwb://arch");
+    assert_eq!(shell.active().url, "uranium://arch");
 }
 
 #[test]
 fn shell_address_bar_typing_and_enter_navigates() {
-    let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
     shell.handle_key_action(KeyAction::FocusAddress);
     assert!(shell.address_focused);
     assert!(shell.address_selected_all);
 
-    shell.handle_text_input("twfwb://arch");
-    assert_eq!(shell.address_input, "twfwb://arch");
+    shell.handle_text_input("uranium://arch");
+    assert_eq!(shell.address_input, "uranium://arch");
 
     shell.handle_key_action(KeyAction::Enter);
     assert!(!shell.address_focused);
-    assert_eq!(shell.active().url, "twfwb://arch");
+    assert_eq!(shell.active().url, "uranium://arch");
 }
 
 #[test]
 fn shell_scroll_resize_and_link_hit_test_click() {
-    let mut shell = BrowserShell::new("twfwb://bench", 1280.0, 720.0);
+    let mut shell = BrowserShell::new("uranium://bench", 1280.0, 720.0);
     let initial_h = shell.active().doc.content_height();
     assert!(initial_h > 720.0, "bench page should overflow 720px height");
 
@@ -84,7 +84,7 @@ fn shell_scroll_resize_and_link_hit_test_click() {
     shell.handle_resize(700.0, 600.0);
     assert_eq!(shell.viewport_w, 700.0);
 
-    shell.navigate("twfwb://welcome");
+    shell.navigate("uranium://welcome");
     let link_text_rect = shell
         .active()
         .doc
@@ -102,15 +102,15 @@ fn shell_scroll_resize_and_link_hit_test_click() {
     let hit = shell
         .hit_test_at_screen(click_x, click_y)
         .expect("hit_test at link text center should succeed");
-    assert_eq!(hit.href.as_deref(), Some("twfwb://bench"));
+    assert_eq!(hit.href.as_deref(), Some("uranium://bench"));
 
     shell.handle_click(click_x, click_y);
-    assert_eq!(shell.active().url, "twfwb://bench");
+    assert_eq!(shell.active().url, "uranium://bench");
 }
 
 #[test]
 fn shell_frame_commands_flatten_into_gpu_batches() {
-    let shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    let shell = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
     let cmds = shell.build_frame_commands();
     assert!(!cmds.is_empty());
 
@@ -127,7 +127,7 @@ fn shell_frame_commands_flatten_into_gpu_batches() {
     let mut atlas = FontAtlas::new();
     let mut batcher = BatchBuffer::new();
     let mut slots = HashMap::new();
-    slots.insert("twfwb://logo.png".to_string(), 0usize);
+    slots.insert("uranium://logo.png".to_string(), 0usize);
     batcher.build_with_images(
         &cmds,
         &mut atlas,
@@ -154,7 +154,7 @@ fn local_file_url_renders_with_external_css_and_image() {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!("twfwb_ext_css_test_{}_{}", std::process::id(), ts));
+    let dir = std::env::temp_dir().join(format!("uranium_ext_css_test_{}_{}", std::process::id(), ts));
     fs::create_dir_all(&dir).unwrap();
 
     let css_path = dir.join("theme.css");
@@ -164,7 +164,7 @@ fn local_file_url_renders_with_external_css_and_image() {
     )
     .unwrap();
 
-    let logo_bytes = net::fetch_bytes("twfwb://logo.png").unwrap().bytes;
+    let logo_bytes = net::fetch_bytes("uranium://logo.png").unwrap().bytes;
     let img_path = dir.join("badge.png");
     fs::write(&img_path, &logo_bytes).unwrap();
 
@@ -215,7 +215,7 @@ fn local_file_url_renders_with_external_css_and_image() {
 
 #[test]
 fn phase2_form_input_and_submit_navigates_to_search() {
-    let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
 
     // Find the search input box rendered inside the welcome page
     let input_rect = shell
@@ -240,15 +240,15 @@ fn phase2_form_input_and_submit_navigates_to_search() {
     shell.handle_text_input("bench");
     shell.handle_key_action(KeyAction::Enter);
     assert!(
-        shell.active().url.starts_with("twfwb://search?q=bench"),
-        "expected form submit to twfwb://search?q=bench, got {}",
+        shell.active().url.starts_with("uranium://search?q=bench"),
+        "expected form submit to uranium://search?q=bench, got {}",
         shell.active().url
     );
 }
 
 #[test]
 fn phase2_drag_selection_copy_and_find_in_page() {
-    let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
 
     let heading_rect = shell
         .active()
@@ -256,7 +256,7 @@ fn phase2_drag_selection_copy_and_find_in_page() {
         .display_list()
         .iter()
         .find_map(|cmd| match cmd {
-            DisplayCommand::Text { rect, text, .. } if text.contains("tWFWB") => Some(*rect),
+            DisplayCommand::Text { rect, text, .. } if text.contains("Uranium-238") => Some(*rect),
             _ => None,
         })
         .expect("heading text must exist");
@@ -270,7 +270,7 @@ fn phase2_drag_selection_copy_and_find_in_page() {
     let copied = shell
         .copy_text_for_shortcut()
         .expect("dragged selection should provide copy text");
-    assert!(copied.contains("tWFWB"));
+    assert!(copied.contains("Uranium-238"));
 
     // Ctrl+F find-in-page
     shell.handle_key_action(KeyAction::FindInPage);
@@ -286,32 +286,32 @@ fn phase2_persistent_bookmarks_history_and_async_worker_pool() {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!("twfwb_shell_store_{}_{}", std::process::id(), ts));
+    let dir = std::env::temp_dir().join(format!("uranium_shell_store_{}_{}", std::process::id(), ts));
     let _ = fs::remove_dir_all(&dir);
 
     {
         let store = BrowserStorage::open_in(dir.clone());
-        let mut shell = BrowserShell::with_storage("twfwb://welcome", 1280.0, 800.0, store);
+        let mut shell = BrowserShell::with_storage("uranium://welcome", 1280.0, 800.0, store);
         assert!(shell.toggle_bookmark_active());
         shell.enable_async_network(None);
-        shell.navigate_or_async("twfwb://arch");
+        shell.navigate_or_async("uranium://arch");
 
         let mut loaded = false;
         for _ in 0..100 {
-            if shell.poll_network() && shell.active().url == "twfwb://arch" && !shell.active().is_loading {
+            if shell.poll_network() && shell.active().url == "uranium://arch" && !shell.active().is_loading {
                 loaded = true;
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(loaded, "async worker pool should load twfwb://arch");
+        assert!(loaded, "async worker pool should load uranium://arch");
         assert!(!shell.take_pending_gpu_images().is_empty());
     }
 
     let reopened = BrowserStorage::open_in(dir.clone());
     assert_eq!(reopened.bookmarks().len(), 1);
-    assert_eq!(reopened.bookmarks()[0].url, "twfwb://welcome");
-    assert!(reopened.history().iter().any(|h| h.url == "twfwb://arch"));
+    assert_eq!(reopened.bookmarks()[0].url, "uranium://welcome");
+    assert!(reopened.history().iter().any(|h| h.url == "uranium://arch"));
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -320,12 +320,12 @@ fn phase2_persistent_bookmarks_history_and_async_worker_pool() {
 fn phase2_paste_into_input_and_textarea_and_submit() {
     let html = r#"<!DOCTYPE html>
 <html><body>
-  <form action="twfwb://search" method="GET">
+  <form action="uranium://search" method="GET">
     <textarea name="q" placeholder="메모 입력"></textarea>
     <button type="submit">제출</button>
   </form>
 </body></html>"#;
-    let mut shell = BrowserShell::new("twfwb://welcome", 1024.0, 768.0);
+    let mut shell = BrowserShell::new("uranium://welcome", 1024.0, 768.0);
     shell.active_mut().doc = PageDocument::render_page(html, "", 1024.0, 700.0);
 
     let area_rect = shell
@@ -360,7 +360,7 @@ fn phase2_paste_into_input_and_textarea_and_submit() {
         })
         .expect("submit button should render");
     shell.handle_click(btn_rect.x + 8.0, CHROME_TOP_HEIGHT + btn_rect.y + 6.0);
-    assert!(shell.active().url.contains("twfwb://search?q="));
+    assert!(shell.active().url.contains("uranium://search?q="));
 }
 
 #[test]
@@ -385,7 +385,7 @@ fn phase2_image_aspect_ratio_relayout_and_colspan_table() {
     assert!((img_rect.height - 60.0).abs() < 0.5);
 
     // Empty bookmarks table uses <td colspan="3"> across full width
-    let mut shell = BrowserShell::new("twfwb://bookmarks", 1024.0, 768.0);
+    let mut shell = BrowserShell::new("uranium://bookmarks", 1024.0, 768.0);
     let empty_row_text = shell
         .active()
         .doc
@@ -403,33 +403,33 @@ fn phase2_image_aspect_ratio_relayout_and_colspan_table() {
         "colspan=3 cell text should span across columns, got width={}",
         empty_row_text.width
     );
-    shell.navigate("twfwb://history");
+    shell.navigate("uranium://history");
     assert!(shell.active().title.contains("History"));
 }
 
 #[test]
-fn twfwb_lab_renders_grid_calc_shaders_svg_and_batches_on_gpu() {
-    let shell = BrowserShell::new("twfwb://lab", 1280.0, 800.0);
+fn uranium_lab_renders_grid_calc_shaders_svg_and_batches_on_gpu() {
+    let shell = BrowserShell::new("uranium://lab", 1280.0, 800.0);
     assert!(shell.active().title.contains("Lab"));
 
     let dl = shell.active().doc.display_list();
     assert!(
         dl.iter()
             .any(|c| matches!(c, DisplayCommand::LinearGradient { .. })),
-        "twfwb://lab must emit LinearGradient commands"
+        "uranium://lab must emit LinearGradient commands"
     );
     assert!(
         dl.iter()
             .any(|c| matches!(c, DisplayCommand::BoxShadow { .. })),
-        "twfwb://lab must emit BoxShadow commands"
+        "uranium://lab must emit BoxShadow commands"
     );
     assert!(
         dl.iter().any(|c| matches!(c, DisplayCommand::Circle { .. })),
-        "twfwb://lab inline SVG must emit Circle commands"
+        "uranium://lab inline SVG must emit Circle commands"
     );
     assert!(
         dl.iter().any(|c| matches!(c, DisplayCommand::Line { .. })),
-        "twfwb://lab inline SVG must emit Line commands"
+        "uranium://lab inline SVG must emit Line commands"
     );
 
     // Verify 3-column CSS Grid cards align horizontally on row 1
@@ -439,7 +439,7 @@ fn twfwb_lab_renders_grid_calc_shaders_svg_and_batches_on_gpu() {
                 DisplayCommand::Text { rect, text, .. } if text.contains(needle) => Some(*rect),
                 _ => None,
             })
-            .unwrap_or_else(|| panic!("expected text containing '{needle}' on twfwb://lab"))
+            .unwrap_or_else(|| panic!("expected text containing '{needle}' on uranium://lab"))
     };
     let card1 = find_text_rect("1. CSS Grid");
     let card2 = find_text_rect("2. Inline Vector");
@@ -466,7 +466,7 @@ fn twfwb_lab_renders_grid_calc_shaders_svg_and_batches_on_gpu() {
         .iter()
         .filter(|c| matches!(c, DisplayCommand::PopClip))
         .count();
-    assert_eq!(pushes, pops, "clip stack must stay balanced on twfwb://lab");
+    assert_eq!(pushes, pops, "clip stack must stay balanced on uranium://lab");
 
     let mut atlas = FontAtlas::new();
     let mut batcher = BatchBuffer::new();
@@ -486,15 +486,15 @@ fn twfwb_lab_renders_grid_calc_shaders_svg_and_batches_on_gpu() {
     assert!(batcher.instances.iter().any(|i| i.params[0] == 6.0));
     assert!(batcher.instances.iter().any(|i| i.params[0] == 7.0));
 
-    // Welcome page links directly to twfwb://lab
-    let welcome = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    // Welcome page links directly to uranium://lab
+    let welcome = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
     let has_lab_link = welcome
         .active()
         .doc
         .display_list()
         .iter()
         .any(|c| matches!(c, DisplayCommand::Text { text, .. } if text.contains("Modern CSS")));
-    assert!(has_lab_link, "twfwb://welcome must link to twfwb://lab");
+    assert!(has_lab_link, "uranium://welcome must link to uranium://lab");
 }
 
 #[test]
@@ -509,7 +509,7 @@ fn inner_overflow_scroll_and_fallback_to_outer_page() {
   <div style="height: 1400px; background-color: #1e293b;">Tall Outer Spacer</div>
 </body></html>"#;
 
-    let mut shell = BrowserShell::new("twfwb://welcome", 1024.0, 768.0);
+    let mut shell = BrowserShell::new("uranium://welcome", 1024.0, 768.0);
     shell.active_mut().doc = PageDocument::render_page(html, "", 1024.0, 666.0);
 
     let y_before = shell
@@ -549,7 +549,7 @@ fn inner_overflow_scroll_and_fallback_to_outer_page() {
 fn checkbox_radio_select_interactive_controls_and_submit() {
     let html = r#"<!DOCTYPE html>
 <html><body style="margin: 0; padding: 20px;">
-  <form action="twfwb://search" method="GET">
+  <form action="uranium://search" method="GET">
     <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
       <span>CHK_ROW</span><input type="checkbox" name="opt" value="yes" />
     </div>
@@ -570,7 +570,7 @@ fn checkbox_radio_select_interactive_controls_and_submit() {
   </form>
 </body></html>"#;
 
-    let mut shell = BrowserShell::new("twfwb://welcome", 1024.0, 768.0);
+    let mut shell = BrowserShell::new("uranium://welcome", 1024.0, 768.0);
     shell.active_mut().doc = PageDocument::render_page(html, "", 1024.0, 666.0);
 
     // Find control center on the same flex row immediately to the right of its label text
@@ -639,9 +639,9 @@ fn checkbox_radio_select_interactive_controls_and_submit() {
     );
     assert!(submitted.contains("tier=ultra"), "cycled <select> missing: {submitted}");
 
-    // Verify twfwb://search echoes submitted parameters in HTML
+    // Verify uranium://search echoes submitted parameters in HTML
     let echoed = shell.active().doc.display_list().iter().any(|c| {
         matches!(c, DisplayCommand::Text { text, .. } if text.contains("tier=ultra"))
     });
-    assert!(echoed, "twfwb://search must echo submitted form parameters");
+    assert!(echoed, "uranium://search must echo submitted form parameters");
 }

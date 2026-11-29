@@ -282,7 +282,7 @@ impl BrowserStorage {
             }
         }
         format!(
-            r#"<!DOCTYPE html><html><head><title>tWFWB Downloads</title>
+            r#"<!DOCTYPE html><html><head><title>Uranium-238 Downloads</title>
 <style>:root {{ --bg: #0b1120; --surface: #111c33; --border: #334155; --accent: #38bdf8; }}
 body {{ background: var(--bg); color: #e2e8f0; margin: 0; padding: 28px; font-size: 13px; }}
 .header {{ background: var(--surface); border: 1px solid var(--accent); border-radius: 10px; padding: 18px; margin-bottom: 16px; }}
@@ -294,7 +294,7 @@ th {{ background: #1e293b; color: #f8fafc; padding: 9px 10px; }}
 td {{ padding: 8px 10px; border-top: 1px solid #1e293b; color: #cbd5e1; }}</style></head>
 <body><div class="header"><h1>다운로드 관리자 (Downloads — {})</h1>
 <p>Ctrl+J 로 언제든 다운로드 목록을 열 수 있습니다.</p>
-<div class="nav"><a href="twfwb://welcome">Home</a><a href="twfwb://bookmarks">Bookmarks</a><a href="twfwb://history">History</a></div></div>
+<div class="nav"><a href="uranium://welcome">Home</a><a href="uranium://bookmarks">Bookmarks</a><a href="uranium://history">History</a></div></div>
 <table><thead><tr><th>파일명 (File)</th><th>크기 (Size)</th><th>상태 (Status)</th><th>저장 경로 (Saved Path)</th><th>원본 URL</th></tr></thead>
 <tbody>{rows}</tbody></table></body></html>"#,
             self.downloads.len()

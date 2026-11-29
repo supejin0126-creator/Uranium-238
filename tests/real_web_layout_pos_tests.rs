@@ -1,11 +1,11 @@
-use twfwb::engine::css::parse_stylesheet;
-use twfwb::engine::display_list::build_display_list;
-use twfwb::engine::html::parse_html;
-use twfwb::engine::layout::{find_node_rect, layout_document, LayoutBox, LayoutResult};
-use twfwb::engine::style::resolve_styles;
-use twfwb::engine::{DisplayCommand, Rect};
+use uranium_238::engine::css::parse_stylesheet;
+use uranium_238::engine::display_list::build_display_list;
+use uranium_238::engine::html::parse_html;
+use uranium_238::engine::layout::{find_node_rect, layout_document, LayoutBox, LayoutResult};
+use uranium_238::engine::style::resolve_styles;
+use uranium_238::engine::{DisplayCommand, Rect};
 
-fn render(html: &str, vw: f32, vh: f32) -> (twfwb::engine::dom::DomTree, LayoutResult, Vec<DisplayCommand>) {
+fn render(html: &str, vw: f32, vh: f32) -> (uranium_238::engine::dom::DomTree, LayoutResult, Vec<DisplayCommand>) {
     let dom = parse_html(html);
     let sheet = parse_stylesheet(&dom.extract_styles());
     let styles = resolve_styles(&dom, &sheet);
@@ -14,7 +14,7 @@ fn render(html: &str, vw: f32, vh: f32) -> (twfwb::engine::dom::DomTree, LayoutR
     (dom, layout, cmds)
 }
 
-fn rect_of(dom: &twfwb::engine::dom::DomTree, root: &LayoutBox, id: &str) -> Rect {
+fn rect_of(dom: &uranium_238::engine::dom::DomTree, root: &LayoutBox, id: &str) -> Rect {
     let nid = dom.find_by_id(id).unwrap_or_else(|| panic!("missing #{id}"));
     find_node_rect(dom, root, nid).unwrap_or_else(|| panic!("missing rect for #{id}"))
 }

@@ -49,7 +49,7 @@ fn important_em_rem_pseudos_combinators_and_body_bg_propagation() {
         ul > li:first-child { color: #111111; }
         ul > li:nth-child(even) { color: #222222; }
         li + li:last-child { color: #333333 !important; padding-left: 2rem; }
-        a[href^="twfwb://"] { text-decoration: line-through; }
+        a[href^="uranium://"] { text-decoration: line-through; }
       </style>
       <body>
         <ul>
@@ -57,7 +57,7 @@ fn important_em_rem_pseudos_combinators_and_body_bg_propagation() {
           <li>Two</li>
           <li style="color: #999999;">Three</li>
         </ul>
-        <a href="twfwb://bench">B</a>
+        <a href="uranium://bench">B</a>
       </body>
     </html>"#;
     let dom = parse_html(html);
@@ -187,7 +187,7 @@ fn style_share_cache_matches_uncached_including_nth_child_and_attrs() {
     for i in 0..40 {
         let hot = if i % 5 == 0 { r#" data-hot="1""# } else { "" };
         html.push_str(&format!(
-            r#"<div class="row"><span class="badge">X</span><span{hot}>Y</span><a href="twfwb://a">L</a><a>N</a></div>"#
+            r#"<div class="row"><span class="badge">X</span><span{hot}>Y</span><a href="uranium://a">L</a><a>N</a></div>"#
         ));
     }
     html.push_str("</div></body></html>");

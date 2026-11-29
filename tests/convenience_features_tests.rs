@@ -9,18 +9,18 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 
-use twfwb::engine::DisplayCommand;
-use twfwb::font::FontAtlas;
-use twfwb::shell::{
+use uranium_238::engine::DisplayCommand;
+use uranium_238::font::FontAtlas;
+use uranium_238::shell::{
     BrowserShell, ContextMenuAction, KeyAction, ShellAction, CHROME_TOP_HEIGHT, TAB_BAR_HEIGHT,
 };
-use twfwb::storage::{BrowserStorage, SessionTabEntry};
+use uranium_238::storage::{BrowserStorage, SessionTabEntry};
 
 struct TempDirGuard(PathBuf);
 
 impl TempDirGuard {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("twfwb_{name}_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("uranium_{name}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create temp session dir");
         Self(dir)
@@ -35,13 +35,13 @@ impl Drop for TempDirGuard {
 
 #[test]
 fn tab_reopen_duplicate_switching_and_jump_shortcuts() {
-    let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
-    shell.new_tab("twfwb://bench");
+    let mut shell = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
+    shell.new_tab("uranium://bench");
     assert!(shell.handle_scroll(-320.0) == ShellAction::Redraw);
     let saved_scroll = shell.active().scroll_y;
     assert!(saved_scroll > 50.0);
 
-    shell.new_tab("twfwb://arch");
+    shell.new_tab("uranium://arch");
     assert_eq!(shell.tabs.len(), 3);
     assert_eq!(shell.active_tab, 2);
 
@@ -50,30 +50,30 @@ fn tab_reopen_duplicate_switching_and_jump_shortcuts() {
     assert_eq!(shell.tabs.len(), 2);
     assert_eq!(shell.reopen_closed_tab(), ShellAction::Redraw);
     assert_eq!(shell.tabs.len(), 3);
-    assert_eq!(shell.active().url, "twfwb://bench");
+    assert_eq!(shell.active().url, "uranium://bench");
     assert!((shell.active().scroll_y - saved_scroll).abs() < 2.0);
     assert!(shell.toast_banner.is_some());
 
     // Ctrl+1..9 jump and Ctrl+9 -> last tab
     assert_eq!(shell.handle_key_action(KeyAction::JumpToTab(0)), ShellAction::Redraw);
     assert_eq!(shell.active_tab, 0);
-    assert_eq!(shell.active().url, "twfwb://welcome");
+    assert_eq!(shell.active().url, "uranium://welcome");
 
     assert_eq!(shell.handle_key_action(KeyAction::JumpToTab(8)), ShellAction::Redraw);
     assert_eq!(shell.active_tab, 2);
-    assert_eq!(shell.active().url, "twfwb://bench");
+    assert_eq!(shell.active().url, "uranium://bench");
 
     // PrevTab wraps / steps backward cleanly
     assert_eq!(shell.handle_key_action(KeyAction::PrevTab), ShellAction::Redraw);
     assert_eq!(shell.active_tab, 1);
-    assert_eq!(shell.active().url, "twfwb://arch");
+    assert_eq!(shell.active().url, "uranium://arch");
 
     // DuplicateTab (Ctrl+Shift+D) clones URL and zoom
     shell.zoom_in();
     let zoomed = shell.active().zoom;
     assert_eq!(shell.handle_key_action(KeyAction::DuplicateTab), ShellAction::Redraw);
     assert_eq!(shell.tabs.len(), 4);
-    assert_eq!(shell.active().url, "twfwb://arch");
+    assert_eq!(shell.active().url, "uranium://arch");
     assert!((shell.active().zoom - zoomed).abs() < 0.01);
 
     // Closed tab stack works via ReopenClosedTab KeyAction when closing last extra tab
@@ -85,33 +85,33 @@ fn tab_reopen_duplicate_switching_and_jump_shortcuts() {
 
 #[test]
 fn omnibox_autocomplete_keyboard_navigation_click_and_escape() {
-    let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
-    shell.navigate("twfwb://bench");
+    let mut shell = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
+    shell.navigate("uranium://bench");
     shell.handle_key_action(KeyAction::ToggleBookmark);
-    shell.navigate("twfwb://welcome");
+    shell.navigate("uranium://welcome");
 
     shell.handle_key_action(KeyAction::FocusAddress);
     shell.handle_text_input("ben");
     assert!(shell.autocomplete.visible);
     assert!(!shell.autocomplete.items.is_empty());
     assert!(shell.autocomplete.items.len() <= 6);
-    assert_eq!(shell.autocomplete.items[0].url, "twfwb://bench");
+    assert_eq!(shell.autocomplete.items[0].url, "uranium://bench");
 
     // Up/Down updates address bar preview
     assert_eq!(shell.handle_key_action(KeyAction::Down), ShellAction::Redraw);
     assert_eq!(shell.autocomplete.selected_idx, Some(0));
-    assert_eq!(shell.address_input, "twfwb://bench");
+    assert_eq!(shell.address_input, "uranium://bench");
 
     // Frame commands include dropdown border/text when visible
     let cmds = shell.build_frame_commands();
-    assert!(cmds.iter().any(|c| matches!(c, DisplayCommand::Text { text, .. } if text.contains("twfwb://bench"))));
+    assert!(cmds.iter().any(|c| matches!(c, DisplayCommand::Text { text, .. } if text.contains("uranium://bench"))));
 
     // Clicking a dropdown row navigates immediately
     let rect = shell.autocomplete_dropdown_rect().expect("dropdown rect must exist");
     shell.handle_click(rect.x + 40.0, rect.y + 14.0);
     assert!(!shell.autocomplete.visible);
     assert!(!shell.address_focused);
-    assert_eq!(shell.active().url, "twfwb://bench");
+    assert_eq!(shell.active().url, "uranium://bench");
 
     // Escape closes dropdown & blurs address bar
     shell.handle_key_action(KeyAction::FocusAddress);
@@ -127,11 +127,11 @@ fn session_persistence_saves_and_restores_tabs_scroll_and_active_index() {
     let guard = TempDirGuard::new("session_restore");
     {
         let store = BrowserStorage::open_in(guard.0.clone());
-        let mut shell = BrowserShell::with_storage("twfwb://welcome", 1280.0, 800.0, store);
-        shell.new_tab("twfwb://bench");
+        let mut shell = BrowserShell::with_storage("uranium://welcome", 1280.0, 800.0, store);
+        shell.new_tab("uranium://bench");
         shell.handle_scroll(-280.0);
         assert!(shell.active().scroll_y > 40.0);
-        shell.new_tab("twfwb://arch");
+        shell.new_tab("uranium://arch");
         shell.switch_tab(1);
         shell.save_session_to_storage();
     }
@@ -144,10 +144,10 @@ fn session_persistence_saves_and_restores_tabs_scroll_and_active_index() {
     let mut restored = BrowserShell::with_session_restore(1280.0, 800.0, reloaded_store);
     assert_eq!(restored.tabs.len(), 3);
     assert_eq!(restored.active_tab, 1);
-    assert_eq!(restored.active().url, "twfwb://bench");
+    assert_eq!(restored.active().url, "uranium://bench");
     assert!(restored.active().scroll_y > 40.0);
-    assert_eq!(restored.tabs[0].url, "twfwb://welcome");
-    assert_eq!(restored.tabs[2].url, "twfwb://arch");
+    assert_eq!(restored.tabs[0].url, "uranium://welcome");
+    assert_eq!(restored.tabs[2].url, "uranium://arch");
 
     restored.storage.clear_session();
     assert!(restored.storage.load_session().is_none());
@@ -155,7 +155,7 @@ fn session_persistence_saves_and_restores_tabs_scroll_and_active_index() {
 
 #[test]
 fn reader_mode_context_menu_home_and_shortcut_helpers() {
-    let mut shell = BrowserShell::new("twfwb://arch", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://arch", 1280.0, 800.0);
 
     // Reader mode toggle (Alt+R) + revert + HUD toast
     assert!(!shell.active().reader_mode);
@@ -170,7 +170,7 @@ fn reader_mode_context_menu_home_and_shortcut_helpers() {
     assert!(!shell.active().reader_mode);
 
     // Right-click menu exposes new convenience actions & triggers CopyPageUrl / ScrollToTop
-    shell.navigate("twfwb://bench");
+    shell.navigate("uranium://bench");
     shell.handle_scroll(-260.0);
     assert!(shell.active().scroll_y > 20.0);
     shell.handle_right_click(400.0, CHROME_TOP_HEIGHT + 120.0);
@@ -186,7 +186,7 @@ fn reader_mode_context_menu_home_and_shortcut_helpers() {
         .position(|i| i.action == ContextMenuAction::CopyPageUrl)
         .unwrap();
     shell.handle_click(menu.x + 30.0, menu.y + 6.0 + copy_idx as f32 * 26.0 + 10.0);
-    assert_eq!(shell.take_pending_clipboard_text().as_deref(), Some("twfwb://bench"));
+    assert_eq!(shell.take_pending_clipboard_text().as_deref(), Some("uranium://bench"));
 
     shell.handle_right_click(400.0, CHROME_TOP_HEIGHT + 120.0);
     let menu2 = shell.context_menu.clone().expect("context menu open again");
@@ -209,16 +209,16 @@ fn reader_mode_context_menu_home_and_shortcut_helpers() {
 
     // Ctrl+H -> History, Ctrl+Shift+O -> Bookmarks, Alt+Home & Nav H button -> Welcome
     shell.handle_key_action(KeyAction::OpenHistory);
-    assert_eq!(shell.active().url, "twfwb://history");
+    assert_eq!(shell.active().url, "uranium://history");
     shell.handle_key_action(KeyAction::OpenBookmarks);
-    assert_eq!(shell.active().url, "twfwb://bookmarks");
+    assert_eq!(shell.active().url, "uranium://bookmarks");
     shell.handle_key_action(KeyAction::GoHome);
-    assert_eq!(shell.active().url, "twfwb://welcome");
+    assert_eq!(shell.active().url, "uranium://welcome");
 
-    shell.navigate("twfwb://arch");
+    shell.navigate("uranium://arch");
     // Home ("H") button sits at x=118..150 on Nav Bar
     shell.handle_click(132.0, TAB_BAR_HEIGHT + 16.0);
-    assert_eq!(shell.active().url, "twfwb://welcome");
+    assert_eq!(shell.active().url, "uranium://welcome");
 }
 
 #[test]

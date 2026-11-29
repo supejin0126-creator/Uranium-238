@@ -7,7 +7,7 @@ use super::{
 
 #[test]
 fn address_bar_utf8_editing_and_escape() {
-    let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
     shell.handle_key_action(KeyAction::FocusAddress);
     shell.handle_text_input("안녕ab");
     assert_eq!(shell.address_input, "안녕ab");
@@ -28,12 +28,12 @@ fn address_bar_utf8_editing_and_escape() {
 
     shell.handle_key_action(KeyAction::Escape);
     assert!(!shell.address_focused);
-    assert_eq!(shell.address_input, "twfwb://welcome");
+    assert_eq!(shell.address_input, "uranium://welcome");
 }
 
 #[test]
 fn mouse_move_updates_hover_href_and_blocks_http_to_file_click() {
-    let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
     let link_rect = shell
         .active()
         .doc
@@ -48,7 +48,7 @@ fn mouse_move_updates_hover_href_and_blocks_http_to_file_click() {
     let sx = link_rect.x + 10.0;
     let sy = CHROME_TOP_HEIGHT + link_rect.y + 6.0;
     assert_eq!(shell.handle_mouse_move(sx, sy), ShellAction::Redraw);
-    assert_eq!(shell.hover_href.as_deref(), Some("twfwb://bench"));
+    assert_eq!(shell.hover_href.as_deref(), Some("uranium://bench"));
 
     assert_eq!(shell.handle_mouse_move(5.0, 5.0), ShellAction::Redraw);
     assert!(shell.hover_href.is_none());
@@ -77,16 +77,16 @@ fn mouse_move_updates_hover_href_and_blocks_http_to_file_click() {
 
 #[test]
 fn bookmarks_history_find_and_selection_work_in_shell() {
-    let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
     shell.handle_key_action(KeyAction::ToggleBookmark);
-    assert!(shell.storage.is_bookmarked("twfwb://welcome"));
+    assert!(shell.storage.is_bookmarked("uranium://welcome"));
 
-    shell.navigate("twfwb://bookmarks");
+    shell.navigate("uranium://bookmarks");
     assert!(shell.active().title.contains("Bookmarks"));
-    shell.navigate("twfwb://history");
+    shell.navigate("uranium://history");
     assert!(shell.active().title.contains("History"));
 
-    shell.navigate("twfwb://welcome");
+    shell.navigate("uranium://welcome");
     shell.handle_key_action(KeyAction::FindInPage);
     assert!(shell.find_bar_open);
     shell.handle_text_input("Arena");
@@ -97,9 +97,9 @@ fn bookmarks_history_find_and_selection_work_in_shell() {
 
 #[test]
 fn post_form_never_leaks_params_into_url_or_history() {
-    let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
     shell.submit_form(FormSubmission {
-        action: "twfwb://search".to_string(),
+        action: "uranium://search".to_string(),
         method: "POST".to_string(),
         params: vec![("password".to_string(), "TopSecret123".to_string())],
     });
@@ -125,7 +125,7 @@ fn post_form_never_leaks_params_into_url_or_history() {
 
 #[test]
 fn stale_generation_image_event_does_not_poison_caches() {
-    let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
     shell.take_pending_gpu_images();
     let tab_id = shell.active().id;
     let stale_gen = shell.active().load_generation;
@@ -163,30 +163,30 @@ fn stale_generation_image_event_does_not_poison_caches() {
 
 #[test]
 fn dragging_selection_resets_when_cleared_on_navigate() {
-    let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
     shell.handle_mouse_down(100.0, CHROME_TOP_HEIGHT + 40.0);
     assert!(shell.dragging_selection);
-    shell.navigate("twfwb://arch");
+    shell.navigate("uranium://arch");
     assert!(!shell.dragging_selection);
 }
 
 #[test]
 fn gpu_eviction_clears_uploaded_key_and_requeues_active_image() {
-    let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
     let initial_uploads = shell.take_pending_gpu_images();
     assert_eq!(initial_uploads.len(), 1);
-    assert_eq!(initial_uploads[0].0, "twfwb://logo.png");
-    assert!(shell.gpu_uploaded_keys.contains("twfwb://logo.png"));
+    assert_eq!(initial_uploads[0].0, "uranium://logo.png");
+    assert!(shell.gpu_uploaded_keys.contains("uranium://logo.png"));
 
     shell.enable_async_network(None);
-    shell.mark_gpu_evicted(&["twfwb://logo.png".to_string()]);
-    assert!(!shell.gpu_uploaded_keys.contains("twfwb://logo.png"));
+    shell.mark_gpu_evicted(&["uranium://logo.png".to_string()]);
+    assert!(!shell.gpu_uploaded_keys.contains("uranium://logo.png"));
 
     let mut reuploaded = false;
     for _ in 0..100 {
         if shell.poll_network() {
             let pending = shell.take_pending_gpu_images();
-            if pending.iter().any(|(k, _)| k == "twfwb://logo.png") {
+            if pending.iter().any(|(k, _)| k == "uranium://logo.png") {
                 reuploaded = true;
                 break;
             }
@@ -198,36 +198,36 @@ fn gpu_eviction_clears_uploaded_key_and_requeues_active_image() {
 
 #[test]
 fn close_tab_requeues_evicted_images_for_remaining_tab() {
-    let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
     let initial = shell.take_pending_gpu_images();
     assert_eq!(initial.len(), 1);
-    assert_eq!(initial[0].0, "twfwb://logo.png");
-    assert!(shell.gpu_uploaded_keys.contains("twfwb://logo.png"));
+    assert_eq!(initial[0].0, "uranium://logo.png");
+    assert!(shell.gpu_uploaded_keys.contains("uranium://logo.png"));
 
     shell.enable_async_network(None);
-    shell.new_tab("twfwb://bench");
+    shell.new_tab("uranium://bench");
     for _ in 0..100 {
         if shell.poll_network() && !shell.active().is_loading {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert_eq!(shell.active().url, "twfwb://bench");
+    assert_eq!(shell.active().url, "uranium://bench");
 
-    // Evict logo while active tab is twfwb://bench (which has no images),
-    // then close the bench tab so twfwb://welcome becomes active again.
-    shell.mark_gpu_evicted(&["twfwb://logo.png".to_string()]);
-    assert!(!shell.gpu_uploaded_keys.contains("twfwb://logo.png"));
+    // Evict logo while active tab is uranium://bench (which has no images),
+    // then close the bench tab so uranium://welcome becomes active again.
+    shell.mark_gpu_evicted(&["uranium://logo.png".to_string()]);
+    assert!(!shell.gpu_uploaded_keys.contains("uranium://logo.png"));
 
     shell.close_tab(1);
     assert_eq!(shell.tabs.len(), 1);
-    assert_eq!(shell.active().url, "twfwb://welcome");
+    assert_eq!(shell.active().url, "uranium://welcome");
 
     let mut reuploaded = false;
     for _ in 0..100 {
         if shell.poll_network() {
             let pending = shell.take_pending_gpu_images();
-            if pending.iter().any(|(k, _)| k == "twfwb://logo.png") {
+            if pending.iter().any(|(k, _)| k == "uranium://logo.png") {
                 reuploaded = true;
                 break;
             }
@@ -252,7 +252,7 @@ fn inner_scroll_absorbs_wheel_before_outer_page_and_chains_at_limit() {
   <div style="height: 1400px;">Outer Spacer</div>
 </body></html>"#;
 
-    let mut shell = BrowserShell::new("twfwb://welcome", 1024.0, 768.0);
+    let mut shell = BrowserShell::new("uranium://welcome", 1024.0, 768.0);
     shell.active_mut().doc = PageDocument::render_page(html, "", 1024.0, 666.0);
 
     let find_line1_y = |sh: &BrowserShell| {
@@ -296,7 +296,7 @@ fn inner_scroll_absorbs_wheel_before_outer_page_and_chains_at_limit() {
 
 #[test]
 fn zoom_scales_display_commands_and_relayouts_viewport() {
-    let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
     let base_max_font = shell
         .build_frame_commands()
         .iter()
@@ -327,7 +327,7 @@ fn zoom_scales_display_commands_and_relayouts_viewport() {
 
 #[test]
 fn devtools_f12_toggle_tabs_and_highlight_overlay() {
-    let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
     assert!(!shell.devtools.open);
     shell.handle_key_action(KeyAction::ToggleDevTools);
     assert!(shell.devtools.open);
@@ -354,7 +354,7 @@ fn devtools_f12_toggle_tabs_and_highlight_overlay() {
 
 #[test]
 fn context_menu_inspect_copy_and_escape() {
-    let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
     let action = shell.handle_right_click(260.0, CHROME_TOP_HEIGHT + 160.0);
     assert_eq!(action, ShellAction::Redraw);
     let menu = shell.context_menu.clone().expect("context menu open");
@@ -379,7 +379,7 @@ fn context_menu_inspect_copy_and_escape() {
 
 #[test]
 fn bookmarks_bar_view_source_focus_and_session_storage_unit() {
-    let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
     assert!(!shell.show_bookmarks_bar);
     assert_eq!(shell.page_viewport_rect().y, CHROME_TOP_HEIGHT);
 
@@ -398,15 +398,15 @@ fn bookmarks_bar_view_source_focus_and_session_storage_unit() {
     let bar_items = shell.compute_bookmarks_bar_items();
     let lab_item = bar_items
         .iter()
-        .find(|i| i.url == "twfwb://lab")
-        .expect("default bookmarks bar includes twfwb://lab");
+        .find(|i| i.url == "uranium://lab")
+        .expect("default bookmarks bar includes uranium://lab");
     shell.handle_click(lab_item.rect.x + 8.0, lab_item.rect.y + 6.0);
-    assert_eq!(shell.active().url, "twfwb://lab");
+    assert_eq!(shell.active().url, "uranium://lab");
 
     // Ctrl+U opens line-numbered view-source tab.
     shell.handle_key_action(KeyAction::ViewSource);
     assert_eq!(shell.tabs.len(), 2);
-    assert_eq!(shell.active().url, "view-source:twfwb://lab");
+    assert_eq!(shell.active().url, "view-source:uranium://lab");
     let vs_texts: Vec<String> = shell
         .build_frame_commands()
         .into_iter()
@@ -418,18 +418,18 @@ fn bookmarks_bar_view_source_focus_and_session_storage_unit() {
     assert!(vs_texts.iter().any(|t| t.contains("Page Source:")));
 
     // Per-tab session storage isolation + close cleanup.
-    shell.set_session_storage("twfwb://lab", "token", "tab2_secret");
+    shell.set_session_storage("uranium://lab", "token", "tab2_secret");
     assert_eq!(
-        shell.get_session_storage("twfwb://lab", "token"),
+        shell.get_session_storage("uranium://lab", "token"),
         Some("tab2_secret")
     );
     shell.switch_tab(0);
-    assert_eq!(shell.get_session_storage("twfwb://lab", "token"), None);
+    assert_eq!(shell.get_session_storage("uranium://lab", "token"), None);
     shell.close_tab(1);
     assert_eq!(shell.tabs.len(), 1);
 
-    // Tab focus traversal across interactive links on twfwb://welcome.
-    shell.navigate("twfwb://welcome");
+    // Tab focus traversal across interactive links on uranium://welcome.
+    shell.navigate("uranium://welcome");
     assert_eq!(
         shell.handle_key_action(KeyAction::FocusNext),
         ShellAction::Redraw
@@ -458,7 +458,7 @@ fn bookmarks_bar_view_source_focus_and_session_storage_unit() {
 
 #[test]
 fn fixed_focus_does_not_yank_scroll_and_stale_download_event_preserves_state() {
-    let mut shell = BrowserShell::new("twfwb://welcome", 1024.0, 768.0);
+    let mut shell = BrowserShell::new("uranium://welcome", 1024.0, 768.0);
     let (cw, ch) = shell.layout_dimensions_for(1.0);
     shell.tabs[0].doc = PageDocument::render_page(
         r##"<!DOCTYPE html><html><body>

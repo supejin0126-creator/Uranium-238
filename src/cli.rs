@@ -2,10 +2,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use twfwb::engine::{DisplayCommand, PageDocument, TextMeasurer};
-use twfwb::font::{FontAtlas, GlyphQuad};
-use twfwb::net;
-use twfwb::storage::BrowserStorage;
+use uranium_238::engine::{DisplayCommand, PageDocument, TextMeasurer};
+use uranium_238::font::{FontAtlas, GlyphQuad};
+use uranium_238::net;
+use uranium_238::storage::BrowserStorage;
 
 pub fn run_headless_bench(args: &[String]) -> i32 {
     let custom_iters: Option<usize> = args
@@ -22,15 +22,15 @@ pub fn run_headless_bench(args: &[String]) -> i32 {
     let targets: Vec<(&str, usize)> = match custom_url {
         Some(u) => vec![(u, custom_iters.unwrap_or(50))],
         None => vec![
-            ("twfwb://welcome", custom_iters.unwrap_or(50)),
-            ("twfwb://bench", custom_iters.unwrap_or(50)),
-            ("twfwb://arch", custom_iters.unwrap_or(50)),
-            ("twfwb://bench-100k", custom_iters.unwrap_or(5)),
-            ("twfwb://bench-1m", custom_iters.unwrap_or(1)),
+            ("uranium://welcome", custom_iters.unwrap_or(50)),
+            ("uranium://bench", custom_iters.unwrap_or(50)),
+            ("uranium://arch", custom_iters.unwrap_or(50)),
+            ("uranium://bench-100k", custom_iters.unwrap_or(5)),
+            ("uranium://bench-1m", custom_iters.unwrap_or(1)),
         ],
     };
 
-    println!("=== tWFWB Headless Engine Benchmark (1280x800) ===");
+    println!("=== Uranium-238 Headless Engine Benchmark (1280x800) ===");
 
     let mut font_atlas = FontAtlas::new();
     let mut glyph_scratch = Vec::with_capacity(512);
@@ -52,10 +52,10 @@ pub fn run_bench_100k(args: &[String]) -> i32 {
         .unwrap_or(5)
         .max(1);
 
-    println!("=== tWFWB ~100,000 Diverse DOM Node Benchmark ({iters} iterations, 1280x800) ===");
+    println!("=== Uranium-238 ~100,000 Diverse DOM Node Benchmark ({iters} iterations, 1280x800) ===");
     let mut font_atlas = FontAtlas::new();
     let mut glyph_scratch = Vec::with_capacity(4096);
-    match benchmark_target("twfwb://bench-100k", iters, &mut font_atlas, &mut glyph_scratch) {
+    match benchmark_target("uranium://bench-100k", iters, &mut font_atlas, &mut glyph_scratch) {
         Ok(()) => 0,
         Err(code) => code,
     }
@@ -69,10 +69,10 @@ pub fn run_bench_1m(args: &[String]) -> i32 {
         .unwrap_or(2)
         .max(1);
 
-    println!("=== tWFWB ~1,000,000 Diverse DOM Node Benchmark ({iters} iterations, 1280x800) ===");
+    println!("=== Uranium-238 ~1,000,000 Diverse DOM Node Benchmark ({iters} iterations, 1280x800) ===");
     let mut font_atlas = FontAtlas::new();
     let mut glyph_scratch = Vec::with_capacity(4096);
-    match benchmark_target("twfwb://bench-1m", iters, &mut font_atlas, &mut glyph_scratch) {
+    match benchmark_target("uranium://bench-1m", iters, &mut font_atlas, &mut glyph_scratch) {
         Ok(()) => 0,
         Err(code) => code,
     }
@@ -241,22 +241,22 @@ fn shape_text_commands(
 
 pub fn run_dump_layout(raw_url: &str) -> i32 {
     let normalized = net::normalize_url(raw_url);
-    let (url, html, fetch_us, bytes) = if normalized.eq_ignore_ascii_case("twfwb://bookmarks") {
+    let (url, html, fetch_us, bytes) = if normalized.eq_ignore_ascii_case("uranium://bookmarks") {
         let store = BrowserStorage::open_default();
         let html = store.render_bookmarks_html();
         let len = html.len();
         (normalized, html, 0, len)
-    } else if normalized.eq_ignore_ascii_case("twfwb://history") {
+    } else if normalized.eq_ignore_ascii_case("uranium://history") {
         let store = BrowserStorage::open_default();
         let html = store.render_history_html();
         let len = html.len();
         (normalized, html, 0, len)
-    } else if normalized.eq_ignore_ascii_case("twfwb://downloads") {
+    } else if normalized.eq_ignore_ascii_case("uranium://downloads") {
         let store = BrowserStorage::open_default();
         let html = store.render_downloads_html();
         let len = html.len();
         (normalized, html, 0, len)
-    } else if normalized.eq_ignore_ascii_case("twfwb://storage") {
+    } else if normalized.eq_ignore_ascii_case("uranium://storage") {
         let store = BrowserStorage::open_default();
         let html = store.render_storage_html();
         let len = html.len();

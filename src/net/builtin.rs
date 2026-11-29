@@ -17,7 +17,7 @@ pub fn render_error_page(url: &str, error: &str) -> String {
         r#"<!DOCTYPE html>
 <html>
 <head>
-  <title>Load Error - tWFWB</title>
+  <title>Load Error - Uranium-238</title>
   <style>
     body {{ background-color: #0f172a; color: #e2e8f0; margin: 0; padding: 32px; font-size: 15px; }}
     .card {{ background-color: #1e293b; border: 1px solid #ef4444; border-radius: 10px; padding: 24px; max-width: 760px; }}
@@ -34,9 +34,9 @@ pub fn render_error_page(url: &str, error: &str) -> String {
     <div class="url">{safe_url}</div>
     <div class="msg">{safe_err}</div>
     <div class="nav">
-      <a href="twfwb://welcome">홈으로 (Welcome)</a>
-      <a href="twfwb://bench">벤치마크 (Bench)</a>
-      <a href="twfwb://arch">아키텍처 (Arch)</a>
+      <a href="uranium://welcome">홈으로 (Welcome)</a>
+      <a href="uranium://bench">벤치마크 (Bench)</a>
+      <a href="uranium://arch">아키텍처 (Arch)</a>
     </div>
   </div>
 </body>
@@ -133,7 +133,7 @@ fn build_bench_html() -> String {
             r#"<div class="bench-row">
   <span class="pill" style="background-color: {accent};">ITEM #{i:02}</span>
   <span class="label">아레나 노드 &amp; Flexbox 스트레스 테스트 항목 {i} — Fast UTF-8 &amp; 한글/English Glyph Packing</span>
-  <a class="row-link" href="twfwb://arch">세부 구조 보기</a>
+  <a class="row-link" href="uranium://arch">세부 구조 보기</a>
 </div>
 "#
         ));
@@ -143,7 +143,7 @@ fn build_bench_html() -> String {
         r#"<!DOCTYPE html>
 <html>
 <head>
-  <title>tWFWB Benchmark — 마이크로초 파이프라인 스트레스 테스트</title>
+  <title>Uranium-238 Benchmark — 마이크로초 파이프라인 스트레스 테스트</title>
   <style>
     :root {{ --bg: #0b1120; --surface: #111c33; --border: #1e293b; }}
     body {{ background-color: var(--bg); color: #e2e8f0; margin: 0; padding: 24px; font-size: 14px; }}
@@ -171,11 +171,11 @@ fn build_bench_html() -> String {
 </head>
 <body>
   <div class="header">
-    <h1>tWFWB Benchmark Suite (48 Structured Rows / 240+ DOM Nodes)</h1>
+    <h1>Uranium-238 Benchmark Suite (48 Structured Rows / 240+ DOM Nodes)</h1>
     <p>하단 상태바의 HTML / CSS / Style / Layout / DisplayList / GPU 마이크로초(us) 계측 수치를 확인하세요.</p>
     <div class="nav">
-      <a href="twfwb://welcome">홈으로 (Welcome)</a>
-      <a href="twfwb://arch">아키텍처 (Architecture)</a>
+      <a href="uranium://welcome">홈으로 (Welcome)</a>
+      <a href="uranium://arch">아키텍처 (Architecture)</a>
     </div>
   </div>
   {cards}
@@ -187,7 +187,7 @@ fn build_bench_html() -> String {
 const BUILTIN_ARCH_HTML: &str = r#"<!DOCTYPE html>
 <html>
 <head>
-  <title>tWFWB Architecture — 엔진 &amp; GPU 파이프라인</title>
+  <title>Uranium-238 Architecture — 엔진 &amp; GPU 파이프라인</title>
   <style>
     :root { --bg: #0b1120; --surface: #111c33; --border: #334155; --accent: #c4b5fd; }
     body { background-color: var(--bg); color: #e2e8f0; margin: 0; padding: 28px; font-size: 15px; }
@@ -205,14 +205,14 @@ const BUILTIN_ARCH_HTML: &str = r#"<!DOCTYPE html>
 <body>
   <div class="top">
     <div class="top-head">
-      <img src="twfwb://logo.png" width="44" height="44" alt="tWFWB" />
-      <h1>tWFWB 7-Stage Pipeline Architecture</h1>
+      <img src="uranium://logo.png" width="44" height="44" alt="Uranium-238" />
+      <h1>Uranium-238 7-Stage Pipeline Architecture</h1>
     </div>
     <p>모든 단계가 단일 바이너리 안에서 Zero-Copy / Arena / GPU Instancing / Async Worker Pool 철학으로 동작합니다.</p>
     <div class="nav">
-      <a href="twfwb://welcome">홈으로 (Welcome)</a>
-      <a href="twfwb://bench">벤치마크 (Benchmark)</a>
-      <a href="twfwb://bookmarks">북마크</a>
+      <a href="uranium://welcome">홈으로 (Welcome)</a>
+      <a href="uranium://bench">벤치마크 (Benchmark)</a>
+      <a href="uranium://bookmarks">북마크</a>
     </div>
   </div>
 
@@ -221,7 +221,7 @@ const BUILTIN_ARCH_HTML: &str = r#"<!DOCTYPE html>
       <tr><th>Stage</th><th>Module</th><th>Responsibility</th></tr>
     </thead>
     <tbody>
-      <tr><td>Stage 1 · Network Pool</td><td>src/net/</td><td>twfwb://, file://, gzip HTTP/S, NetWorkerPool 병렬 CSS/이미지 로딩</td></tr>
+      <tr><td>Stage 1 · Network Pool</td><td>src/net/</td><td>uranium://, file://, gzip HTTP/S, NetWorkerPool 병렬 CSS/이미지 로딩</td></tr>
       <tr><td>Stage 2 · HTML5 &amp; Arena DOM</td><td>src/engine/html.rs, arena.rs, dom.rs</td><td>단일 패스 HTML5 토크나이저, 연속 Vec 아레나 DOM, 깊이 제한</td></tr>
       <tr><td>Stage 3 · CSS3 &amp; Cascade</td><td>src/engine/css/, style/</td><td>CSS --var 변수, @media 뷰포트 평가, :hover/:focus, 명시도 캐스케이드</td></tr>
       <tr><td>Stage 4 · Layout Engine</td><td>src/engine/layout/</td><td>Block, Inline(한글 줄바꿈), Flex, Table, Relative/Absolute/Fixed, Form</td></tr>

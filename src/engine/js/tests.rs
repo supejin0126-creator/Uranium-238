@@ -16,7 +16,7 @@ fn js_language_closures_arrays_json_math_and_step_limit() {
             .filter(n => n % 2 === 1)
             .map(n => add10(n))
             .join("-");
-        const obj = JSON.parse('{"name":"tWFWB","fast":true,"score":99}');
+        const obj = JSON.parse('{"name":"Uranium-238","fast":true,"score":99}');
         const summary = `${obj.name}:${transformed}:${Math.max(4, 9)}:${typeof add10}:${null ?? "fallback"}`;
         document.getElementById("out").textContent = summary;
         console.log("computed", summary);
@@ -26,13 +26,13 @@ fn js_language_closures_arrays_json_math_and_step_limit() {
     let mut doc = PageDocument::render_page(html, "", 800.0, 600.0);
     assert!(doc.display_list().iter().any(|c| matches!(
         c,
-        DisplayCommand::Text { text, .. } if text == "tWFWB:12-14-16:9:function:fallback"
+        DisplayCommand::Text { text, .. } if text == "Uranium-238:12-14-16:9:function:fallback"
     )));
     assert_eq!(doc.console_logs().len(), 2);
     assert_eq!(doc.console_logs()[0].level, ConsoleLevel::Log);
     assert!(doc.console_logs()[0]
         .message
-        .contains("tWFWB:12-14-16:9:function:fallback"));
+        .contains("Uranium-238:12-14-16:9:function:fallback"));
     assert_eq!(doc.console_logs()[1].level, ConsoleLevel::Warn);
 
     // Infinite loop halts safely at MAX_JS_STEPS without hanging
@@ -167,7 +167,7 @@ fn js_event_dispatch_bubbling_prevent_default_and_download_attr() {
             <button id="btn">ClickMe</button>
             <a id="dl" href="https://example.com/archive.zip" download="pkg.zip"><span id="dl-span">Download</span></a>
         </div>
-        <form id="frm" action="twfwb://search">
+        <form id="frm" action="uranium://search">
             <input id="q" name="q" value="rust" />
             <button id="sub" type="submit">Go</button>
         </form>

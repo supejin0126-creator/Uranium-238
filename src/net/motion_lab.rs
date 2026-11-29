@@ -1,7 +1,7 @@
 pub(super) const BUILTIN_MOTION_LAB_HTML: &str = r##"<!DOCTYPE html>
 <html>
 <head>
-  <title>tWFWB Motion Lab — CSS transform, transition, @keyframes &amp; position: sticky</title>
+  <title>Uranium-238 Motion Lab — CSS transform, transition, @keyframes &amp; position: sticky</title>
   <style>
     :root {
       --bg: #0b1120;
@@ -197,13 +197,13 @@ pub(super) const BUILTIN_MOTION_LAB_HTML: &str = r##"<!DOCTYPE html>
   </div>
 
   <div class="hero">
-    <h1>tWFWB Motion &amp; 60fps GPU Compositor Lab</h1>
+    <h1>Uranium-238 Motion &amp; 60fps GPU Compositor Lab</h1>
     <p class="sub">Zero-Relayout CSS transform, transition, @keyframes, position: sticky &amp; Smooth 60fps Affine Quad Shader</p>
     <div class="nav">
-      <a href="twfwb://welcome">홈으로 (Welcome)</a>
-      <a href="twfwb://async-lab">비동기 JS 랩 (Async Lab)</a>
-      <a href="twfwb://js-lab">JS 엔진 랩 (JS Lab)</a>
-      <a href="twfwb://lab">CSS 랩 (CSS Lab)</a>
+      <a href="uranium://welcome">홈으로 (Welcome)</a>
+      <a href="uranium://async-lab">비동기 JS 랩 (Async Lab)</a>
+      <a href="uranium://js-lab">JS 엔진 랩 (JS Lab)</a>
+      <a href="uranium://lab">CSS 랩 (CSS Lab)</a>
     </div>
   </div>
 

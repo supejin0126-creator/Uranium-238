@@ -315,7 +315,7 @@ fn js_web_apis_location_url_params_matchmedia_and_document_url() {
                     mq,
                     mq2,
                     ev.type + ":" + ev.detail.ok,
-                    window.navigator.userAgent.indexOf("tWFWB") >= 0
+                    window.navigator.userAgent.indexOf("Uranium-238") >= 0
                 ].join("|");
             });
         </script>

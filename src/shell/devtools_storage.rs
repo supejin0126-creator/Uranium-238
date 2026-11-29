@@ -32,7 +32,7 @@ impl BrowserShell {
         }
         if clear_history_btn.is_some_and(|r| r.contains(x, y)) {
             self.storage.clear_history();
-            if self.active().url.eq_ignore_ascii_case("twfwb://history") {
+            if self.active().url.eq_ignore_ascii_case("uranium://history") {
                 self.reload();
             }
             return Some(ShellAction::Redraw);
@@ -41,7 +41,7 @@ impl BrowserShell {
             let origin = origin_for_url(&self.active().url);
             self.storage.clear_local_origin(&origin);
             self.tabs[self.active_tab].session_storage.remove(&origin);
-            if self.active().url.eq_ignore_ascii_case("twfwb://storage") {
+            if self.active().url.eq_ignore_ascii_case("uranium://storage") {
                 self.reload();
             }
             return Some(ShellAction::Redraw);

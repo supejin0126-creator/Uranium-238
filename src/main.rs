@@ -12,16 +12,16 @@ use winit::event_loop::{ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, WindowBuilder};
 
-use twfwb::font::FontAtlas;
-use twfwb::gpu::GpuRenderer;
-use twfwb::shell::{BrowserShell, KeyAction, ShellAction};
-use twfwb::storage::BrowserStorage;
+use uranium_238::font::FontAtlas;
+use uranium_238::gpu::GpuRenderer;
+use uranium_238::shell::{BrowserShell, KeyAction, ShellAction};
+use uranium_238::storage::BrowserStorage;
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
 
     if args.iter().any(|a| a == "--mcp") {
-        let exit_code = twfwb::mcp::run_stdio_server();
+        let exit_code = uranium_238::mcp::run_stdio_server();
         process::exit(exit_code);
     }
 
@@ -44,7 +44,7 @@ fn main() {
         let url = args
             .get(pos + 1)
             .map(String::as_str)
-            .unwrap_or("twfwb://welcome");
+            .unwrap_or("uranium://welcome");
         let exit_code = cli::run_dump_layout(url);
         process::exit(exit_code);
     }
@@ -55,7 +55,7 @@ fn main() {
         .map(String::as_str);
 
     if let Err(err) = run_gui(initial_url) {
-        eprintln!("tWFWB GUI error: {err}");
+        eprintln!("Uranium-238 GUI error: {err}");
         process::exit(1);
     }
 }
@@ -79,7 +79,7 @@ fn run_gui(initial_url: Option<&str>) -> Result<(), String> {
 
     let window = Arc::new(
         WindowBuilder::new()
-            .with_title("tWFWB — the World Fastest Web Browser")
+            .with_title("Uranium-238")
             .with_inner_size(LogicalSize::new(1280.0, 820.0))
             .build(&event_loop)
             .map_err(|e| format!("Window creation failed: {e}"))?,
@@ -421,7 +421,7 @@ fn run_gui(initial_url: Option<&str>) -> Result<(), String> {
                         shell.mark_gpu_evicted(&evicted);
                     }
 
-                    let desired_title = format!("{} — tWFWB", shell.active().title);
+                    let desired_title = format!("{} — Uranium-238", shell.active().title);
                     if desired_title != last_title {
                         window.set_title(&desired_title);
                         last_title = desired_title;

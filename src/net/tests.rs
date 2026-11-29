@@ -7,20 +7,20 @@ use super::*;
 #[test]
 fn builtin_pages_load_with_metrics() {
     for url in [
-        "twfwb://welcome",
-        "twfwb://bench",
-        "twfwb://arch",
-        "twfwb://lab",
-        "twfwb://async-lab",
-        "twfwb://motion-lab",
-        "twfwb://search?q=bench",
+        "uranium://welcome",
+        "uranium://bench",
+        "uranium://arch",
+        "uranium://lab",
+        "uranium://async-lab",
+        "uranium://motion-lab",
+        "uranium://search?q=bench",
     ] {
         let res = fetch_url(url).expect("built-in page must load");
         assert_eq!(res.status, 200);
         assert!(res.bytes > 200);
         assert!(res.html.contains("<!DOCTYPE html>"));
     }
-    let lab = fetch_url("twfwb://lab").expect("twfwb://lab must load");
+    let lab = fetch_url("uranium://lab").expect("uranium://lab must load");
     assert!(lab.html.contains("repeat(3, 1fr)"));
     assert!(lab.html.contains("calc("));
     assert!(lab.html.contains("linear-gradient("));
@@ -31,7 +31,7 @@ fn builtin_pages_load_with_metrics() {
     assert!(lab.html.contains("type=\"radio\""));
     assert!(lab.html.contains("<select"));
 
-    let search = fetch_url("twfwb://search?q=lab&grid=on&mode=ultra&xss=%3Cscript%3E")
+    let search = fetch_url("uranium://search?q=lab&grid=on&mode=ultra&xss=%3Cscript%3E")
         .expect("search with form params should load");
     assert!(search.html.contains("grid=on"));
     assert!(search.html.contains("mode=ultra"));
@@ -41,7 +41,7 @@ fn builtin_pages_load_with_metrics() {
 
 #[test]
 fn embedded_logo_png_fetches_and_decodes() {
-    let res = fetch_bytes("twfwb://logo.png").expect("logo.png should fetch");
+    let res = fetch_bytes("uranium://logo.png").expect("logo.png should fetch");
     assert_eq!(res.content_type, "image/png");
     let img = decode_image_rgba(&res.bytes).expect("logo.png should decode");
     assert_eq!((img.width, img.height), (64, 64));
@@ -59,7 +59,7 @@ fn decode_image_rejects_oversized_or_corrupt_payloads() {
 
 #[test]
 fn normalize_and_resolve_urls() {
-    assert_eq!(normalize_url(""), "twfwb://welcome");
+    assert_eq!(normalize_url(""), "uranium://welcome");
     assert_eq!(normalize_url("example.com"), "https://example.com");
     assert_eq!(normalize_url("HTTP://Example.COM/a"), "http://Example.COM/a");
     assert_eq!(normalize_url("C:\\temp\\a.html"), "file:///C:/temp/a.html");
@@ -83,27 +83,27 @@ fn normalize_and_resolve_urls() {
         "https://example.com/about"
     );
     assert_eq!(
-        resolve_url("twfwb://welcome", "TWFWB://bench"),
-        "twfwb://bench"
+        resolve_url("uranium://welcome", "uranium://bench"),
+        "uranium://bench"
     );
 }
 
 #[test]
 fn form_get_url_encodes_params() {
     let url = build_form_get_url(
-        "twfwb://welcome",
-        "twfwb://search",
+        "uranium://welcome",
+        "uranium://search",
         &[("q".to_string(), "한글 test&1".to_string())],
     );
-    assert_eq!(url, "twfwb://search?q=%ED%95%9C%EA%B8%80+test%261");
+    assert_eq!(url, "uranium://search?q=%ED%95%9C%EA%B8%80+test%261");
 }
 
 #[test]
 fn fetch_error_paths_and_error_page_escaping() {
-    let missing_builtin = fetch_url("twfwb://does-not-exist");
+    let missing_builtin = fetch_url("uranium://does-not-exist");
     assert!(matches!(missing_builtin, Err(NetError::NotFound(_))));
 
-    let missing_file = fetch_url("file:///C:/__twfwb_nonexistent_test_file_99999__.html");
+    let missing_file = fetch_url("file:///C:/__uranium_nonexistent_test_file_99999__.html");
     assert!(matches!(missing_file, Err(NetError::NotFound(_))));
 
     let err_html = render_error_page("https://bad.example/<script>", "err & \"quote\"");
@@ -114,7 +114,7 @@ fn fetch_error_paths_and_error_page_escaping() {
 #[test]
 fn file_scheme_reads_local_file_and_strips_fragment_query() {
     let mut path = std::env::temp_dir();
-    path.push("twfwb_net_test_sample.html");
+    path.push("uranium_net_test_sample.html");
     fs::write(&path, "<html><title>Test</title><body>안녕</body></html>").unwrap();
     let url = format!(
         "file:///{}?v=1#section",
@@ -133,7 +133,7 @@ fn cross_scheme_link_and_subresource_policy() {
     ));
     assert!(!is_link_navigation_allowed(
         "http://example.com",
-        "twfwb://bench"
+        "uranium://bench"
     ));
     assert!(!is_subresource_allowed(
         "https://example.com/page.html",
@@ -141,11 +141,11 @@ fn cross_scheme_link_and_subresource_policy() {
     ));
     assert!(!is_subresource_allowed(
         "http://example.com/page.html",
-        "twfwb://logo.png"
+        "uranium://logo.png"
     ));
     assert!(is_subresource_allowed(
-        "twfwb://welcome",
-        "twfwb://logo.png"
+        "uranium://welcome",
+        "uranium://logo.png"
     ));
     assert!(is_link_navigation_allowed(
         "https://example.com",
@@ -162,7 +162,7 @@ fn post_form_blocks_non_http_schemes_and_encodes_body() {
         ]),
         "user=a+b&pw=1%262"
     );
-    let err = post_form_url("twfwb://search", &[("q".to_string(), "secret".to_string())]);
+    let err = post_form_url("uranium://search", &[("q".to_string(), "secret".to_string())]);
     assert!(matches!(err, Err(NetError::Blocked(_))));
     let err_file = post_form_url(
         "file:///C:/test.html",
@@ -174,13 +174,13 @@ fn post_form_blocks_non_http_schemes_and_encodes_body() {
 #[test]
 fn net_worker_pool_loads_page_and_image_nonblocking() {
     let pool = NetWorkerPool::new(2, None);
-    pool.submit_page_load(1, 1, "twfwb://welcome".to_string(), true);
+    pool.submit_page_load(1, 1, "uranium://welcome".to_string(), true);
     pool.submit_image_load(
         1,
         1,
-        "twfwb://welcome".to_string(),
-        "twfwb://logo.png".to_string(),
-        "twfwb://logo.png".to_string(),
+        "uranium://welcome".to_string(),
+        "uranium://logo.png".to_string(),
+        "uranium://logo.png".to_string(),
     );
 
     let mut got_page = false;
@@ -192,12 +192,12 @@ fn net_worker_pool_loads_page_and_image_nonblocking() {
                 NetEvent::PageLoaded {
                     final_url, status, ..
                 } => {
-                    assert_eq!(final_url, "twfwb://welcome");
+                    assert_eq!(final_url, "uranium://welcome");
                     assert_eq!(status, 200);
                     got_page = true;
                 }
                 NetEvent::ImageLoaded { src, result, .. } => {
-                    assert_eq!(src, "twfwb://logo.png");
+                    assert_eq!(src, "uranium://logo.png");
                     let img = result.expect("logo.png decode in pool");
                     assert_eq!((img.width, img.height), (64, 64));
                     got_img = true;
@@ -222,14 +222,14 @@ fn net_worker_pool_loads_page_and_image_nonblocking() {
 
 #[test]
 fn builtin_bench_100k_generates_diverse_bounded_html() {
-    let res = fetch_url("twfwb://bench-100k").expect("bench-100k must build");
+    let res = fetch_url("uranium://bench-100k").expect("bench-100k must build");
     assert_eq!(res.status, 200);
     assert!(res.bytes > 200_000 && res.bytes < MAX_BODY_BYTES);
     assert!(res.html.contains("grid-template-columns: repeat(4, 1fr)"));
     assert!(res.html.contains("<svg"));
     assert!(res.html.contains("<table>"));
 
-    let res1m = fetch_url("twfwb://bench-1m").expect("bench-1m must build");
+    let res1m = fetch_url("uranium://bench-1m").expect("bench-1m must build");
     assert_eq!(res1m.status, 200);
     assert!(res1m.bytes > 10_000_000);
     assert!(res1m.html.contains("Section 5210"));
@@ -255,10 +255,10 @@ fn charset_decoding_handles_euc_kr_header_meta_css_and_bom() {
 
     // UTF-16LE BOM takes precedence over header/meta.
     let mut utf16 = vec![0xFFu8, 0xFE];
-    for unit in "<title>tWFWB</title>".encode_utf16() {
+    for unit in "<title>Uranium-238</title>".encode_utf16() {
         utf16.extend_from_slice(&unit.to_le_bytes());
     }
-    assert_eq!(decode_html_bytes(&utf16, "text/html; charset=utf-8"), "<title>tWFWB</title>");
+    assert_eq!(decode_html_bytes(&utf16, "text/html; charset=utf-8"), "<title>Uranium-238</title>");
 }
 
 #[test]
@@ -315,8 +315,8 @@ fn view_source_normalization_and_download_mime_detection() {
         "view-source:https://example.com/path"
     );
     assert_eq!(
-        normalize_url("view-source:twfwb://welcome"),
-        "view-source:twfwb://welcome"
+        normalize_url("view-source:uranium://welcome"),
+        "view-source:uranium://welcome"
     );
     assert!(looks_like_download(
         "text/plain",
@@ -329,7 +329,7 @@ fn view_source_normalization_and_download_mime_detection() {
 #[test]
 fn js_fetch_and_external_script_policy_respect_schemes_and_limits() {
     let srcs = vec![
-        "twfwb://async-helper.js".to_string(),
+        "uranium://async-helper.js".to_string(),
         "file:///C:/Windows/win.ini".to_string(),
     ];
     let (scripts, logs) = fetch_external_scripts_logged(7, "https://example.com/", &srcs, None);
@@ -339,30 +339,30 @@ fn js_fetch_and_external_script_policy_respect_schemes_and_limits() {
 
     let (tw_scripts, tw_logs) = fetch_external_scripts_logged(
         7,
-        "twfwb://async-lab",
-        &["twfwb://async-helper.js".to_string()],
+        "uranium://async-lab",
+        &["uranium://async-helper.js".to_string()],
         None,
     );
-    assert!(tw_scripts.contains_key("twfwb://async-helper.js"));
+    assert!(tw_scripts.contains_key("uranium://async-helper.js"));
     assert!(tw_logs.iter().any(|l| l.kind == "script" && l.status == 200));
 
     let req = crate::engine::JsFetchRequest {
         request_id: 42,
-        url: "twfwb://api/stats.json".to_string(),
+        url: "uranium://api/stats.json".to_string(),
         method: "GET".to_string(),
         headers: Vec::new(),
         body: None,
     };
-    let (resp, log) = execute_js_fetch(7, "twfwb://async-lab", &req, None);
+    let (resp, log) = execute_js_fetch(7, "uranium://async-lab", &req, None);
     assert!(resp.ok);
     assert_eq!(resp.status, 200);
     assert_eq!(log.kind, "fetch");
     let body = resp.body.expect("builtin stats json body");
-    assert!(body.contains("tWFWB Async Rust JS VM"));
+    assert!(body.contains("Uranium-238 Async Rust JS VM"));
 
     let bad_req = crate::engine::JsFetchRequest {
         request_id: 43,
-        url: "twfwb://api/stats.json".to_string(),
+        url: "uranium://api/stats.json".to_string(),
         method: "GET".to_string(),
         headers: Vec::new(),
         body: None,

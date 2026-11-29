@@ -3,11 +3,11 @@ use std::net::TcpListener;
 use std::thread;
 
 use encoding_rs::EUC_KR;
-use twfwb::engine::DisplayCommand;
-use twfwb::font::FontAtlas;
-use twfwb::gpu::{BatchBuffer, ViewportMetrics};
-use twfwb::shell::{BrowserShell, KeyAction};
-use twfwb::storage::BrowserStorage;
+use uranium_238::engine::DisplayCommand;
+use uranium_238::font::FontAtlas;
+use uranium_238::gpu::{BatchBuffer, ViewportMetrics};
+use uranium_238::shell::{BrowserShell, KeyAction};
+use uranium_238::storage::BrowserStorage;
 
 #[test]
 fn real_world_korean_euc_kr_portal_ellipsis_opacity_rounded_clip_and_redirect_cookie() {
@@ -161,8 +161,8 @@ fn real_world_docs_and_wikipedia_semantic_layout_fixed_devtools_pre_and_italic()
 </body>
 </html>"##;
 
-    let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
-    shell.active_mut().doc = twfwb::engine::PageDocument::render_page(docs_html, "", 1280.0, 698.0);
+    let mut shell = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
+    shell.active_mut().doc = uranium_238::engine::PageDocument::render_page(docs_html, "", 1280.0, 698.0);
     shell.handle_key_action(KeyAction::ToggleDevTools);
 
     let nav_id = shell
@@ -202,7 +202,7 @@ fn real_world_docs_and_wikipedia_semantic_layout_fixed_devtools_pre_and_italic()
     };
     let y_scrolled = find_border_y(&shell.build_frame_commands()).expect("highlight border drawn");
     assert!(
-        (y_scrolled - twfwb::shell::CHROME_TOP_HEIGHT).abs() < 4.0,
+        (y_scrolled - uranium_238::shell::CHROME_TOP_HEIGHT).abs() < 4.0,
         "fixed node highlight y={y_scrolled} must stay pinned at CHROME_TOP_HEIGHT despite scroll_y"
     );
 

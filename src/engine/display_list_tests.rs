@@ -14,7 +14,7 @@ fn emits_clip_border_solid_and_text_commands() {
       </style>
       <body>
         <div class="card">
-          <div class="accent"><a href="twfwb://bench">Benchmark</a></div>
+          <div class="accent"><a href="uranium://bench">Benchmark</a></div>
         </div>
       </body>
     </html>"#;
@@ -56,7 +56,7 @@ fn emits_image_fixed_layer_and_z_index_paint_order() {
         <div class="fixed-hdr">Bar</div>
         <div class="front">Front</div>
         <div class="back">Back</div>
-        <img src="twfwb://logo.png" width="48" height="48" style="border-radius: 6px;" />
+        <img src="uranium://logo.png" width="48" height="48" style="border-radius: 6px;" />
       </body>
     </html>"#;
     let dom = parse_html(html);
@@ -68,7 +68,7 @@ fn emits_image_fixed_layer_and_z_index_paint_order() {
     assert!(cmds.iter().any(|c| matches!(
         c,
         DisplayCommand::Image { src, border_radius, .. }
-            if src == "twfwb://logo.png" && (*border_radius - 6.0).abs() < 0.01
+            if src == "uranium://logo.png" && (*border_radius - 6.0).abs() < 0.01
     )));
     assert!(cmds.iter().any(|c| matches!(c, DisplayCommand::PushFixed)));
     assert!(cmds.iter().any(|c| matches!(c, DisplayCommand::PopFixed)));

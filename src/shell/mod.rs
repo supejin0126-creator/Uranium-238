@@ -261,14 +261,14 @@ impl BrowserShell {
         let vw = viewport_w.max(320.0);
         let vh = viewport_h.max(240.0);
         let (cw, ch) = Self::content_dimensions(vw, vh);
-        let first_tab = TabState::new_empty(1, "twfwb://welcome", cw, ch);
+        let first_tab = TabState::new_empty(1, "uranium://welcome", cw, ch);
 
         Self {
             tabs: vec![first_tab],
             active_tab: 0,
             viewport_w: vw,
             viewport_h: vh,
-            address_input: "twfwb://welcome".to_string(),
+            address_input: "uranium://welcome".to_string(),
             address_focused: false,
             address_selected_all: false,
             cursor_byte_idx: 0,
@@ -507,11 +507,11 @@ impl BrowserShell {
             return;
         }
         if self.tabs.len() == 1 {
-            if !self.tabs[0].url.eq_ignore_ascii_case("twfwb://welcome") {
+            if !self.tabs[0].url.eq_ignore_ascii_case("uranium://welcome") {
                 let snap = self.tabs[0].clone_snapshot();
                 self.push_closed_tab_snapshot_raw(snap);
             }
-            self.navigate_or_async("twfwb://welcome");
+            self.navigate_or_async("uranium://welcome");
             return;
         }
         let closing = &self.tabs[idx];

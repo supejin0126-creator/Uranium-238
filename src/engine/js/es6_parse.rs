@@ -535,7 +535,7 @@ pub(super) fn desugar_pattern_decls(
                 rest_args.push(Expr::Ident(tmp));
                 rest_args.extend(excluded);
                 let rest_expr = Expr::Call {
-                    callee: Box::new(Expr::Ident("__twfwb_obj_rest".to_owned())),
+                    callee: Box::new(Expr::Ident("__uranium_obj_rest".to_owned())),
                     args: rest_args,
                 };
                 desugar_pattern_decls(*rest_pat, rest_expr, out, tmp_seq);

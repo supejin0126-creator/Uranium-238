@@ -435,23 +435,23 @@ mod tests {
     #[test]
     fn parses_html5_with_entities_void_and_korean() {
         let html = r#"<!DOCTYPE html><html><head>
-            <title>tWFWB 테스트 &amp; Demo</title>
+            <title>Uranium-238 테스트 &amp; Demo</title>
             <style>h1 { color: #ff0000; } /* </div> inside style */</style>
           </head><body>
             <h1 id="title" class="hero main">안녕하세요!</h1>
             <p>First para<br>Second line &lt;tag&gt; &#xAC00;
             <p>Unclosed paragraph auto-closes
-            <div><a href="twfwb://bench" data-fast>Click</a></div>
+            <div><a href="uranium://bench" data-fast>Click</a></div>
           </body></html>"#;
         let dom = parse_html(html);
-        assert_eq!(dom.extract_title(), "tWFWB 테스트 & Demo");
+        assert_eq!(dom.extract_title(), "Uranium-238 테스트 & Demo");
         assert!(dom.extract_styles().contains("color: #ff0000"));
         let h1 = dom.find_by_id("title").unwrap();
         assert_eq!(dom.collect_text(h1), "안녕하세요!");
         assert!(dom.node(h1).as_element().unwrap().has_class("hero"));
         let a = dom.find_first_tag(dom.root, "a").unwrap();
         let a_el = dom.node(a).as_element().unwrap();
-        assert_eq!(a_el.attr("href"), Some("twfwb://bench"));
+        assert_eq!(a_el.attr("href"), Some("uranium://bench"));
         assert_eq!(a_el.attr("data-fast"), Some(""));
     }
 
@@ -467,7 +467,7 @@ mod tests {
 
     #[test]
     fn caps_deep_dom_nesting_and_keeps_first_duplicate_attr() {
-        let dup_html = r#"<a id="first" id="second" href="twfwb://welcome">OK</a>"#;
+        let dup_html = r#"<a id="first" id="second" href="uranium://welcome">OK</a>"#;
         let dup_dom = parse_html(dup_html);
         let a = dup_dom.find_by_id("first").expect("first id kept");
         assert!(dup_dom.find_by_id("second").is_none());

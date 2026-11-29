@@ -4,18 +4,18 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::thread;
 
-use twfwb::engine::DisplayCommand;
-use twfwb::net::normalize_url;
-use twfwb::shell::{
+use uranium_238::engine::DisplayCommand;
+use uranium_238::net::normalize_url;
+use uranium_238::shell::{
     BrowserShell, DevToolsTab, KeyAction, ShellAction, BOOKMARK_BAR_HEIGHT, CHROME_TOP_HEIGHT,
 };
-use twfwb::storage::{origin_for_url, BrowserStorage, DownloadStatus};
+use uranium_238::storage::{origin_for_url, BrowserStorage, DownloadStatus};
 
 struct TempDirGuard(PathBuf);
 
 impl TempDirGuard {
     fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("twfwb_{name}_{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("uranium_{name}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).expect("create temp dir");
         Self(path)
@@ -138,30 +138,30 @@ fn local_and_session_storage_origin_scoping_persistence_and_devtools_clear() {
         Some("light")
     );
 
-    // Verify disk persistence on reopen + twfwb://storage rendering.
+    // Verify disk persistence on reopen + uranium://storage rendering.
     drop(shell);
     let reopened = BrowserStorage::open_in(dir.0.clone());
     assert_eq!(reopened.get_local("https://alpha.example:8443", "theme"), None);
     assert_eq!(reopened.get_local("https://beta.example", "theme"), Some("light"));
 
-    let shell2 = BrowserShell::with_storage("twfwb://storage", 1280.0, 800.0, reopened);
+    let shell2 = BrowserShell::with_storage("uranium://storage", 1280.0, 800.0, reopened);
     let has_beta = shell2.build_frame_commands().into_iter().any(|c| match c {
         DisplayCommand::Text { text, .. } => text.contains("https://beta.example"),
         _ => false,
     });
-    assert!(has_beta, "twfwb://storage should display persisted origins");
+    assert!(has_beta, "uranium://storage should display persisted origins");
 }
 
 #[test]
 fn bookmarks_bar_toggle_layout_shift_and_pill_navigation() {
-    let mut shell = BrowserShell::new("twfwb://lab", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://lab", 1280.0, 800.0);
     assert!(!shell.show_bookmarks_bar);
     assert_eq!(shell.page_viewport_rect().y, CHROME_TOP_HEIGHT);
 
-    // Bookmark twfwb://lab then go to welcome.
+    // Bookmark uranium://lab then go to welcome.
     assert!(shell.toggle_bookmark_active());
-    shell.navigate("twfwb://welcome");
-    assert_eq!(shell.active().url, "twfwb://welcome");
+    shell.navigate("uranium://welcome");
+    assert_eq!(shell.active().url, "uranium://welcome");
 
     // Ctrl+Shift+B shows Bookmarks Bar and shifts page viewport down.
     assert_eq!(
@@ -174,15 +174,15 @@ fn bookmarks_bar_toggle_layout_shift_and_pill_navigation() {
         CHROME_TOP_HEIGHT + BOOKMARK_BAR_HEIGHT
     );
 
-    // Click rendered pill in bookmarks bar strip to navigate back to twfwb://lab.
+    // Click rendered pill in bookmarks bar strip to navigate back to uranium://lab.
     let (px, py) = find_rendered_text_center(
         &shell,
-        "tWFWB",
+        "Uranium-238",
         CHROME_TOP_HEIGHT,
         CHROME_TOP_HEIGHT + BOOKMARK_BAR_HEIGHT,
     );
     shell.handle_click(px, py);
-    assert_eq!(shell.active().url, "twfwb://lab");
+    assert_eq!(shell.active().url, "uranium://lab");
 
     // Clicking Chrome "Bar" button hides bookmarks bar cleanly.
     let (bx, by) = find_rendered_text_center(&shell, "Bar", 34.0, CHROME_TOP_HEIGHT);
@@ -294,7 +294,7 @@ fn view_source_ctrl_u_and_view_source_scheme() {
     assert!(direct_texts.iter().any(|t| t.contains("SrcDemo")));
 
     // Nested view-source is rejected safely.
-    shell.navigate("view-source:view-source:twfwb://welcome");
+    shell.navigate("view-source:view-source:uranium://welcome");
     let err_texts: Vec<String> = shell
         .build_frame_commands()
         .into_iter()
@@ -386,9 +386,9 @@ fn download_manager_attachment_anchor_download_redirect_policy_and_ui() {
     assert_eq!(shell.storage.downloads()[2].status, DownloadStatus::Failed);
     assert!(shell.storage.downloads()[2].error.is_some());
 
-    // 4. Ctrl+J opens twfwb://downloads showing records + status HUD reflects downloads.
+    // 4. Ctrl+J opens uranium://downloads showing records + status HUD reflects downloads.
     shell.handle_key_action(KeyAction::OpenDownloads);
-    assert_eq!(shell.active().url, "twfwb://downloads");
+    assert_eq!(shell.active().url, "uranium://downloads");
     let dl_texts: Vec<String> = shell
         .build_frame_commands()
         .into_iter()

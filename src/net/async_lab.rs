@@ -1,20 +1,20 @@
-const BUILTIN_ASYNC_HELPER_JS: &str = r##"// Built-in helper script loaded cleanly via <script src="twfwb://async-helper.js">
-window.__twfwbAsyncHelperReady = true;
-window.__twfwbScriptOrder = window.__twfwbScriptOrder || [];
-window.__twfwbScriptOrder.push("sync-ext");
+const BUILTIN_ASYNC_HELPER_JS: &str = r##"// Built-in helper script loaded cleanly via <script src="uranium://async-helper.js">
+window.__uraniumAsyncHelperReady = true;
+window.__uraniumScriptOrder = window.__uraniumScriptOrder || [];
+window.__uraniumScriptOrder.push("sync-ext");
 
 function formatAsyncStat(label, value) {
   return label + ": " + String(value);
 }
 
 function recordOrderStage(stage) {
-  window.__twfwbScriptOrder = window.__twfwbScriptOrder || [];
-  window.__twfwbScriptOrder.push(stage);
+  window.__uraniumScriptOrder = window.__uraniumScriptOrder || [];
+  window.__uraniumScriptOrder.push(stage);
 }
 "##;
 
 fn build_async_stats_json() -> String {
-    r#"{"engine":"tWFWB Async Rust JS VM","version":"0.4","features":["Promise","async/await","fetch","setTimeout","setInterval","requestAnimationFrame"],"targets":{"bench100kMs":68,"bench1mMs":650,"hoverUs":5},"status":"operational"}"#.to_string()
+    r#"{"engine":"Uranium-238 Async Rust JS VM","version":"0.4","features":["Promise","async/await","fetch","setTimeout","setInterval","requestAnimationFrame"],"targets":{"bench100kMs":68,"bench1mMs":650,"hoverUs":5},"status":"operational"}"#.to_string()
 }
 
 pub(super) fn async_lab_resource(key: &str) -> Option<(String, &'static str)> {
@@ -32,7 +32,7 @@ pub(super) fn async_lab_resource(key: &str) -> Option<(String, &'static str)> {
 const BUILTIN_ASYNC_LAB_HTML: &str = r##"<!DOCTYPE html>
 <html>
 <head>
-  <title>tWFWB Async JS Lab — Promise, async/await, fetch(), Timers &amp; &lt;script src&gt;</title>
+  <title>Uranium-238 Async JS Lab — Promise, async/await, fetch(), Timers &amp; &lt;script src&gt;</title>
   <style>
     :root {
       --bg: #0b1120;
@@ -125,18 +125,18 @@ const BUILTIN_ASYNC_LAB_HTML: &str = r##"<!DOCTYPE html>
       min-height: 220px;
     }
   </style>
-  <script src="twfwb://async-helper.js"></script>
+  <script src="uranium://async-helper.js"></script>
 </head>
 <body>
   <div class="hero">
-    <h1>tWFWB Async JavaScript Lab (Promise · async/await · fetch · rAF)</h1>
+    <h1>Uranium-238 Async JavaScript Lab (Promise · async/await · fetch · rAF)</h1>
     <p class="sub">Zero-Crate Async JS Event Loop: Microtasks, Timers, requestAnimationFrame, NetWorkerPool Fetch &amp; Ordered &lt;script src&gt;</p>
     <div class="nav">
-      <a href="twfwb://welcome">홈으로 (Welcome)</a>
-      <a href="twfwb://js-lab">JS 엔진 랩 (JS Lab)</a>
-      <a href="twfwb://motion-lab">모션 랩 (Motion Lab)</a>
-      <a href="twfwb://lab">CSS 랩 (CSS Lab)</a>
-      <a href="twfwb://storage">저장소 (Storage)</a>
+      <a href="uranium://welcome">홈으로 (Welcome)</a>
+      <a href="uranium://js-lab">JS 엔진 랩 (JS Lab)</a>
+      <a href="uranium://motion-lab">모션 랩 (Motion Lab)</a>
+      <a href="uranium://lab">CSS 랩 (CSS Lab)</a>
+      <a href="uranium://storage">저장소 (Storage)</a>
     </div>
   </div>
 
@@ -152,7 +152,7 @@ const BUILTIN_ASYNC_LAB_HTML: &str = r##"<!DOCTYPE html>
       <div class="btn-row">
         <button id="btn-fetch-stats" type="button">Refetch Stats JSON</button>
       </div>
-      <div id="fetch-out" class="out-box">Fetching twfwb://api/stats.json ...</div>
+      <div id="fetch-out" class="out-box">Fetching uranium://api/stats.json ...</div>
     </div>
 
     <div class="card">
@@ -190,13 +190,13 @@ const BUILTIN_ASYNC_LAB_HTML: &str = r##"<!DOCTYPE html>
 
     document.addEventListener("DOMContentLoaded", () => {
       recordOrderStage("dcl");
-      document.getElementById("dcl-out").textContent = "DOMContentLoaded: fired (order=" + window.__twfwbScriptOrder.join(">") + ")";
+      document.getElementById("dcl-out").textContent = "DOMContentLoaded: fired (order=" + window.__uraniumScriptOrder.join(">") + ")";
     });
 
     async function loadStats() {
       const outEl = document.getElementById("fetch-out");
       try {
-        const res = await fetch("twfwb://api/stats.json");
+        const res = await fetch("uranium://api/stats.json");
         const data = await res.json();
         const combined = await Promise.all([
           Promise.resolve(formatAsyncStat("Engine", data.engine)),
@@ -258,7 +258,7 @@ const BUILTIN_ASYNC_LAB_HTML: &str = r##"<!DOCTYPE html>
     });
 
     document.getElementById("script-order-out").textContent =
-      "Helper loaded=" + Boolean(window.__twfwbAsyncHelperReady) + " | Order=" + window.__twfwbScriptOrder.join(">");
+      "Helper loaded=" + Boolean(window.__uraniumAsyncHelperReady) + " | Order=" + window.__uraniumScriptOrder.join(">");
 
     loadStats();
     requestAnimationFrame(stepAnimation);

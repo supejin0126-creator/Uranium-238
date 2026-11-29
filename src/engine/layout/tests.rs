@@ -15,11 +15,11 @@ fn block_flex_korean_wrap_and_hit_test() {
       </style>
       <body>
         <div class="nav">
-          <a href="twfwb://bench">벤치마크</a>
-          <a href="twfwb://arch">아키텍처</a>
+          <a href="uranium://bench">벤치마크</a>
+          <a href="uranium://arch">아키텍처</a>
         </div>
         <div class="card">
-          <p>가장 빠른 웹 브라우저 테스트 문장입니다. <a href="twfwb://welcome">여기</a>를 클릭하세요.</p>
+          <p>가장 빠른 웹 브라우저 테스트 문장입니다. <a href="uranium://welcome">여기</a>를 클릭하세요.</p>
         </div>
       </body>
     </html>"#;
@@ -37,7 +37,7 @@ fn block_flex_korean_wrap_and_hit_test() {
     let hit = hit_test_layout(&dom, &styles, &res.root, r.x + 2.0, r.y + 2.0)
         .expect("hit_test should find link");
     assert_eq!(hit.tag, "a");
-    assert_eq!(hit.href.as_deref(), Some("twfwb://bench"));
+    assert_eq!(hit.href.as_deref(), Some("uranium://bench"));
 }
 
 #[test]
@@ -53,7 +53,7 @@ fn margin_auto_centering_border_box_and_overflow_clip_hit_test() {
       <body>
         <div class="centered">
           <div class="clipped">
-            <a class="tall-link" href="twfwb://welcome">Clipped</a>
+            <a class="tall-link" href="uranium://welcome">Clipped</a>
           </div>
         </div>
       </body>
@@ -123,11 +123,11 @@ fn flex_grow_justify_align_visibility_hidden_and_indefinite_column_pct() {
           <div id="a" class="g1">A</div>
           <div id="b" class="g2">B</div>
         </div>
-        <a id="hidden-link" class="invis" href="twfwb://arch">Hidden</a>
+        <a id="hidden-link" class="invis" href="uranium://arch">Hidden</a>
         <div class="col-auto">
           <div id="pct" class="pct-child">Line</div>
         </div>
-        <p>Inline <a id="plain-link" href="twfwb://welcome">multi word link</a> end</p>
+        <p>Inline <a id="plain-link" href="uranium://welcome">multi word link</a> end</p>
       </body>
     </html>"#;
     let dom = parse_html(html);
@@ -168,12 +168,12 @@ fn table_image_aspect_ratio_fixed_zindex_and_text_search_select() {
         img { width: 100px; }
       </style>
       <body>
-        <div class="fixed-nav"><a id="fx" href="twfwb://welcome">FixedHome</a></div>
+        <div class="fixed-nav"><a id="fx" href="uranium://welcome">FixedHome</a></div>
         <div class="rel">
-          <a id="top-btn" class="abs-top" href="twfwb://bench">Top</a>
-          <a id="bot-btn" class="abs-bot" href="twfwb://arch">Bot</a>
+          <a id="top-btn" class="abs-top" href="uranium://bench">Top</a>
+          <a id="bot-btn" class="abs-bot" href="uranium://arch">Bot</a>
         </div>
-        <img id="pic" src="twfwb://logo.png" />
+        <img id="pic" src="uranium://logo.png" />
         <table style="width: 400px;">
           <thead><tr><th>Col A</th><th>Col B</th></tr></thead>
           <tbody><tr><td>Row1</td><td>한글 셀 테스트</td></tr></tbody>
@@ -184,7 +184,7 @@ fn table_image_aspect_ratio_fixed_zindex_and_text_search_select() {
     let sheet = parse_stylesheet(&dom.extract_styles());
     let styles = resolve_styles(&dom, &sheet);
     let mut sizes = HashMap::new();
-    sizes.insert("twfwb://logo.png".into(), (200, 100));
+    sizes.insert("uranium://logo.png".into(), (200, 100));
     let forms = HashMap::new();
     let res = layout_document_ex(&dom, &styles, 800.0, 600.0, &sizes, &forms, None);
 
@@ -197,11 +197,11 @@ fn table_image_aspect_ratio_fixed_zindex_and_text_search_select() {
     let top_r = find_node_rect(&dom, &res.root, dom.find_by_id("top-btn").unwrap()).unwrap();
     let hit_z = hit_test_viewport(&dom, &styles, &res.root, top_r.x + 15.0, top_r.y + 15.0, 0.0)
         .unwrap();
-    assert_eq!(hit_z.href.as_deref(), Some("twfwb://bench"));
+    assert_eq!(hit_z.href.as_deref(), Some("uranium://bench"));
 
     // Fixed element still hit at viewport (10, 10) even when scrolled down 500px!
     let hit_fx = hit_test_viewport(&dom, &styles, &res.root, 10.0, 10.0, 500.0).unwrap();
-    assert_eq!(hit_fx.href.as_deref(), Some("twfwb://welcome"));
+    assert_eq!(hit_fx.href.as_deref(), Some("uranium://welcome"));
 
     // Table cells laid out horizontally side-by-side
     let tds: Vec<_> = dom.children(dom.find_first_tag(dom.root, "tbody").unwrap()).collect();

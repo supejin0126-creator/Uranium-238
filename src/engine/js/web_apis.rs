@@ -66,8 +66,8 @@ pub fn parse_url_parts(raw: &str, base: Option<&str>) -> UrlParts {
             let host = authority.to_ascii_lowercase();
             let origin = if proto == "http:" || proto == "https:" {
                 format!("{proto}//{host}")
-            } else if proto == "twfwb:" {
-                format!("twfwb://{host}")
+            } else if proto == "uranium:" {
+                format!("uranium://{host}")
             } else {
                 "null".to_owned()
             };
@@ -181,9 +181,9 @@ pub fn make_location_object(url: &str) -> JsValue {
         ("pathname".to_owned(), JsValue::Str(p.pathname)),
         ("search".to_owned(), JsValue::Str(p.search)),
         ("hash".to_owned(), JsValue::Str(p.hash)),
-        ("assign".to_owned(), JsValue::GlobalFn("__twfwb_noop")),
-        ("replace".to_owned(), JsValue::GlobalFn("__twfwb_noop")),
-        ("reload".to_owned(), JsValue::GlobalFn("__twfwb_noop")),
+        ("assign".to_owned(), JsValue::GlobalFn("__uranium_noop")),
+        ("replace".to_owned(), JsValue::GlobalFn("__uranium_noop")),
+        ("reload".to_owned(), JsValue::GlobalFn("__uranium_noop")),
     ];
     JsValue::Object(Rc::new(RefCell::new(pairs)))
 }
@@ -196,7 +196,7 @@ pub fn make_navigator_object() -> JsValue {
     let pairs = vec![
         (
             "userAgent".to_owned(),
-            JsValue::Str("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 tWFWB/1.0".to_owned()),
+            JsValue::Str("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Uranium-238/1.0".to_owned()),
         ),
         ("language".to_owned(), JsValue::Str("ko-KR".to_owned())),
         ("languages".to_owned(), langs),
@@ -212,11 +212,11 @@ pub fn make_history_object() -> JsValue {
     let pairs = vec![
         ("length".to_owned(), JsValue::Number(1.0)),
         ("state".to_owned(), JsValue::Null),
-        ("pushState".to_owned(), JsValue::GlobalFn("__twfwb_noop")),
-        ("replaceState".to_owned(), JsValue::GlobalFn("__twfwb_noop")),
-        ("back".to_owned(), JsValue::GlobalFn("__twfwb_noop")),
-        ("forward".to_owned(), JsValue::GlobalFn("__twfwb_noop")),
-        ("go".to_owned(), JsValue::GlobalFn("__twfwb_noop")),
+        ("pushState".to_owned(), JsValue::GlobalFn("__uranium_noop")),
+        ("replaceState".to_owned(), JsValue::GlobalFn("__uranium_noop")),
+        ("back".to_owned(), JsValue::GlobalFn("__uranium_noop")),
+        ("forward".to_owned(), JsValue::GlobalFn("__uranium_noop")),
+        ("go".to_owned(), JsValue::GlobalFn("__uranium_noop")),
     ];
     JsValue::Object(Rc::new(RefCell::new(pairs)))
 }
@@ -227,10 +227,10 @@ pub fn make_match_media(query: &str, vw: f32, vh: f32) -> JsValue {
         ("matches".to_owned(), JsValue::Bool(matches)),
         ("media".to_owned(), JsValue::Str(query.to_owned())),
         ("onchange".to_owned(), JsValue::Null),
-        ("addEventListener".to_owned(), JsValue::GlobalFn("__twfwb_noop")),
-        ("removeEventListener".to_owned(), JsValue::GlobalFn("__twfwb_noop")),
-        ("addListener".to_owned(), JsValue::GlobalFn("__twfwb_noop")),
-        ("removeListener".to_owned(), JsValue::GlobalFn("__twfwb_noop")),
+        ("addEventListener".to_owned(), JsValue::GlobalFn("__uranium_noop")),
+        ("removeEventListener".to_owned(), JsValue::GlobalFn("__uranium_noop")),
+        ("addListener".to_owned(), JsValue::GlobalFn("__uranium_noop")),
+        ("removeListener".to_owned(), JsValue::GlobalFn("__uranium_noop")),
     ];
     JsValue::Object(Rc::new(RefCell::new(pairs)))
 }

@@ -1,7 +1,7 @@
 pub(super) const BUILTIN_LAB_HTML: &str = r##"<!DOCTYPE html>
 <html>
 <head>
-  <title>tWFWB Phase 3 Lab — Modern CSS, Grid, SVG &amp; Interactive Forms</title>
+  <title>Uranium-238 Phase 3 Lab — Modern CSS, Grid, SVG &amp; Interactive Forms</title>
   <style>
     :root {
       --bg: #0b1120;
@@ -129,12 +129,12 @@ pub(super) const BUILTIN_LAB_HTML: &str = r##"<!DOCTYPE html>
 </head>
 <body>
   <div class="hero" id="lab-hero">
-    <h1>tWFWB Modern CSS Lab — Grid, calc(), SDF Shaders &amp; SVG</h1>
+    <h1>Uranium-238 Modern CSS Lab — Grid, calc(), SDF Shaders &amp; SVG</h1>
     <p>CSS Grid (repeat/fr/span), calc(), GPU linear-gradient + box-shadow, Inline Vector SVG, Inner Overflow Scrolling, Interactive Checkbox / Radio / Select Form Controls.</p>
     <div class="nav">
-      <a href="twfwb://welcome">홈 (Welcome)</a>
-      <a href="twfwb://bench">벤치마크 (Bench)</a>
-      <a href="twfwb://arch">아키텍처 (Arch)</a>
+      <a href="uranium://welcome">홈 (Welcome)</a>
+      <a href="uranium://bench">벤치마크 (Bench)</a>
+      <a href="uranium://arch">아키텍처 (Arch)</a>
     </div>
   </div>
 
@@ -176,7 +176,7 @@ pub(super) const BUILTIN_LAB_HTML: &str = r##"<!DOCTYPE html>
 
     <div class="card-wide">
       <h2>4. Interactive Form Controls (Checkbox, Radio, Select)</h2>
-      <form id="lab-form" action="twfwb://search" method="GET">
+      <form id="lab-form" action="uranium://search" method="GET">
         <div class="form-grid">
           <input class="text-in" type="text" name="q" value="lab" placeholder="검색어 입력..." />
           <label><input type="checkbox" name="grid" value="on" checked /> Grid</label>
@@ -191,7 +191,7 @@ pub(super) const BUILTIN_LAB_HTML: &str = r##"<!DOCTYPE html>
           <button class="submit-btn" type="submit">폼 제출 (Submit)</button>
         </div>
       </form>
-      <div class="hint">체크박스/라디오/셀렉트를 클릭하여 상태를 전환한 뒤 제출하면 twfwb://search 에서 모든 파라미터를 확인할 수 있습니다.</div>
+      <div class="hint">체크박스/라디오/셀렉트를 클릭하여 상태를 전환한 뒤 제출하면 uranium://search 에서 모든 파라미터를 확인할 수 있습니다.</div>
     </div>
 
     <div class="card">

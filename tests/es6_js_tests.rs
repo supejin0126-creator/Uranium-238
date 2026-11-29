@@ -1,4 +1,4 @@
-use twfwb::engine::PageDocument;
+use uranium_238::engine::PageDocument;
 
 fn new_doc(script: &str) -> PageDocument {
     let html = format!("<!DOCTYPE html><html><body><script>{script}</script></body></html>");

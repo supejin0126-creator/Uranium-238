@@ -70,7 +70,7 @@ pub const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum decoded image width or height (pixels).
 pub const MAX_IMAGE_DIM: u32 = 4096;
 
-/// Result of fetching an HTML/text URL via `twfwb://`, `file://`, `http://`, or `https://`.
+/// Result of fetching an HTML/text URL via `uranium://`, `file://`, `http://`, or `https://`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FetchResponse {
     pub url: String,

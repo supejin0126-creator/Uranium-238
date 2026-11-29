@@ -191,7 +191,7 @@ pub(super) fn build_js_bench_html() -> String {
 const JS_BENCH_TEMPLATE: &str = r##"<!DOCTYPE html>
 <html>
 <head>
-  <title>tWFWB Live JS + DOM Stress Benchmark</title>
+  <title>Uranium-238 Live JS + DOM Stress Benchmark</title>
   <style>
     @font-face { font-family: 'BenchMono'; src: url("data:font/ttf;base64,__BENCH_MONO_B64__") format("truetype"); }
     :root { --bg: #0b1120; --surface: #111c33; --border: #334155; --accent: #38bdf8; --ok: #10b981; }
@@ -241,14 +241,14 @@ const JS_BENCH_TEMPLATE: &str = r##"<!DOCTYPE html>
   <div class="hero">
     <div class="hero-top">
       <div class="hero-left">
-        <h1><span id="live-orb" class="orb-wrap"></span>tWFWB Live JS + DOM Stress Benchmark</h1>
+        <h1><span id="live-orb" class="orb-wrap"></span>Uranium-238 Live JS + DOM Stress Benchmark</h1>
         <p class="sub">ES6+ Class/Map/Set · Multi-Stage async/await · Float Cards · @keyframes + transition · BenchMono @font-face</p>
       </div>
       <div class="nav">
-        <a href="twfwb://welcome">Home</a>
-        <a href="twfwb://js-lab">JS Lab</a>
-        <a href="twfwb://async-lab">Async Lab</a>
-        <a href="twfwb://motion-lab">Motion Lab</a>
+        <a href="uranium://welcome">Home</a>
+        <a href="uranium://js-lab">JS Lab</a>
+        <a href="uranium://async-lab">Async Lab</a>
+        <a href="uranium://motion-lab">Motion Lab</a>
       </div>
       <div class="clear-line"></div>
     </div>

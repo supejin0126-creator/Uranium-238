@@ -8,11 +8,11 @@ use super::{escape_tsv, unescape_tsv, write_atomic_tsv, MAX_STORAGE_FILE_BYTES};
 /// Maximum keys stored per origin in Web Storage (`localStorage` / `sessionStorage`).
 pub const MAX_WEB_STORAGE_KEYS_PER_ORIGIN: usize = 512;
 
-/// Computes the canonical origin string (`scheme://host[:port]`, `twfwb://...`, or `file://local`).
+/// Computes the canonical origin string (`scheme://host[:port]`, `uranium://...`, or `file://local`).
 pub fn origin_for_url(raw_url: &str) -> String {
     let trimmed = raw_url.trim();
     if trimmed.is_empty() {
-        return "twfwb://welcome".to_string();
+        return "uranium://welcome".to_string();
     }
     if let Some((scheme, rest)) = split_ascii_scheme(trimmed, &["http://", "https://"]) {
         let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
@@ -21,13 +21,13 @@ pub fn origin_for_url(raw_url: &str) -> String {
             return format!("{scheme}{}", host_port.to_ascii_lowercase());
         }
     }
-    if let Some((_, rest)) = split_ascii_scheme(trimmed, &["twfwb://"]) {
+    if let Some((_, rest)) = split_ascii_scheme(trimmed, &["uranium://"]) {
         let page = rest.split(['/', '?', '#']).next().unwrap_or("welcome");
         let clean = page.trim().to_ascii_lowercase();
         return if clean.is_empty() || has_ctrl(&clean) {
-            "twfwb://welcome".to_string()
+            "uranium://welcome".to_string()
         } else {
-            format!("twfwb://{clean}")
+            format!("uranium://{clean}")
         };
     }
     if split_ascii_scheme(trimmed, &["file://"]).is_some() {

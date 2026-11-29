@@ -29,8 +29,8 @@ pub fn global_fn_token(name: &str) -> Option<&'static str> {
         "Event" => "Event",
         "CustomEvent" => "CustomEvent",
         "matchMedia" => "matchMedia",
-        "__twfwb_noop" => "__twfwb_noop",
-        "__twfwb_obj_rest" => "__twfwb_obj_rest",
+        "__uranium_noop" => "__uranium_noop",
+        "__uranium_obj_rest" => "__uranium_obj_rest",
         "setTimeout" => "setTimeout",
         "clearTimeout" => "clearTimeout",
         "setInterval" => "setInterval",
@@ -93,8 +93,8 @@ pub fn call_builtin_global_with_vm(
             Ok(call_window_method(vm, name, args, host)?.unwrap_or(JsValue::Undefined))
         }
         "URL" => eval_url_new(args, host.document_url),
-        "__twfwb_noop" => Ok(JsValue::Undefined),
-        "__twfwb_obj_rest" => es6::object_rest(args),
+        "__uranium_noop" => Ok(JsValue::Undefined),
+        "__uranium_obj_rest" => es6::object_rest(args),
         other => call_builtin_global(other, args),
     }
 }

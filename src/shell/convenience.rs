@@ -278,7 +278,7 @@ impl BrowserShell {
         self.storage.save_session(self.active_tab, &entries);
     }
 
-    /// Constructs a shell restoring previously persisted open tabs when present, else `twfwb://welcome`.
+    /// Constructs a shell restoring previously persisted open tabs when present, else `uranium://welcome`.
     pub fn with_session_restore(viewport_w: f32, viewport_h: f32, storage: BrowserStorage) -> Self {
         let mut shell = Self::with_storage_deferred(viewport_w, viewport_h, storage);
         shell.start_gui_session(None);
@@ -299,9 +299,9 @@ impl BrowserShell {
         }
         let Some(snap) = self.storage.load_session() else {
             if self.net_pool.is_some() {
-                self.start_async_load(0, "twfwb://welcome", false);
+                self.start_async_load(0, "uranium://welcome", false);
             } else {
-                self.load_tab_sync(0, "twfwb://welcome", false);
+                self.load_tab_sync(0, "uranium://welcome", false);
                 self.sync_address_bar_to_active_tab();
             }
             return;
@@ -339,15 +339,15 @@ impl BrowserShell {
             KeyAction::PrevTab => self.switch_prev_tab(),
             KeyAction::JumpToTab(idx) => self.jump_to_tab_ordinal(idx),
             KeyAction::OpenHistory => {
-                self.navigate_or_async("twfwb://history");
+                self.navigate_or_async("uranium://history");
                 ShellAction::Redraw
             }
             KeyAction::OpenBookmarks => {
-                self.navigate_or_async("twfwb://bookmarks");
+                self.navigate_or_async("uranium://bookmarks");
                 ShellAction::Redraw
             }
             KeyAction::GoHome => {
-                self.navigate_or_async("twfwb://welcome");
+                self.navigate_or_async("uranium://welcome");
                 ShellAction::Redraw
             }
             KeyAction::FindNext => {

@@ -122,8 +122,8 @@ impl BrowserShell {
             }
             let resolved_b = resolved.as_bytes();
             let is_local_or_data = resolved_b
-                .get(..8)
-                .is_some_and(|p| p.eq_ignore_ascii_case(b"twfwb://"))
+                .get(..10)
+                .is_some_and(|p| p.eq_ignore_ascii_case(b"uranium://"))
                 || resolved_b
                     .get(..7)
                     .is_some_and(|p| p.eq_ignore_ascii_case(b"file://"))

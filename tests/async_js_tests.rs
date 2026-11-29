@@ -7,15 +7,15 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use twfwb::engine::DisplayCommand;
-use twfwb::shell::{BrowserShell, CHROME_TOP_HEIGHT};
-use twfwb::storage::BrowserStorage;
+use uranium_238::engine::DisplayCommand;
+use uranium_238::shell::{BrowserShell, CHROME_TOP_HEIGHT};
+use uranium_238::storage::BrowserStorage;
 
 struct TempDirGuard(PathBuf);
 
 impl TempDirGuard {
     fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("twfwb_{name}_{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("uranium_{name}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).expect("create temp dir");
         Self(path)
@@ -301,7 +301,7 @@ fn fetch_get_post_headers_404_and_invalid_json_via_async_worker() {
 
     let dir = TempDirGuard::new("async_js_fetch");
     let mut shell =
-        BrowserShell::with_storage("twfwb://blank", 1280.0, 800.0, BrowserStorage::open_in(dir.0.clone()));
+        BrowserShell::with_storage("uranium://blank", 1280.0, 800.0, BrowserStorage::open_in(dir.0.clone()));
     shell.enable_async_network(None);
     shell.navigate_or_async(&format!("{base_url}/index.html"));
 
@@ -325,7 +325,7 @@ fn fetch_get_post_headers_404_and_invalid_json_via_async_worker() {
 }
 
 #[test]
-fn security_policy_blocks_http_access_to_file_and_twfwb() {
+fn security_policy_blocks_http_access_to_file_and_uranium() {
     let dir = TempDirGuard::new("async_js_sec");
     let secret_js = dir.0.join("secret.js");
     let secret_json = dir.0.join("secret.json");
@@ -350,15 +350,15 @@ fn security_policy_blocks_http_access_to_file_and_twfwb() {
               }} catch (_) {{
                 fileTag = "FETCH_FILE_BLOCKED";
               }}
-              let twfwbTag = "TWFWB_LEAKED";
+              let uraniumTag = "URANIUM_LEAKED";
               try {{
-                const r2 = await fetch("twfwb://api/stats.json");
-                if (!r2.ok) twfwbTag = "FETCH_TWFWB_BLOCKED";
+                const r2 = await fetch("uranium://api/stats.json");
+                if (!r2.ok) uraniumTag = "FETCH_URANIUM_BLOCKED";
               }} catch (_) {{
-                twfwbTag = "FETCH_TWFWB_BLOCKED";
+                uraniumTag = "FETCH_URANIUM_BLOCKED";
               }}
               document.getElementById("sec-out").textContent =
-                scriptTag + "|" + fileTag + "|" + twfwbTag;
+                scriptTag + "|" + fileTag + "|" + uraniumTag;
             }}
             verifySecurity();
           </script>
@@ -373,8 +373,8 @@ fn security_policy_blocks_http_access_to_file_and_twfwb() {
     shell.pump_js_and_network(50);
 
     assert!(
-        frame_contains_text(&shell, "SCRIPT_SAFE|FETCH_FILE_BLOCKED|FETCH_TWFWB_BLOCKED"),
-        "http:// page must be prevented from loading file:// <script> or fetching file:///twfwb://"
+        frame_contains_text(&shell, "SCRIPT_SAFE|FETCH_FILE_BLOCKED|FETCH_URANIUM_BLOCKED"),
+        "http:// page must be prevented from loading file:// <script> or fetching file:///uranium://"
     );
     assert!(
         shell
@@ -450,15 +450,15 @@ fn timers_clear_timeout_set_interval_and_raf_step_deterministically() {
 #[test]
 fn async_lab_e2e_geometry_scroll_and_static_zero_overhead() {
     // 1. Zero JS overhead invariant on static built-in pages
-    let welcome = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    let welcome = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
     assert!(
         !welcome.active().doc.has_pending_js_work(),
-        "static twfwb://welcome must have zero pending JS work"
+        "static uranium://welcome must have zero pending JS work"
     );
     assert!(welcome.next_js_wakeup_ms().is_none());
 
-    // 2. Built-in twfwb://async-lab end-to-end
-    let mut shell = BrowserShell::new("twfwb://async-lab", 1280.0, 800.0);
+    // 2. Built-in uranium://async-lab end-to-end
+    let mut shell = BrowserShell::new("uranium://async-lab", 1280.0, 800.0);
     shell.pump_js_and_network(50);
 
     assert!(frame_contains_text(&shell, "Helper loaded=true"));
@@ -467,7 +467,7 @@ fn async_lab_e2e_geometry_scroll_and_static_zero_overhead() {
         &shell,
         "DOMContentLoaded: fired (order=sync-ext>inline-1>dcl)"
     ));
-    assert!(frame_contains_text(&shell, "Engine: tWFWB Async Rust JS VM"));
+    assert!(frame_contains_text(&shell, "Engine: Uranium-238 Async Rust JS VM"));
     assert!(frame_contains_text(&shell, "Status: operational"));
     assert!(frame_contains_text(&shell, "rAF frames:"));
 
@@ -475,13 +475,13 @@ fn async_lab_e2e_geometry_scroll_and_static_zero_overhead() {
         shell
             .network_log
             .iter()
-            .any(|e| e.kind == "script" && e.url == "twfwb://async-helper.js" && e.status == 200)
+            .any(|e| e.kind == "script" && e.url == "uranium://async-helper.js" && e.status == 200)
     );
     assert!(
         shell
             .network_log
             .iter()
-            .any(|e| e.kind == "fetch" && e.url == "twfwb://api/stats.json" && e.status == 200)
+            .any(|e| e.kind == "fetch" && e.url == "uranium://api/stats.json" && e.status == 200)
     );
 
     // 3. getBoundingClientRect() + scrollIntoView() syncing shell scroll_y

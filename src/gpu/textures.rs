@@ -23,7 +23,7 @@ pub(super) struct ImageTextureCache {
 impl ImageTextureCache {
     pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue, srgb: bool) -> Self {
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("twfwb-image-bgl"),
+            label: Some("uranium-image-bgl"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
@@ -44,7 +44,7 @@ impl ImageTextureCache {
             ],
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("twfwb-image-sampler"),
+            label: Some("uranium-image-sampler"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::FilterMode::Nearest,
@@ -54,7 +54,7 @@ impl ImageTextureCache {
             create_rgba_texture(device, queue, 1, 1, &[255, 255, 255, 255], srgb);
         let placeholder_view = placeholder_tex.create_view(&wgpu::TextureViewDescriptor::default());
         let placeholder_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("twfwb-placeholder-img-bg"),
+            label: Some("uranium-placeholder-img-bg"),
             layout: &bind_group_layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -127,7 +127,7 @@ impl ImageTextureCache {
         );
         let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
         let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("twfwb-img-bg"),
+            label: Some("uranium-img-bg"),
             layout: &self.bind_group_layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -188,7 +188,7 @@ fn create_rgba_texture(
         depth_or_array_layers: 1,
     };
     let tex = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("twfwb-image-tex"),
+        label: Some("uranium-image-tex"),
         size,
         mip_level_count: 1,
         sample_count: 1,

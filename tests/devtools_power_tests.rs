@@ -3,18 +3,18 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::thread;
 
-use twfwb::engine::DisplayCommand;
-use twfwb::net;
-use twfwb::shell::{BrowserShell, DevToolsTab, KeyAction, CHROME_TOP_HEIGHT};
-use twfwb::storage::BrowserStorage;
+use uranium_238::engine::DisplayCommand;
+use uranium_238::net;
+use uranium_238::shell::{BrowserShell, DevToolsTab, KeyAction, CHROME_TOP_HEIGHT};
+use uranium_238::storage::BrowserStorage;
 
 #[test]
 fn bench_100k_generates_diverse_100k_dom_and_bounded_inspect_tree() {
-    let mut shell = BrowserShell::new("twfwb://bench-100k", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://bench-100k", 1280.0, 800.0);
     let count = shell.active().doc.dom_node_count();
     assert!(
         (95_000..=105_000).contains(&count),
-        "expected twfwb://bench-100k DOM count in 95,000..=105,000, got {count}"
+        "expected uranium://bench-100k DOM count in 95,000..=105,000, got {count}"
     );
     assert!(shell.active().doc.content_height() > 10_000.0);
 
@@ -47,7 +47,7 @@ fn http_cookie_jar_persists_across_local_requests_and_devtools_clear() {
             if req_idx == 0 {
                 let body = "<!DOCTYPE html><html><title>Login</title><body><p>Cookie Issued</p></body></html>";
                 let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nSet-Cookie: twfwb_sess=hello123; Path=/; Max-Age=3600\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nSet-Cookie: uranium_sess=hello123; Path=/; Max-Age=3600\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
                     body
                 );
@@ -55,7 +55,7 @@ fn http_cookie_jar_persists_across_local_requests_and_devtools_clear() {
             } else {
                 let has_cookie = req_str
                     .lines()
-                    .any(|l| l.to_ascii_lowercase().starts_with("cookie:") && l.contains("twfwb_sess=hello123"));
+                    .any(|l| l.to_ascii_lowercase().starts_with("cookie:") && l.contains("uranium_sess=hello123"));
                 let body = if has_cookie {
                     "<!DOCTYPE html><html><title>Authed</title><body><p>COOKIE_VERIFIED</p></body></html>"
                 } else {
@@ -72,14 +72,14 @@ fn http_cookie_jar_persists_across_local_requests_and_devtools_clear() {
     });
 
     let mut dir = std::env::temp_dir();
-    dir.push(format!("twfwb_integ_cookie_{}", std::process::id()));
+    dir.push(format!("uranium_integ_cookie_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
 
     let storage = BrowserStorage::open_in(dir.clone());
     let base_url = format!("http://{addr}");
     let mut shell = BrowserShell::with_storage(&format!("{base_url}/login"), 1024.0, 768.0, storage);
     assert_eq!(shell.storage.cookie_snapshot().len(), 1);
-    assert_eq!(shell.storage.cookie_snapshot()[0].name, "twfwb_sess");
+    assert_eq!(shell.storage.cookie_snapshot()[0].name, "uranium_sess");
 
     shell.navigate(&format!("{base_url}/profile"));
     let has_verified = shell.build_frame_commands().iter().any(|c| match c {
@@ -104,8 +104,8 @@ fn http_cookie_jar_persists_across_local_requests_and_devtools_clear() {
 
 #[test]
 fn right_click_link_opens_new_tab_respecting_scheme_policy() {
-    let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
-    // Find first link rect on twfwb://welcome by scanning screen coordinates inside page viewport
+    let mut shell = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
+    // Find first link rect on uranium://welcome by scanning screen coordinates inside page viewport
     let mut link_pos = None;
     for y in (CHROME_TOP_HEIGHT as i32 + 40..600).step_by(12) {
         for x in (40..900).step_by(30) {
@@ -120,16 +120,16 @@ fn right_click_link_opens_new_tab_respecting_scheme_policy() {
             break;
         }
     }
-    let (lx, ly) = link_pos.expect("twfwb://welcome must have clickable link");
+    let (lx, ly) = link_pos.expect("uranium://welcome must have clickable link");
     shell.handle_right_click(lx, ly);
     let menu = shell.context_menu.clone().expect("context menu shown");
     let open_item_idx = menu
         .items
         .iter()
-        .position(|i| matches!(i.action, twfwb::shell::ContextMenuAction::OpenLinkInNewTab(_)))
+        .position(|i| matches!(i.action, uranium_238::shell::ContextMenuAction::OpenLinkInNewTab(_)))
         .expect("Open Link in New Tab item present");
     let mr = menu.rect();
     shell.handle_click(mr.x + 24.0, mr.y + 6.0 + open_item_idx as f32 * 26.0 + 12.0);
     assert_eq!(shell.tabs.len(), 2);
-    assert!(net::is_link_navigation_allowed("twfwb://welcome", &shell.active().url));
+    assert!(net::is_link_navigation_allowed("uranium://welcome", &shell.active().url));
 }

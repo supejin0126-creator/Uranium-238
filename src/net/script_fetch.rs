@@ -152,7 +152,7 @@ fn fetch_script_text_logged(
             ),
         };
     }
-    if let Some(page) = url.strip_prefix("twfwb://") {
+    if let Some(page) = url.strip_prefix("uranium://") {
         let key = page.split(['#', '?']).next().unwrap_or(page).trim_end_matches('/');
         if let Some((text, mime)) = builtin_resource(key) {
             let truncated_err = (text.len() > MAX_SCRIPT_BYTES)

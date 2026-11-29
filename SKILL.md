@@ -1,11 +1,11 @@
 ---
-name: twfwb-mcp
-description: Run tWFWB (the World Fastest Web Browser) in headless MCP (`--mcp`) JSON-RPC 2.0 stdio server mode so AI agents can navigate URLs, inspect semantic/interactive DOM snapshots, click/type/submit forms, evaluate ES6+ JavaScript, and measure microsecond engine metrics.
+name: uranium-238-mcp
+description: Run Uranium-238 in headless MCP (`--mcp`) JSON-RPC 2.0 stdio server mode so AI agents can navigate URLs, inspect semantic/interactive DOM snapshots, click/type/submit forms, evaluate ES6+ JavaScript, and measure microsecond engine metrics.
 ---
 
-# tWFWB MCP Agent Server (`--mcp`)
+# Uranium-238 MCP Agent Server (`--mcp`)
 
-`twfwb` is a pure-Rust custom browser engine (`0 unsafe`, zero external runtime binaries) that exposes a standard **Model Context Protocol (MCP)** JSON-RPC 2.0 server over `stdin`/`stdout` via `--mcp`.
+`uranium-238` is a pure-Rust custom browser engine (`0 unsafe`, zero external runtime binaries) that exposes a standard **Model Context Protocol (MCP)** JSON-RPC 2.0 server over `stdin`/`stdout` via `--mcp`.
 
 ## 1. Build
 
@@ -14,25 +14,25 @@ cargo build --release
 ```
 
 Binary path:
-- Windows: `target\release\twfwb.exe`
-- Linux / macOS: `target/release/twfwb`
+- Windows: `target\release\uranium-238.exe`
+- Linux / macOS: `target/release/uranium-238`
 
 Verify standalone CLI benchmarks if needed:
 
 ```powershell
-.\target\release\twfwb.exe --headless-bench
-.\target\release\twfwb.exe --bench-1m --iters 5
+.\target\release\uranium-238.exe --headless-bench
+.\target\release\uranium-238.exe --bench-1m --iters 5
 ```
 
 ## 2. MCP Server Registration
 
-Register `twfwb` as a stdio MCP server in your AI client (Antigravity, Claude Desktop, Cursor, Codex, etc.):
+Register `uranium-238` as a stdio MCP server in your AI client (Antigravity, Claude Desktop, Cursor, Codex, etc.):
 
 ```json
 {
   "mcpServers": {
-    "twfwb": {
-      "command": "D:/a/tWFWB(thew World Festest Web Browser)이 되고싶은 웹 브라우저/target/release/twfwb.exe",
+    "uranium-238": {
+      "command": "/path/to/Uranium-238/target/release/uranium-238",
       "args": ["--mcp"]
     }
   }
@@ -57,7 +57,7 @@ Protocol details:
 
 ## 4. Security Boundaries
 
-- External `http://` / `https://` pages cannot navigate to or click into `twfwb://`, `file://`, or direct `data:` URLs.
+- External `http://` / `https://` pages cannot navigate to or click into `uranium://`, `file://`, or direct `data:` URLs.
 - `POST`, `Cache-Control: no-store`, and `Set-Cookie` responses are never stored in the HTTP cache; cached responses are isolated by `(canonical_url, cookie_fingerprint)`.
 - JavaScript execution enforces hard VM step (`MAX_JS_STEPS = 100_000`) and call-depth (`64`) caps.
 
@@ -66,7 +66,7 @@ Protocol details:
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"agent","version":"1.0"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
-{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"browser_navigate","arguments":{"url":"twfwb://js-lab"}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"browser_navigate","arguments":{"url":"uranium://js-lab"}}}
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"browser_snapshot","arguments":{"max_nodes":80}}}
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"browser_type","arguments":{"selector_or_id":"#todo-input","text":"Ship MCP"}}}
 {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"browser_click","arguments":{"selector_or_id":"#todo-add"}}}

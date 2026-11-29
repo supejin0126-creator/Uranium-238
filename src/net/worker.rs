@@ -156,7 +156,7 @@ impl NetWorkerPool {
             let jar = cookies.clone();
             let seq = Arc::clone(&next_seq);
             let handle = thread::Builder::new()
-                .name(format!("twfwb-net-{i}"))
+                .name(format!("uranium-net-{i}"))
                 .spawn(move || worker_loop(q, sender, wake, jar, seq))
                 .expect("failed spawning net worker thread");
             workers.push(handle);

@@ -37,7 +37,7 @@ impl BrowserShell {
         self.storage
             .downloads_dir()
             .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| env::temp_dir().join("twfwb_downloads"))
+            .unwrap_or_else(|| env::temp_dir().join("uranium_downloads"))
     }
 
     pub(super) fn begin_async_page_url(&mut self, tab_idx: usize, normalized: &str) -> (u64, u64) {
@@ -112,7 +112,7 @@ impl BrowserShell {
             format!("Downloaded: {status_label}")
         });
         self.storage.record_download(entry);
-        if self.active().url.eq_ignore_ascii_case("twfwb://downloads") {
+        if self.active().url.eq_ignore_ascii_case("uranium://downloads") {
             self.reload();
         }
         true

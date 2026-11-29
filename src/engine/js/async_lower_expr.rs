@@ -287,7 +287,7 @@ fn emit_assign_target_stmts(
                 r_args.push(obj_tmp);
                 r_args.extend(excluded);
                 let rest_call = Expr::Call {
-                    callee: Box::new(Expr::Ident("__twfwb_obj_rest".to_owned())),
+                    callee: Box::new(Expr::Ident("__uranium_obj_rest".to_owned())),
                     args: r_args,
                 };
                 emit_assign_target_stmts(rest_t, rest_call, out, seq);

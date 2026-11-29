@@ -4,16 +4,16 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use twfwb::engine::DisplayCommand;
-use twfwb::font::FontAtlas;
-use twfwb::gpu::{BatchBuffer, ViewportMetrics};
-use twfwb::net::{
+use uranium_238::engine::DisplayCommand;
+use uranium_238::font::FontAtlas;
+use uranium_238::gpu::{BatchBuffer, ViewportMetrics};
+use uranium_238::net::{
     decode_image_rgba, execute_js_fetch, fetch_bytes, fetch_image_for_page, fetch_url,
     is_link_navigation_allowed, is_subresource_allowed, normalize_url, resolve_url,
     validated_base_href,
 };
-use twfwb::shell::{BrowserShell, CHROME_TOP_HEIGHT};
-use twfwb::storage::BrowserStorage;
+use uranium_238::shell::{BrowserShell, CHROME_TOP_HEIGHT};
+use uranium_238::storage::BrowserStorage;
 
 struct RecordedRequest {
     path: String,
@@ -93,7 +93,7 @@ fn omnibox_external_routing_and_cross_scheme_isolation() {
 
     // HTTP pages cannot escape to local files, internal schemes, or navigate directly to data: URIs.
     assert!(!is_link_navigation_allowed("https://news.ycombinator.com/", "file:///C:/Windows/win.ini"));
-    assert!(!is_link_navigation_allowed("https://news.ycombinator.com/", "twfwb://welcome"));
+    assert!(!is_link_navigation_allowed("https://news.ycombinator.com/", "uranium://welcome"));
     assert!(!is_link_navigation_allowed("https://news.ycombinator.com/", "data:text/html,<h1>x</h1>"));
     assert!(is_link_navigation_allowed("https://news.ycombinator.com/", "https://example.org/next"));
 
@@ -203,7 +203,7 @@ fn data_uri_svg_and_raster_images_decode_and_queue_in_shell() {
     let upper_dec = fetch_bytes(&upper_data_png).expect("uppercase DATA: image scheme must decode");
     assert_eq!(decode_image_rgba(&upper_dec.bytes).expect("decode").rgba, vec![255, 0, 0, 255]);
 
-    let mut shell = sync_shell("twfwb://welcome");
+    let mut shell = sync_shell("uranium://welcome");
     shell.navigate(&page_url);
     let queued = shell.take_pending_gpu_images();
     assert!(
@@ -245,7 +245,7 @@ fn mock_http_renders_4xx_html_sends_browser_headers_and_filters_referer() {
     });
 
     // 1. Document navigation returns the HTTP 404 server HTML page with status=404 instead of failing.
-    let mut shell = sync_shell("twfwb://welcome");
+    let mut shell = sync_shell("uranium://welcome");
     let missing_url = format!("{base}/missing");
     shell.navigate(&missing_url);
     assert_eq!(shell.active().url, missing_url);
@@ -259,7 +259,7 @@ fn mock_http_renders_4xx_html_sends_browser_headers_and_filters_referer() {
     assert!(sub_err.is_err(), "subresource HTTP 404 must error");
 
     // 3. HTTP->HTTP JS fetch sends browser headers + fragment-stripped Referer.
-    let req = twfwb::engine::JsFetchRequest {
+    let req = uranium_238::engine::JsFetchRequest {
         request_id: 9,
         url: format!("{base}/api/check"),
         method: "GET".to_string(),
@@ -285,10 +285,10 @@ fn mock_http_renders_4xx_html_sends_browser_headers_and_filters_referer() {
     assert_eq!(recorded[0].path, "/missing");
     assert_eq!(recorded[1].path, "/subresource-404.png");
     assert_eq!(recorded[2].path, "/api/check");
-    // Request 0 came from twfwb://welcome -> http://..., so Referer must NOT leak internal scheme.
+    // Request 0 came from uranium://welcome -> http://..., so Referer must NOT leak internal scheme.
     assert!(recorded[0].headers_lower.contains("mozilla/5.0"));
     assert!(recorded[0].headers_lower.contains("accept-language: ko-kr"));
-    assert!(!recorded[0].headers_lower.contains("twfwb://"));
+    assert!(!recorded[0].headers_lower.contains("uranium://"));
 
     // Request 2 came from http://.../missing#secret-fragment -> http://..., keeping Referer without fragment.
     assert!(recorded[2].headers_lower.contains("referer: http://127.0.0.1:"));
@@ -298,12 +298,12 @@ fn mock_http_renders_4xx_html_sends_browser_headers_and_filters_referer() {
 
 #[test]
 fn portal_welcome_and_search_include_external_web_links_and_forms() {
-    let welcome = fetch_url("twfwb://welcome").expect("twfwb://welcome should fetch");
-    assert!(welcome.html.contains("twfwb://search"));
+    let welcome = fetch_url("uranium://welcome").expect("uranium://welcome should fetch");
+    assert!(welcome.html.contains("uranium://search"));
     assert!(welcome.html.contains("https://html.duckduckgo.com/html/"));
     assert!(welcome.html.contains("https://example.com"));
 
-    let search = fetch_url("twfwb://search?q=example").expect("twfwb://search should fetch");
+    let search = fetch_url("uranium://search?q=example").expect("uranium://search should fetch");
     assert!(search.html.contains("https://html.duckduckgo.com/html/?q=example"));
     assert!(search.html.contains("https://example.com"));
 }
@@ -315,7 +315,7 @@ fn base_href_recursive_css_import_srcset_and_window_location_work_e2e() {
         Arc,
     };
 
-    // Security guard: http(s) <base href> must never escalate to file:// or twfwb://
+    // Security guard: http(s) <base href> must never escalate to file:// or uranium://
     assert!(validated_base_href(
         "https://example.com/a/b",
         r#"<html><head><base href="file:///C:/Windows/"></head></html>"#
@@ -411,7 +411,7 @@ fn base_href_recursive_css_import_srcset_and_window_location_work_e2e() {
 
     // Enable async worker pool so external <picture><source srcset> and <img data-src> SVG images decode onto GPU queue.
     let mut shell = BrowserShell::with_storage(
-        "twfwb://welcome",
+        "uranium://welcome",
         1280.0,
         800.0,
         BrowserStorage::in_memory(),

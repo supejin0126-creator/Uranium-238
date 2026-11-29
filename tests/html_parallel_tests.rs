@@ -1,10 +1,10 @@
 use std::fmt::Write as _;
 
-use twfwb::engine::arena::NodeId;
-use twfwb::engine::dom::{DomTree, NodeKind};
-use twfwb::engine::html::{parse_html, parse_html_serial};
-use twfwb::engine::{DisplayCommand, PageDocument};
-use twfwb::net;
+use uranium_238::engine::arena::NodeId;
+use uranium_238::engine::dom::{DomTree, NodeKind};
+use uranium_238::engine::html::{parse_html, parse_html_serial};
+use uranium_238::engine::{DisplayCommand, PageDocument};
+use uranium_238::net;
 
 fn assert_dom_equivalent(par: &DomTree, ser: &DomTree) {
     assert_eq!(par.node_count(), ser.node_count(), "node_count mismatch");
@@ -52,7 +52,7 @@ fn build_rich_large_html(sections: usize, wrap_main: bool) -> String {
         <style>body { margin: 0; } /* </body> inside head style */ .box { color: #38bdf8; }</style>
         </head><body>
         <!-- </body> <section> inside comment -->
-        <header id="hdr" data-info="a > b < c"><img src="twfwb://logo.png" alt="Logo"/><h1>Top</h1></header>"#,
+        <header id="hdr" data-info="a > b < c"><img src="uranium://logo.png" alt="Logo"/><h1>Top</h1></header>"#,
     );
     if wrap_main {
         html.push_str(r#"<main id="content">"#);
@@ -71,7 +71,7 @@ fn build_rich_large_html(sections: usize, wrap_main: bool) -> String {
                 <p>Second para<hr>
                 <ul><li>Item A<li>Item B</ul>
                 <svg width="20" height="20" viewBox="0 0 20 20"><g><rect x="1" y="1" width="8" height="8" fill="#38bdf8"/><circle cx="14" cy="10" r="4" fill="#10b981"/></g></svg>
-                <form action="twfwb://search" method="GET">
+                <form action="uranium://search" method="GET">
                     <fieldset><label>Name <input type="text" name="q{i}" value="v{i}"/></label>
                     <input type="checkbox" name="c{i}" checked/>
                     <input type="radio" name="r{i}" value="1" checked/>
@@ -119,7 +119,7 @@ fn parallel_matches_serial_flat_body_over_150kb() {
 
 #[test]
 fn parallel_matches_serial_on_bench_1m() {
-    let fetched = net::fetch_url("twfwb://bench-1m").expect("bench-1m must fetch");
+    let fetched = net::fetch_url("uranium://bench-1m").expect("bench-1m must fetch");
     assert!(fetched.bytes > 10_000_000);
     let par = parse_html(&fetched.html);
     let ser = parse_html_serial(&fetched.html);
@@ -197,7 +197,7 @@ fn dom_ops_and_o_controls_form_init_preserve_metadata_and_states() {
 
     // 2. Full form initialization behavior (checkbox, radio exclusivity, textarea, select)
     let form_html = r#"<html><body>
-        <form action="twfwb://go" method="POST">
+        <form action="uranium://go" method="POST">
             <fieldset disabled>
                 <label>Txt <input type="text" name="txt" value="hello"/></label>
                 <textarea name="ta">multi line</textarea>

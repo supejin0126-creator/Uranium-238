@@ -267,8 +267,8 @@ impl BrowserShell {
         self.after_js_mutation(tab_idx);
 
         if status_code < 400
-            && !final_url.eq_ignore_ascii_case("twfwb://history")
-            && !final_url.eq_ignore_ascii_case("twfwb://bookmarks")
+            && !final_url.eq_ignore_ascii_case("uranium://history")
+            && !final_url.eq_ignore_ascii_case("uranium://bookmarks")
         {
             self.storage.record_visit(&final_url, &title);
         }

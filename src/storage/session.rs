@@ -132,7 +132,7 @@ fn save_session_file(path: &Path, snap: &SessionSnapshot) {
 
 fn is_restorable_scheme(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
-    lower.starts_with("twfwb://")
+    lower.starts_with("uranium://")
         || lower.starts_with("http://")
         || lower.starts_with("https://")
         || lower.starts_with("file://")

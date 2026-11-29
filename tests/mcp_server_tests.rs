@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 
-use twfwb::mcp::json::{parse_json, JsonValue};
-use twfwb::mcp::McpServer;
+use uranium_238::mcp::json::{parse_json, JsonValue};
+use uranium_238::mcp::McpServer;
 
 fn call_rpc(server: &mut McpServer, req: &str) -> JsonValue {
     let raw = server
@@ -47,7 +47,7 @@ fn mcp_initialize_ping_and_tools_list() {
     assert_eq!(init.get("jsonrpc").and_then(JsonValue::as_str), Some("2.0"));
     assert_eq!(init.get("id").and_then(JsonValue::as_u64), Some(1));
     let info = init.get("result").and_then(|r| r.get("serverInfo")).unwrap();
-    assert_eq!(info.get("name").and_then(JsonValue::as_str), Some("twfwb"));
+    assert_eq!(info.get("name").and_then(JsonValue::as_str), Some("uranium-238"));
 
     // Notification without id produces no response
     assert!(srv
@@ -84,11 +84,11 @@ fn mcp_navigate_snapshot_type_click_eval_metrics_and_bfcache() {
 
     let nav = call_rpc(
         &mut srv,
-        r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"browser_navigate","arguments":{"url":"twfwb://js-lab"}}}"#,
+        r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"browser_navigate","arguments":{"url":"uranium://js-lab"}}}"#,
     );
     let (nav_p, is_err) = tool_payload(&nav);
     assert!(!is_err);
-    assert_eq!(nav_p.get("url").and_then(JsonValue::as_str), Some("twfwb://js-lab"));
+    assert_eq!(nav_p.get("url").and_then(JsonValue::as_str), Some("uranium://js-lab"));
     assert!(nav_p.get("dom_nodes").and_then(JsonValue::as_u64).unwrap_or(0) > 10);
 
     let snap = call_rpc(
@@ -103,7 +103,7 @@ fn mcp_navigate_snapshot_type_click_eval_metrics_and_bfcache() {
     };
     assert!(!interactive.is_empty(), "js-lab must expose interactive controls");
 
-    // Type into #todo-input and click #todo-add on twfwb://js-lab
+    // Type into #todo-input and click #todo-add on uranium://js-lab
     let typed = call_rpc(
         &mut srv,
         r##"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"browser_type","arguments":{"selector_or_id":"#todo-input","text":"MCP Task"}}}"##,
@@ -143,7 +143,7 @@ fn mcp_navigate_snapshot_type_click_eval_metrics_and_bfcache() {
     // BFCache back/forward round-trip
     let _ = call_rpc(
         &mut srv,
-        r#"{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"browser_navigate","arguments":{"url":"twfwb://arch"}}}"#,
+        r#"{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"browser_navigate","arguments":{"url":"uranium://arch"}}}"#,
     );
     let back = call_rpc(
         &mut srv,
@@ -151,7 +151,7 @@ fn mcp_navigate_snapshot_type_click_eval_metrics_and_bfcache() {
     );
     let (back_p, is_err) = tool_payload(&back);
     assert!(!is_err);
-    assert_eq!(back_p.get("url").and_then(JsonValue::as_str), Some("twfwb://js-lab"));
+    assert_eq!(back_p.get("url").and_then(JsonValue::as_str), Some("uranium://js-lab"));
     assert_eq!(back_p.get("can_go_forward").and_then(JsonValue::as_bool), Some(true));
 }
 
@@ -185,7 +185,7 @@ fn mcp_http_form_submit_cache_and_security_block() {
                       <input id="q" name="q" type="text" value="old">
                       <button id="go" type="submit">Search</button>
                     </form>
-                    <a id="evil" href="twfwb://welcome">BlockedInternal</a>
+                    <a id="evil" href="uranium://welcome">BlockedInternal</a>
                 </body></html>"#.to_owned()
             };
             let resp = format!(
@@ -215,12 +215,12 @@ fn mcp_http_form_submit_cache_and_security_block() {
     assert!(!err2);
     assert_eq!(hits.load(Ordering::SeqCst), 1, "HTTP Cache-Control max-age must serve from cache");
 
-    // Security boundary: http:// page must not click into twfwb://
+    // Security boundary: http:// page must not click into uranium://
     let (evil_p, evil_err) = tool_payload(&call_rpc(
         &mut srv,
         r##"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"browser_click","arguments":{"selector_or_id":"#evil"}}}"##,
     ));
-    assert!(evil_err, "http -> twfwb:// click must be blocked: {evil_p:?}");
+    assert!(evil_err, "http -> uranium:// click must be blocked: {evil_p:?}");
 
     // Type + submit GET form navigates to /search?q=rust
     let (sub_p, sub_err) = tool_payload(&call_rpc(

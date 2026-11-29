@@ -2,14 +2,14 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::thread;
 
-use twfwb::engine::css::{parse_stylesheet, ClearMode, FloatMode};
-use twfwb::engine::html::parse_html;
-use twfwb::engine::style::resolve_styles;
-use twfwb::engine::{ConsoleLevel, DisplayCommand, JsFetchRequest, PageDocument, TextMeasurer};
-use twfwb::font::FontAtlas;
-use twfwb::gpu::{BatchBuffer, ViewportMetrics};
-use twfwb::net::{self, NetError};
-use twfwb::shell::{BrowserShell, CHROME_TOP_HEIGHT};
+use uranium_238::engine::css::{parse_stylesheet, ClearMode, FloatMode};
+use uranium_238::engine::html::parse_html;
+use uranium_238::engine::style::resolve_styles;
+use uranium_238::engine::{ConsoleLevel, DisplayCommand, JsFetchRequest, PageDocument, TextMeasurer};
+use uranium_238::font::FontAtlas;
+use uranium_238::gpu::{BatchBuffer, ViewportMetrics};
+use uranium_238::net::{self, NetError};
+use uranium_238::shell::{BrowserShell, CHROME_TOP_HEIGHT};
 
 fn collect_frame_texts(shell: &BrowserShell) -> Vec<String> {
     shell
@@ -55,7 +55,7 @@ fn assert_zero_error_logs(shell: &BrowserShell, stage: &str) {
 
 #[test]
 fn js_bench_route_portal_links_css_features_and_webfont_load() {
-    let page = net::fetch_url("twfwb://js-bench").expect("twfwb://js-bench must load");
+    let page = net::fetch_url("uranium://js-bench").expect("uranium://js-bench must load");
     assert_eq!(page.status, 200);
     assert!(page.html.contains("@font-face"));
     assert!(page.html.contains("BenchMono"));
@@ -68,13 +68,13 @@ fn js_bench_route_portal_links_css_features_and_webfont_load() {
     assert!(page.html.contains("class BenchTask extends BaseRunner"));
     assert!(page.html.contains("async function runBenchTick"));
 
-    let welcome = net::fetch_url("twfwb://welcome").expect("welcome must load");
-    assert!(welcome.html.contains("twfwb://js-bench"));
-    let search = net::fetch_url("twfwb://search?q=js-bench").expect("search must match js-bench");
-    assert!(search.html.contains("twfwb://js-bench"));
+    let welcome = net::fetch_url("uranium://welcome").expect("welcome must load");
+    assert!(welcome.html.contains("uranium://js-bench"));
+    let search = net::fetch_url("uranium://search?q=js-bench").expect("search must match js-bench");
+    assert!(search.html.contains("uranium://js-bench"));
 
     let mut atlas = FontAtlas::new();
-    let mut shell = BrowserShell::new("twfwb://js-bench", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://js-bench", 1280.0, 800.0);
     shell.set_text_measurer(Some(atlas.text_measurer()));
     assert_eq!(shell.active().doc.extract_font_faces().len(), 1);
     assert!(
@@ -107,7 +107,7 @@ fn js_bench_route_portal_links_css_features_and_webfont_load() {
 #[test]
 fn js_bench_live_ticks_float_layout_animations_and_interactive_controls() {
     let mut atlas = FontAtlas::new();
-    let mut shell = BrowserShell::new("twfwb://js-bench", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://js-bench", 1280.0, 800.0);
     shell.set_text_measurer(Some(atlas.text_measurer()));
     let _ = shell.apply_pending_web_fonts(&mut atlas);
 
@@ -116,7 +116,7 @@ fn js_bench_live_ticks_float_layout_animations_and_interactive_controls() {
     assert!(shell.active().doc.has_pending_js_work(), "rAF loop must be scheduled on load");
 
     // Verify float: left, float: right, and clear: both rules exist in CSS and apply to layout
-    let html_src = net::fetch_url("twfwb://js-bench").unwrap().html;
+    let html_src = net::fetch_url("uranium://js-bench").unwrap().html;
     let dom_parsed = parse_html(&html_src);
     let sheet = parse_stylesheet(&dom_parsed.extract_styles());
     assert!(sheet.rules.iter().any(|r| r.declarations.iter().any(|d| format!("{:?}", d.property).contains("Float(Left)"))));
@@ -171,7 +171,7 @@ fn js_bench_live_ticks_float_layout_animations_and_interactive_controls() {
         &mut atlas,
         ViewportMetrics { logical_w: 1280.0, logical_h: 800.0, phys_w: 1280, phys_h: 800, scale_factor: 1.0 },
     );
-    assert!(!batcher.instances.is_empty(), "GPU BatchBuffer must emit quads for twfwb://js-bench");
+    assert!(!batcher.instances.is_empty(), "GPU BatchBuffer must emit quads for uranium://js-bench");
 
     // Switch to Heavy (2x) -> 16 floated cards
     click_element(&mut shell, "Heavy (2x)");
@@ -223,31 +223,31 @@ fn js_bench_live_ticks_float_layout_animations_and_interactive_controls() {
 #[test]
 fn external_http_origin_blocked_from_navigating_or_requesting_js_bench() {
     for origin in ["http://example.com/page", "https://untrusted.test/app", "http://127.0.0.1:8080/"] {
-        assert!(!net::is_link_navigation_allowed(origin, "twfwb://js-bench"));
-        assert!(!net::is_subresource_allowed(origin, "twfwb://js-bench"));
+        assert!(!net::is_link_navigation_allowed(origin, "uranium://js-bench"));
+        assert!(!net::is_subresource_allowed(origin, "uranium://js-bench"));
         assert!(matches!(
-            net::fetch_font_for_page(origin, "twfwb://js-bench"),
+            net::fetch_font_for_page(origin, "uranium://js-bench"),
             Err(NetError::Blocked(_))
         ));
         assert!(matches!(
-            net::fetch_image_for_page(origin, "twfwb://js-bench"),
+            net::fetch_image_for_page(origin, "uranium://js-bench"),
             Err(NetError::Blocked(_))
         ));
 
         let req = JsFetchRequest {
             request_id: 1,
-            url: "twfwb://js-bench".to_string(),
+            url: "uranium://js-bench".to_string(),
             method: "GET".to_string(),
             headers: Vec::new(),
             body: None,
         };
         let (resp, log) = net::execute_js_fetch(1, origin, &req, None);
-        assert!(!resp.ok && resp.body.is_err(), "JS fetch from {origin} to twfwb://js-bench must fail");
+        assert!(!resp.ok && resp.body.is_err(), "JS fetch from {origin} to uranium://js-bench must fail");
         assert_eq!(log.status, 0);
         assert!(log.error.is_some());
     }
 
-    // End-to-end BrowserShell check: http:// page trying to click a link or fetch twfwb://js-bench stays blocked
+    // End-to-end BrowserShell check: http:// page trying to click a link or fetch uranium://js-bench stays blocked
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind boundary server");
     let addr = listener.local_addr().unwrap();
     let srv = thread::spawn(move || {
@@ -255,12 +255,12 @@ fn external_http_origin_blocked_from_navigating_or_requesting_js_bench() {
             let mut buf = [0u8; 1024];
             let _ = s.read(&mut buf);
             let html = r#"<!DOCTYPE html><html><head><style>
-                @font-face { font-family: 'LeakFont'; src: url('twfwb://js-bench'); }
+                @font-face { font-family: 'LeakFont'; src: url('uranium://js-bench'); }
               </style></head><body>
-                <a href="twfwb://js-bench">BlockedLink</a>
+                <a href="uranium://js-bench">BlockedLink</a>
                 <p id="f-out">PENDING</p>
                 <script>
-                  fetch("twfwb://js-bench").then(() => {
+                  fetch("uranium://js-bench").then(() => {
                     document.getElementById("f-out").textContent = "ALLOWED";
                   }).catch(() => {
                     document.getElementById("f-out").textContent = "BLOCKED";
@@ -280,9 +280,9 @@ fn external_http_origin_blocked_from_navigating_or_requesting_js_bench() {
     let mut shell = BrowserShell::new(&page_url, 1024.0, 768.0);
     shell.pump_js_and_network(20);
     assert!(collect_frame_texts(&shell).iter().any(|t| t.contains("BLOCKED")));
-    assert!(shell.network_log.iter().any(|e| e.url == "twfwb://js-bench" && e.error.is_some()));
+    assert!(shell.network_log.iter().any(|e| e.url == "uranium://js-bench" && e.error.is_some()));
 
     click_element(&mut shell, "BlockedLink");
-    assert_eq!(shell.active().url, page_url, "clicking link from http:// to twfwb://js-bench must not navigate");
+    assert_eq!(shell.active().url, page_url, "clicking link from http:// to uranium://js-bench must not navigate");
     let _ = srv.join();
 }

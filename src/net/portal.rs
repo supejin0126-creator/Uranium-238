@@ -43,72 +43,72 @@ pub(super) fn build_search_html(query: &str) -> String {
     };
     let catalog = [
         (
-            "twfwb://welcome",
-            "tWFWB 홈 (Welcome)",
+            "uranium://welcome",
+            "Uranium-238 홈 (Welcome)",
             "Arena DOM, Flexbox, GPU SDF, Form, Table, Image",
         ),
         (
-            "twfwb://lab",
-            "tWFWB Modern CSS Lab",
+            "uranium://lab",
+            "Uranium-238 Modern CSS Lab",
             "CSS Grid, calc(), linear-gradient, box-shadow, inline SVG, inner scroll, checkbox/radio/select",
         ),
         (
-            "twfwb://js-lab",
-            "tWFWB JavaScript Engine Lab",
+            "uranium://js-lab",
+            "Uranium-238 JavaScript Engine Lab",
             "Custom Rust JS VM, DOM/Event bindings, reactive counter, Todo app, localStorage & Console REPL",
         ),
         (
-            "twfwb://async-lab",
-            "tWFWB Async JS Lab",
+            "uranium://async-lab",
+            "Uranium-238 Async JS Lab",
             "Promise, async/await, fetch(), setTimeout/setInterval, requestAnimationFrame & <script src>",
         ),
         (
-            "twfwb://motion-lab",
-            "tWFWB Motion Lab",
+            "uranium://motion-lab",
+            "Uranium-238 Motion Lab",
             "CSS transform, transition, @keyframes, position: sticky & 60fps GPU compositor",
         ),
         (
-            "twfwb://js-bench",
-            "tWFWB Live JS+DOM Stress Benchmark",
+            "uranium://js-bench",
+            "Uranium-238 Live JS+DOM Stress Benchmark",
             "ES6+ class/Map/Set, multi-stage async/await, floated cards, @keyframes/@font-face & live FPS HUD",
         ),
         (
-            "twfwb://bench",
-            "tWFWB Benchmark Suite",
+            "uranium://bench",
+            "Uranium-238 Benchmark Suite",
             "48 rows stress test, microsecond layout & flex timing",
         ),
         (
-            "twfwb://bench-100k",
-            "tWFWB 100k DOM Stress Benchmark",
+            "uranium://bench-100k",
+            "Uranium-238 100k DOM Stress Benchmark",
             "~100,000 mixed HTML/CSS nodes (Grid, Table, SVG, Scroll, Forms)",
         ),
         (
-            "twfwb://bench-1m",
-            "tWFWB 1M DOM Stress Benchmark",
+            "uranium://bench-1m",
+            "Uranium-238 1M DOM Stress Benchmark",
             "~1,000,000 mixed HTML/CSS nodes (Parallel Engine + Viewport Culling)",
         ),
         (
-            "twfwb://arch",
-            "tWFWB Architecture",
+            "uranium://arch",
+            "Uranium-238 Architecture",
             "7-stage pipeline, CSS custom properties, fixed positioning, fontdue",
         ),
         (
-            "twfwb://bookmarks",
+            "uranium://bookmarks",
             "Saved Bookmarks (북마크)",
             "Persistent Ctrl+D bookmarks table",
         ),
         (
-            "twfwb://history",
+            "uranium://history",
             "Browsing History (방문 기록)",
             "Persistent visited URLs history table",
         ),
         (
-            "twfwb://downloads",
+            "uranium://downloads",
             "Downloads Manager (다운로드)",
             "Saved downloaded files & status (Ctrl+J)",
         ),
         (
-            "twfwb://storage",
+            "uranium://storage",
             "Web Storage (localStorage)",
             "Origin-scoped persisted localStorage keys",
         ),
@@ -128,7 +128,7 @@ pub(super) fn build_search_html(query: &str) -> String {
     }
     if rows.is_empty() {
         rows.push_str(&format!(
-            "<tr><td colspan=\"2\">'{safe_term}'에 대한 내장 검색 결과가 없습니다. <a href=\"twfwb://welcome\">홈으로 돌아가기</a></td></tr>"
+            "<tr><td colspan=\"2\">'{safe_term}'에 대한 내장 검색 결과가 없습니다. <a href=\"uranium://welcome\">홈으로 돌아가기</a></td></tr>"
         ));
     }
 
@@ -158,10 +158,10 @@ pub(super) fn build_search_html(query: &str) -> String {
 <body>
   <div class="card">
     <h1>내장 검색 결과 (Search: "{safe_term}")</h1>
-    <form action="twfwb://search" method="GET">
+    <form action="uranium://search" method="GET">
       <input type="text" name="q" value="{safe_term}" placeholder="검색어 입력..." />
       <button type="submit">다시 검색 (Search)</button>
-      <a href="twfwb://welcome">홈으로</a>
+      <a href="uranium://welcome">홈으로</a>
     </form>
     {web_search_banner}
     {query_echo_html}
@@ -400,22 +400,22 @@ pub(super) const BUILTIN_WELCOME_HTML: &str = r#"<!DOCTYPE html>
   <div class="fixed-pill">Phase 2 Active · Ctrl+F 검색 · Ctrl+D 북마크</div>
   <div class="hero">
     <div class="hero-top">
-      <img src="twfwb://logo.png" width="52" height="52" alt="tWFWB Logo" />
+      <img src="uranium://logo.png" width="52" height="52" alt="Uranium-238 Logo" />
       <div>
         <div class="badge-row">
           <span class="badge">RUST + WGPU</span>
           <span class="badge-green">CSS VARS + TABLE + IMG</span>
           <span class="badge">NON-BLOCKING NET</span>
-          <span class="badge">tWFWB CORE</span>
+          <span class="badge">Uranium-238 CORE</span>
         </div>
-        <h1>Uranium-238 — 세계에서 가장 빠른 웹 브라우저 (The World Fastest Web Browser)</h1>
+        <h1>Uranium-238 — 초고속 순수 Rust 웹 브라우저 엔진</h1>
       </div>
     </div>
     <p class="subtitle">
       외부 렌더링 엔진(Chromium/WebKit) 없이 Rust로 직접 설계한 아레나 DOM, CSS · Async JS · GPU 컴포지터로
       내장 데모는 물론 실제 외부 웹사이트까지 빠르게 탐색하세요.
     </p>
-    <form class="search-form" action="twfwb://search" method="GET">
+    <form class="search-form" action="uranium://search" method="GET">
       <input class="search-input" type="text" name="q" placeholder="내장 페이지 검색 (예: bench, arch, bookmarks)..." />
       <button class="search-btn" type="submit">검색 (Search)</button>
     </form>
@@ -424,16 +424,16 @@ pub(super) const BUILTIN_WELCOME_HTML: &str = r#"<!DOCTYPE html>
       <button class="web-btn" type="submit">웹 검색 (Web Search)</button>
     </form>
     <div class="nav">
-      <a class="btn" href="twfwb://bench">성능 벤치마크 페이지 (Benchmark)</a>
-      <a class="btn-secondary" href="twfwb://bench-100k">100k DOM 스트레스 (100k Nodes)</a>
-      <a class="btn-secondary" href="twfwb://lab">Modern CSS 랩 (Grid/SVG/Forms)</a>
-      <a class="btn-secondary" href="twfwb://js-lab">JS 엔진 랩 (JS Lab)</a>
-      <a class="btn-secondary" href="twfwb://async-lab">비동기 JS 랩 (Async Lab)</a>
-      <a class="btn-secondary" href="twfwb://motion-lab">모션 랩 (Motion Lab)</a>
-      <a class="btn-secondary" href="twfwb://js-bench">JS+DOM 벤치마크 (JS Bench)</a>
-      <a class="btn-secondary" href="twfwb://arch">엔진 아키텍처 (Architecture)</a>
-      <a class="btn-secondary" href="twfwb://bookmarks">★ 북마크 (Bookmarks)</a>
-      <a class="btn-secondary" href="twfwb://history">방문 기록 (History)</a>
+      <a class="btn" href="uranium://bench">성능 벤치마크 페이지 (Benchmark)</a>
+      <a class="btn-secondary" href="uranium://bench-100k">100k DOM 스트레스 (100k Nodes)</a>
+      <a class="btn-secondary" href="uranium://lab">Modern CSS 랩 (Grid/SVG/Forms)</a>
+      <a class="btn-secondary" href="uranium://js-lab">JS 엔진 랩 (JS Lab)</a>
+      <a class="btn-secondary" href="uranium://async-lab">비동기 JS 랩 (Async Lab)</a>
+      <a class="btn-secondary" href="uranium://motion-lab">모션 랩 (Motion Lab)</a>
+      <a class="btn-secondary" href="uranium://js-bench">JS+DOM 벤치마크 (JS Bench)</a>
+      <a class="btn-secondary" href="uranium://arch">엔진 아키텍처 (Architecture)</a>
+      <a class="btn-secondary" href="uranium://bookmarks">★ 북마크 (Bookmarks)</a>
+      <a class="btn-secondary" href="uranium://history">방문 기록 (History)</a>
     </div>
     <div class="section-label">주요 외부 웹사이트 바로가기 (External Web)</div>
     <div class="nav">
@@ -478,7 +478,7 @@ pub(super) const BUILTIN_WELCOME_HTML: &str = r#"<!DOCTYPE html>
     <tbody>
       <tr><td>페이지 내 찾기 (Find-in-Page)</td><td>Ctrl+F / Enter / Esc</td><td>Active</td></tr>
       <tr><td>텍스트 드래그 선택 &amp; 복사</td><td>마우스 드래그 + Ctrl+C / Ctrl+V</td><td>Active</td></tr>
-      <tr><td>북마크 &amp; 방문 기록 저장</td><td>Ctrl+D / ★ / twfwb://bookmarks / twfwb://history</td><td>Persistent</td></tr>
+      <tr><td>북마크 &amp; 방문 기록 저장</td><td>Ctrl+D / ★ / uranium://bookmarks / uranium://history</td><td>Persistent</td></tr>
     </tbody>
   </table>
 

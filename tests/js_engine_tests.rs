@@ -4,15 +4,15 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::thread;
 
-use twfwb::engine::{ConsoleLevel, DisplayCommand};
-use twfwb::shell::{BrowserShell, DevToolsTab, KeyAction, CHROME_TOP_HEIGHT};
-use twfwb::storage::BrowserStorage;
+use uranium_238::engine::{ConsoleLevel, DisplayCommand};
+use uranium_238::shell::{BrowserShell, DevToolsTab, KeyAction, CHROME_TOP_HEIGHT};
+use uranium_238::storage::BrowserStorage;
 
 struct TempDirGuard(PathBuf);
 
 impl TempDirGuard {
     fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("twfwb_{name}_{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("uranium_{name}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).expect("create temp dir");
         Self(path)
@@ -316,7 +316,7 @@ fn js_infinite_loop_and_recursion_halt_safely_within_step_budget() {
 
 #[test]
 fn builtin_js_lab_and_devtools_console_repl_live_evaluation() {
-    let mut shell = BrowserShell::new("twfwb://js-lab", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://js-lab", 1280.0, 800.0);
     let initial_texts = collect_frame_texts(&shell);
     assert!(initial_texts
         .iter()
@@ -327,7 +327,7 @@ fn builtin_js_lab_and_devtools_console_repl_live_evaluation() {
     let (inc_x, inc_y) = find_rendered_text_center(&shell, "+1", CHROME_TOP_HEIGHT, 800.0);
     shell.handle_click(inc_x, inc_y);
     assert_eq!(
-        shell.storage.get_local("twfwb://js-lab", "js_lab_count"),
+        shell.storage.get_local("uranium://js-lab", "js_lab_count"),
         Some("1")
     );
 
@@ -343,7 +343,7 @@ fn builtin_js_lab_and_devtools_console_repl_live_evaluation() {
 
     assert_eq!(shell.active().title, "REPL_OK");
     assert_eq!(
-        shell.storage.get_local("twfwb://js-lab", "js_lab_count"),
+        shell.storage.get_local("uranium://js-lab", "js_lab_count"),
         Some("5")
     );
     let after_repl_texts = collect_frame_texts(&shell);

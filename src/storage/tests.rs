@@ -7,7 +7,7 @@ use super::{now_epoch_secs, BrowserStorage};
 fn bookmarks_and_history_persist_across_reopen() {
     let mut dir = env::temp_dir();
     dir.push(format!(
-        "twfwb_storage_test_{}_{}",
+        "uranium_storage_test_{}_{}",
         std::process::id(),
         now_epoch_secs()
     ));
@@ -15,10 +15,10 @@ fn bookmarks_and_history_persist_across_reopen() {
 
     {
         let mut store = BrowserStorage::open_in(dir.clone());
-        assert!(store.toggle_bookmark("twfwb://welcome", "홈\t제목\n줄바꿈"));
-        assert!(store.is_bookmarked("twfwb://welcome"));
-        store.record_visit("twfwb://welcome", "Welcome <Test>");
-        store.record_visit("twfwb://bench", "Bench");
+        assert!(store.toggle_bookmark("uranium://welcome", "홈\t제목\n줄바꿈"));
+        assert!(store.is_bookmarked("uranium://welcome"));
+        store.record_visit("uranium://welcome", "Welcome <Test>");
+        store.record_visit("uranium://bench", "Bench");
     }
 
     let reloaded = BrowserStorage::open_in(dir.clone());
@@ -27,13 +27,13 @@ fn bookmarks_and_history_persist_across_reopen() {
     assert_eq!(reloaded.history().len(), 2);
 
     let b_html = reloaded.render_bookmarks_html();
-    assert!(b_html.contains("twfwb://welcome"));
+    assert!(b_html.contains("uranium://welcome"));
     let h_html = reloaded.render_history_html();
     assert!(h_html.contains("Welcome &lt;Test&gt;"));
 
     let mut mutable = reloaded;
-    assert!(!mutable.toggle_bookmark("twfwb://welcome", ""));
-    assert!(!mutable.is_bookmarked("twfwb://welcome"));
+    assert!(!mutable.toggle_bookmark("uranium://welcome", ""));
+    assert!(!mutable.is_bookmarked("uranium://welcome"));
     mutable.clear_history();
     assert!(mutable.history().is_empty());
 
@@ -46,7 +46,7 @@ fn cookie_jar_parsing_matching_security_and_persistence() {
 
     let mut dir = env::temp_dir();
     dir.push(format!(
-        "twfwb_cookie_test_{}_{}",
+        "uranium_cookie_test_{}_{}",
         std::process::id(),
         now_epoch_secs()
     ));
@@ -149,7 +149,7 @@ fn web_storage_origin_scoping_persistence_and_download_sanitization() {
     };
 
     assert_eq!(origin_for_url("https://Example.COM:8443/path?a=1"), "https://example.com:8443");
-    assert_eq!(origin_for_url("twfwb://bench/sub"), "twfwb://bench");
+    assert_eq!(origin_for_url("uranium://bench/sub"), "uranium://bench");
     assert_eq!(origin_for_url("file:///C:/test.html"), "file://local");
 
     assert_eq!(
@@ -175,7 +175,7 @@ fn web_storage_origin_scoping_persistence_and_download_sanitization() {
 
     let mut dir = env::temp_dir();
     dir.push(format!(
-        "twfwb_web_storage_test_{}_{}",
+        "uranium_web_storage_test_{}_{}",
         std::process::id(),
         now_epoch_secs()
     ));

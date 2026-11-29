@@ -3,7 +3,7 @@ use crate::net::escape_html;
 use super::BrowserStorage;
 
 impl BrowserStorage {
-    /// Generate the HTML page for `twfwb://bookmarks`.
+    /// Generate the HTML page for `uranium://bookmarks`.
     pub fn render_bookmarks_html(&self) -> String {
         let mut rows = String::new();
         if self.bookmarks.is_empty() {
@@ -28,7 +28,7 @@ impl BrowserStorage {
             r#"<!DOCTYPE html>
 <html>
 <head>
-  <title>tWFWB Bookmarks — 북마크</title>
+  <title>Uranium-238 Bookmarks — 북마크</title>
   <style>
     :root {{ --bg: #0b1120; --surface: #111c33; --border: #334155; --accent: #f59e0b; --link: #38bdf8; }}
     body {{ background-color: var(--bg); color: #e2e8f0; margin: 0; padding: 28px; font-size: 14px; }}
@@ -49,9 +49,9 @@ impl BrowserStorage {
     <h1>★ 북마크 (Saved Bookmarks — {})</h1>
     <p>Ctrl+D 또는 주소창의 ★ 버튼으로 현재 페이지를 즉시 북마크에 추가/해제할 수 있습니다.</p>
     <div class="nav">
-      <a href="twfwb://welcome">홈으로 (Welcome)</a>
-      <a href="twfwb://history">방문 기록 (History)</a>
-      <a href="twfwb://bench">벤치마크 (Bench)</a>
+      <a href="uranium://welcome">홈으로 (Welcome)</a>
+      <a href="uranium://history">방문 기록 (History)</a>
+      <a href="uranium://bench">벤치마크 (Bench)</a>
     </div>
   </div>
   <table>
@@ -68,7 +68,7 @@ impl BrowserStorage {
         )
     }
 
-    /// Generate the HTML page for `twfwb://history`.
+    /// Generate the HTML page for `uranium://history`.
     pub fn render_history_html(&self) -> String {
         let mut rows = String::new();
         if self.history.is_empty() {
@@ -91,7 +91,7 @@ impl BrowserStorage {
             r#"<!DOCTYPE html>
 <html>
 <head>
-  <title>tWFWB History — 방문 기록</title>
+  <title>Uranium-238 History — 방문 기록</title>
   <style>
     :root {{ --bg: #0b1120; --surface: #111c33; --border: #334155; --accent: #38bdf8; }}
     body {{ background-color: var(--bg); color: #e2e8f0; margin: 0; padding: 28px; font-size: 14px; }}
@@ -112,9 +112,9 @@ impl BrowserStorage {
     <h1>방문 기록 (Browsing History — {})</h1>
     <p>최근 방문한 페이지가 최신순으로 저장됩니다.</p>
     <div class="nav">
-      <a href="twfwb://welcome">홈으로 (Welcome)</a>
-      <a href="twfwb://bookmarks">북마크 (Bookmarks)</a>
-      <a href="twfwb://arch">아키텍처 (Arch)</a>
+      <a href="uranium://welcome">홈으로 (Welcome)</a>
+      <a href="uranium://bookmarks">북마크 (Bookmarks)</a>
+      <a href="uranium://arch">아키텍처 (Arch)</a>
     </div>
   </div>
   <table>
@@ -131,7 +131,7 @@ impl BrowserStorage {
         )
     }
 
-    /// Generate the HTML page for `twfwb://storage` showing persisted `localStorage` entries.
+    /// Generate the HTML page for `uranium://storage` showing persisted `localStorage` entries.
     pub fn render_storage_html(&self) -> String {
         let entries = self.list_local(None);
         let mut rows = String::new();
@@ -148,7 +148,7 @@ impl BrowserStorage {
             }
         }
         format!(
-            r#"<!DOCTYPE html><html><head><title>tWFWB Storage — Web Storage</title>
+            r#"<!DOCTYPE html><html><head><title>Uranium-238 Storage — Web Storage</title>
 <style>body {{ background: #0b1120; color: #e2e8f0; margin: 0; padding: 28px; font-size: 13px; }}
 .header {{ background: #111c33; border: 1px solid #38bdf8; border-radius: 10px; padding: 18px; margin-bottom: 16px; }}
 h1 {{ color: #38bdf8; font-size: 22px; margin: 0 0 8px 0; }}

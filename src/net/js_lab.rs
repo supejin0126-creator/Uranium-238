@@ -1,7 +1,7 @@
 pub(super) const BUILTIN_JS_LAB_HTML: &str = r##"<!DOCTYPE html>
 <html>
 <head>
-  <title>tWFWB JS Engine Lab — Custom VM, DOM Events, WebStorage &amp; Console</title>
+  <title>Uranium-238 JS Engine Lab — Custom VM, DOM Events, WebStorage &amp; Console</title>
   <style>
     :root {
       --bg: #0b1120;
@@ -131,14 +131,14 @@ pub(super) const BUILTIN_JS_LAB_HTML: &str = r##"<!DOCTYPE html>
 </head>
 <body>
   <div class="hero">
-    <h1>tWFWB Custom JavaScript Engine Lab (Zero-Crate Rust VM)</h1>
+    <h1>Uranium-238 Custom JavaScript Engine Lab (Zero-Crate Rust VM)</h1>
     <p class="sub">Step-bounded JS Interpreter (100k steps cap) · Live DOM &amp; Style Mutation · Event Bubbling · localStorage · F12 Console REPL</p>
     <div class="nav">
-      <a href="twfwb://welcome">홈으로 (Welcome)</a>
-      <a href="twfwb://lab">CSS 랩 (CSS Lab)</a>
-      <a href="twfwb://async-lab">비동기 JS 랩 (Async Lab)</a>
-      <a href="twfwb://bench">벤치마크 (Bench)</a>
-      <a href="twfwb://storage">저장소 (Storage)</a>
+      <a href="uranium://welcome">홈으로 (Welcome)</a>
+      <a href="uranium://lab">CSS 랩 (CSS Lab)</a>
+      <a href="uranium://async-lab">비동기 JS 랩 (Async Lab)</a>
+      <a href="uranium://bench">벤치마크 (Bench)</a>
+      <a href="uranium://storage">저장소 (Storage)</a>
     </div>
   </div>
 
@@ -157,7 +157,7 @@ pub(super) const BUILTIN_JS_LAB_HTML: &str = r##"<!DOCTYPE html>
 
     <div class="card">
       <h2>2. Dynamic Todo List (DOM + localStorage + Filter)</h2>
-      <form id="todo-form" class="todo-form" action="twfwb://js-lab">
+      <form id="todo-form" class="todo-form" action="uranium://js-lab">
         <input id="todo-input" type="text" name="task" placeholder="새 할 일 입력 (Add task)..." />
         <button id="todo-add" type="submit">추가 (Add)</button>
       </form>
@@ -172,7 +172,7 @@ pub(super) const BUILTIN_JS_LAB_HTML: &str = r##"<!DOCTYPE html>
   </div>
 
   <script>
-    console.info("twfwb://js-lab initialized");
+    console.info("uranium://js-lab initialized");
 
     let count = 0;
     const countEl = document.getElementById("count-val");

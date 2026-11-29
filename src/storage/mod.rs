@@ -53,15 +53,15 @@ pub struct BrowserStorage {
 }
 
 impl BrowserStorage {
-    /// Default persistent directory (`%LOCALAPPDATA%\tWFWB` on Windows).
+    /// Default persistent directory (`%LOCALAPPDATA%\Uranium-238` on Windows).
     pub fn default_dir() -> PathBuf {
         if let Some(local) = env::var_os("LOCALAPPDATA") {
-            return PathBuf::from(local).join("tWFWB");
+            return PathBuf::from(local).join("Uranium-238");
         }
         if let Some(home) = env::var_os("HOME") {
-            return PathBuf::from(home).join(".local").join("share").join("twfwb");
+            return PathBuf::from(home).join(".local").join("share").join("uranium-238");
         }
-        env::temp_dir().join("tWFWB")
+        env::temp_dir().join("Uranium-238")
     }
 
     /// Open persistent storage in the default application data directory.

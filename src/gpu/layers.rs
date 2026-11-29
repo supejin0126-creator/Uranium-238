@@ -90,7 +90,7 @@ impl OpacityLayerPool {
         while self.layers.len() < count {
             let idx = self.layers.len();
             let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(&format!("twfwb-opacity-layer-{idx}")),
+                label: Some(&format!("uranium-opacity-layer-{idx}")),
                 size: wgpu::Extent3d {
                     width,
                     height,
@@ -106,7 +106,7 @@ impl OpacityLayerPool {
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(&format!("twfwb-opacity-bg-{idx}")),
+                label: Some(&format!("uranium-opacity-bg-{idx}")),
                 layout: image_bgl,
                 entries: &[
                     wgpu::BindGroupEntry {

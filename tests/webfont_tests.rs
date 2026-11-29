@@ -5,12 +5,12 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use twfwb::engine::css::parse_stylesheet;
-use twfwb::engine::{DisplayCommand, PageDocument, Rect, TextMeasurer};
-use twfwb::font::FontAtlas;
-use twfwb::gpu::{BatchBuffer, ViewportMetrics};
-use twfwb::net::{self, NetError};
-use twfwb::shell::BrowserShell;
+use uranium_238::engine::css::parse_stylesheet;
+use uranium_238::engine::{DisplayCommand, PageDocument, Rect, TextMeasurer};
+use uranium_238::font::FontAtlas;
+use uranium_238::gpu::{BatchBuffer, ViewportMetrics};
+use uranium_238::net::{self, NetError};
+use uranium_238::shell::BrowserShell;
 
 fn load_real_test_fonts() -> Option<(Vec<u8>, Vec<u8>)> {
     let mono_paths = [
@@ -183,7 +183,7 @@ fn font_atlas_and_measurer_metrics_change_and_cjk_fallback_work() {
         cmds.push(DisplayCommand::Text {
             rect: Rect::new(10.0, (i % 30) as f32 * 20.0, 200.0, 18.0),
             text: format!("iiWW {i} 한"),
-            color: twfwb::engine::Color::rgb(255, 255, 255),
+            color: uranium_238::engine::Color::rgb(255, 255, 255),
             font_size: 16.0,
             bold: false,
         });
@@ -303,7 +303,7 @@ fn http_server_async_web_font_load_and_security_block() {
     assert!(matches!(blocked, Err(NetError::Blocked(_))));
 
     let mut atlas = FontAtlas::new();
-    let mut shell = BrowserShell::new("twfwb://welcome", 1024.0, 768.0);
+    let mut shell = BrowserShell::new("uranium://welcome", 1024.0, 768.0);
     shell.set_text_measurer(Some(atlas.text_measurer()));
     shell.enable_async_network(None);
     shell.navigate_or_async(&format!("http://{addr}/page.html"));

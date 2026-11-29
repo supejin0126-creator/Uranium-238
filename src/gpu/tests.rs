@@ -10,7 +10,7 @@ fn batch_builder_handles_clips_rects_images_and_text() {
     let mut atlas = FontAtlas::new();
     let mut batcher = BatchBuffer::new();
     let mut slots = HashMap::new();
-    slots.insert("twfwb://logo.png".to_string(), 0usize);
+    slots.insert("uranium://logo.png".to_string(), 0usize);
 
     let cmds = vec![
         DisplayCommand::SolidRect {
@@ -20,7 +20,7 @@ fn batch_builder_handles_clips_rects_images_and_text() {
         },
         DisplayCommand::Image {
             rect: Rect::new(20.0, 20.0, 48.0, 48.0),
-            src: "twfwb://logo.png".to_string(),
+            src: "uranium://logo.png".to_string(),
             border_radius: 6.0,
         },
         DisplayCommand::PushClip {
@@ -33,7 +33,7 @@ fn batch_builder_handles_clips_rects_images_and_text() {
         },
         DisplayCommand::Text {
             rect: Rect::new(20.0, 30.0, 200.0, 24.0),
-            text: "tWFWB 테스트".to_string(),
+            text: "Uranium-238 테스트".to_string(),
             color: Color::rgb(255, 255, 255),
             font_size: 16.0,
             bold: true,

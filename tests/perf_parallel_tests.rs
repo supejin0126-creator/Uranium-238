@@ -1,11 +1,11 @@
 use std::sync::Arc;
 use std::thread;
 
-use twfwb::engine::{DisplayCommand, PageDocument, TextMeasurer};
-use twfwb::font::FontAtlas;
-use twfwb::gpu::{BatchBuffer, ViewportMetrics};
-use twfwb::net;
-use twfwb::shell::{BrowserShell, KeyAction, CHROME_TOP_HEIGHT};
+use uranium_238::engine::{DisplayCommand, PageDocument, TextMeasurer};
+use uranium_238::font::FontAtlas;
+use uranium_238::gpu::{BatchBuffer, ViewportMetrics};
+use uranium_238::net;
+use uranium_238::shell::{BrowserShell, KeyAction, CHROME_TOP_HEIGHT};
 
 fn assert_balanced_display_stacks(cmds: &[DisplayCommand]) {
     let mut clip_depth = 0isize;
@@ -110,7 +110,7 @@ fn font_text_measurer_is_thread_safe_and_shell_culls_bench_100k_quads() {
         for _ in 0..4 {
             let m = Arc::clone(&measurer);
             handles.push(s.spawn(move || {
-                let w_ascii = m.measure_text("tWFWB Parallel Layout Benchmark 123", 14.0, false);
+                let w_ascii = m.measure_text("Uranium-238 Parallel Layout Benchmark 123", 14.0, false);
                 let w_ko = m.measure_text("한글 텍스트 실측 메트릭 테스트", 16.0, true);
                 (w_ascii, w_ko)
             }));
@@ -122,7 +122,7 @@ fn font_text_measurer_is_thread_safe_and_shell_culls_bench_100k_quads() {
         assert_eq!(*pair, results[0]);
     }
 
-    let mut shell = BrowserShell::new("twfwb://bench-100k", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://bench-100k", 1280.0, 800.0);
     shell.set_text_measurer(Some(measurer));
     let full_cmds = shell.active().doc.display_list().len();
     let frame_cmds = shell.build_frame_commands();
@@ -149,7 +149,7 @@ fn font_text_measurer_is_thread_safe_and_shell_culls_bench_100k_quads() {
 
 #[test]
 fn incremental_hover_focus_and_input_updates_remain_consistent() {
-    let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
     let _ = shell.handle_mouse_move(160.0, CHROME_TOP_HEIGHT + 160.0);
     assert!(!shell.active().doc.is_dirty());
 
@@ -184,7 +184,7 @@ fn incremental_hover_focus_and_input_updates_remain_consistent() {
 
 #[test]
 fn bench_1m_generates_one_million_nodes_and_culls_cleanly() {
-    let fetched = net::fetch_url("twfwb://bench-1m").expect("twfwb://bench-1m must fetch");
+    let fetched = net::fetch_url("uranium://bench-1m").expect("uranium://bench-1m must fetch");
     assert!(fetched.bytes > 10_000_000);
 
     let mut atlas = FontAtlas::new();
@@ -194,7 +194,7 @@ fn bench_1m_generates_one_million_nodes_and_culls_cleanly() {
     let count = doc.dom_node_count();
     assert!(
         (980_000..=1_020_000).contains(&count),
-        "expected twfwb://bench-1m DOM count in 980,000..=1,020,000, got {count}"
+        "expected uranium://bench-1m DOM count in 980,000..=1,020,000, got {count}"
     );
     assert!(doc.content_height() > 100_000.0);
 

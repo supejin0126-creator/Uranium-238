@@ -18,7 +18,7 @@ use super::{NetError, NetworkLogEntry, MAX_BODY_BYTES};
 const MAX_JS_FETCH_REDIRECTS: usize = 5;
 const MAX_JS_FETCH_HEADERS: usize = 32;
 
-/// Executes a JS `fetch()` request against `twfwb://`, `file://`, or `http(s)://`,
+/// Executes a JS `fetch()` request against `uranium://`, `file://`, or `http(s)://`,
 /// enforcing `is_subresource_allowed` on the initial URL and all redirect hops.
 pub fn execute_js_fetch(
     tab_id: u64,
@@ -57,7 +57,7 @@ pub fn execute_js_fetch(
         );
     }
 
-    if let Some(page) = resolved.strip_prefix("twfwb://") {
+    if let Some(page) = resolved.strip_prefix("uranium://") {
         let key = page.split(['#', '?']).next().unwrap_or(page).trim_end_matches('/');
         if method_str != "GET" && method_str != "HEAD" {
             return fetch_status_ok(

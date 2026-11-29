@@ -1,8 +1,8 @@
 [package]
-name = "twfwb"
+name = "uranium-238"
 version = "0.1.0"
 edition = "2021"
-description = "tWFWB — the World Fastest Web Browser custom engine and GPU shell"
+description = "Uranium-238 — 초고속 순수 Rust 웹 브라우저 엔진"
 
 [dependencies]
 winit = "0.29"

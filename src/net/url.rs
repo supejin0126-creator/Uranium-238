@@ -8,12 +8,12 @@ const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
 pub fn normalize_url(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return "twfwb://welcome".to_string();
+        return "uranium://welcome".to_string();
     }
     if let Some(inner) = strip_prefix_ignore_ascii_case(trimmed, "view-source:") {
         return format!("view-source:{}", normalize_url(inner));
     }
-    for scheme in ["twfwb://", "http://", "https://", "file://"] {
+    for scheme in ["uranium://", "http://", "https://", "file://"] {
         if let Some(rest) = strip_prefix_ignore_ascii_case(trimmed, scheme) {
             return format!("{scheme}{rest}");
         }
@@ -43,7 +43,7 @@ pub fn resolve_url(base_url: &str, href: &str) -> String {
     if strip_prefix_ignore_ascii_case(h, "data:").is_some() {
         return h.to_string();
     }
-    for scheme in ["twfwb://", "http://", "https://", "file://"] {
+    for scheme in ["uranium://", "http://", "https://", "file://"] {
         if let Some(rest) = strip_prefix_ignore_ascii_case(h, scheme) {
             return format!("{scheme}{rest}");
         }
@@ -117,13 +117,13 @@ pub fn encode_form_urlencoded(params: &[(String, String)]) -> String {
 }
 
 /// Security policy: untrusted `http(s)://` pages may only follow links to `http(s)://` targets,
-/// preventing cross-scheme navigation to local `file://` or internal `twfwb://` pages.
+/// preventing cross-scheme navigation to local `file://` or internal `uranium://` pages.
 pub fn is_link_navigation_allowed(from_url: &str, to_url: &str) -> bool {
     is_scheme_transition_allowed(from_url, to_url)
 }
 
 /// Security policy for subresources (`<link rel="stylesheet">`, `<img>`, `<script>`):
-/// untrusted `http(s)://` pages cannot fetch local `file://` or internal `twfwb://` resources;
+/// untrusted `http(s)://` pages cannot fetch local `file://` or internal `uranium://` resources;
 /// safe `data:` URIs (allowlisted image/CSS/JS/plain MIME types) are allowed as subresources only.
 pub fn is_subresource_allowed(page_url: &str, res_url: &str) -> bool {
     let trimmed = res_url.trim();
@@ -140,7 +140,7 @@ fn is_scheme_transition_allowed(from_url: &str, to_url: &str) -> bool {
         return strip_prefix_ignore_ascii_case(to_url.trim(), "http://").is_some()
             || strip_prefix_ignore_ascii_case(to_url.trim(), "https://").is_some();
     }
-    strip_prefix_ignore_ascii_case(to_url.trim(), "twfwb://").is_some()
+    strip_prefix_ignore_ascii_case(to_url.trim(), "uranium://").is_some()
         || strip_prefix_ignore_ascii_case(to_url.trim(), "file://").is_some()
         || strip_prefix_ignore_ascii_case(to_url.trim(), "http://").is_some()
         || strip_prefix_ignore_ascii_case(to_url.trim(), "https://").is_some()

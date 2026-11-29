@@ -488,8 +488,8 @@ mod tests {
             .none-box { display: none; }
             .vis-hide { visibility: hidden; }
         </style></head><body>
-            <div id="fbar" class="fixed-bar"><span id="fixed-child"><a id="l1" href="twfwb://one">FirstLink</a></span></div>
-            <div class="none-box"><a id="skip-none" href="twfwb://skip">SkipNone</a></div>
+            <div id="fbar" class="fixed-bar"><span id="fixed-child"><a id="l1" href="uranium://one">FirstLink</a></span></div>
+            <div class="none-box"><a id="skip-none" href="uranium://skip">SkipNone</a></div>
             <button id="skip-dis" disabled>DisabledBtn</button>
             <input type="hidden" id="skip-hid" value="x" />
             <a id="skip-nohref">AnchorNoHref</a>
@@ -498,7 +498,7 @@ mod tests {
             <input id="c1" type="checkbox" />
             <select id="s1"><option value="a">OptA</option><option value="b">OptB</option></select>
             <span style="opacity: 0.5;">
-                <img id="inl-img" src="twfwb://logo.png" width="24" height="24" />
+                <img id="inl-img" src="uranium://logo.png" width="24" height="24" />
                 <svg width="20" height="20" viewBox="0 0 20 20"><rect x="1" y="1" width="10" height="10" fill="#ff0000" /></svg>
                 <span style="display: inline-block; opacity: 0.4;">BoxOp</span>
             </span>
@@ -527,7 +527,7 @@ mod tests {
         assert_eq!(doc.focused_node(), Some(l1));
         let info = doc.focused_node_info().unwrap();
         assert_eq!(info.tag, "a");
-        assert_eq!(info.href.as_deref(), Some("twfwb://one"));
+        assert_eq!(info.href.as_deref(), Some("uranium://one"));
         assert_eq!(info.text, "FirstLink");
         assert!(info.rect.width > 10.0 && info.rect.height > 8.0);
         assert!(doc.display_list().iter().any(|c| matches!(c, DisplayCommand::Border { color, .. } if *color == crate::engine::Color::rgb(59, 130, 246))));

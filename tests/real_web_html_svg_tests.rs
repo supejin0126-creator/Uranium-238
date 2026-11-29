@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use twfwb::engine::html::{parse_html, parse_html_serial};
-use twfwb::engine::{DisplayCommand, PageDocument, Rect, TextMeasurer};
+use uranium_238::engine::html::{parse_html, parse_html_serial};
+use uranium_238::engine::{DisplayCommand, PageDocument, Rect, TextMeasurer};
 
 struct MockMeasurer;
 

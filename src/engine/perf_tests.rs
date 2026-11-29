@@ -272,7 +272,7 @@ fn measurer_aba_pointer_reuse_body_hover_and_general_sibling_over_64() {
         body { margin: 0; }
         a { color: #0ea5e9; }
         a:hover { background: #2563eb; }
-    </style></head><body><a id="lnk" href="twfwb://arch">HoverAndFocusLink</a></body></html>"#;
+    </style></head><body><a id="lnk" href="uranium://arch">HoverAndFocusLink</a></body></html>"#;
     let mut idoc = PageDocument::render_page(inl_html, "", 400.0, 200.0);
     assert!(idoc.set_hover_at(20.0, 10.0, 0.0));
     assert!(idoc.display_list().iter().any(|c| matches!(

@@ -439,14 +439,14 @@ mod tests {
         assert!(atlas.take_dirty_rows().is_none(), "fresh atlas starts clean");
 
         let mut quads = Vec::new();
-        atlas.layout_text_run("Hello 한글 tWFWB!", [10.0, 20.0], 16.0, false, 1.25, &mut quads);
+        atlas.layout_text_run("Hello 한글 Uranium-238!", [10.0, 20.0], 16.0, false, 1.25, &mut quads);
         assert!(quads.len() >= 10);
         let width = atlas.measure_text("세계에서 가장 빠른 웹 브라우저", 16.0, true);
         assert!(width > 50.0);
 
         let measurer = atlas.text_measurer();
-        let ascii_atlas = atlas.measure_text("Hello tWFWB 12345", 16.0, false);
-        let ascii_fast = measurer.measure_text("Hello tWFWB 12345", 16.0, false);
+        let ascii_atlas = atlas.measure_text("Hello Uranium-238 12345", 16.0, false);
+        let ascii_fast = measurer.measure_text("Hello Uranium-238 12345", 16.0, false);
         assert!(
             (ascii_atlas - ascii_fast).abs() < 0.25,
             "ASCII measurer mismatch: atlas={ascii_atlas}, fast={ascii_fast}"
@@ -457,10 +457,10 @@ mod tests {
             "Korean measurer mismatch: atlas={width}, fast={ko_fast}"
         );
 
-        atlas.prewarm_text_run("Hello 한글 tWFWB!", 16.0, false, 1.25);
+        atlas.prewarm_text_run("Hello 한글 Uranium-238!", 16.0, false, 1.25);
         let mut cached_quads = Vec::new();
         atlas.layout_text_run_cached(
-            "Hello 한글 tWFWB!",
+            "Hello 한글 Uranium-238!",
             [10.0, 20.0],
             16.0,
             false,

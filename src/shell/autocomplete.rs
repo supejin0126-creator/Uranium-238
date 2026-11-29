@@ -9,17 +9,17 @@ const DROPDOWN_ROW_H: f32 = 28.0;
 const DROPDOWN_PAD_Y: f32 = 4.0;
 
 const BUILTIN_SUGGESTIONS: &[(&str, &str)] = &[
-    ("twfwb://welcome", "Welcome — Uranium-238 Portal"),
-    ("twfwb://motion-lab", "Motion Lab — CSS Animation & Compositor"),
-    ("twfwb://async-lab", "Async JS Lab — Promise, fetch(), Timers"),
-    ("twfwb://js-lab", "JS Engine Lab — DOM, Events, REPL"),
-    ("twfwb://lab", "Modern CSS Lab — Grid, SVG, Forms"),
-    ("twfwb://bench", "Performance Benchmark Suite"),
-    ("twfwb://arch", "Engine Pipeline Architecture"),
-    ("twfwb://bookmarks", "Saved Bookmarks"),
-    ("twfwb://history", "Browsing History"),
-    ("twfwb://downloads", "Downloads Manager"),
-    ("twfwb://storage", "Web Storage Inspector"),
+    ("uranium://welcome", "Welcome — Uranium-238 Portal"),
+    ("uranium://motion-lab", "Motion Lab — CSS Animation & Compositor"),
+    ("uranium://async-lab", "Async JS Lab — Promise, fetch(), Timers"),
+    ("uranium://js-lab", "JS Engine Lab — DOM, Events, REPL"),
+    ("uranium://lab", "Modern CSS Lab — Grid, SVG, Forms"),
+    ("uranium://bench", "Performance Benchmark Suite"),
+    ("uranium://arch", "Engine Pipeline Architecture"),
+    ("uranium://bookmarks", "Saved Bookmarks"),
+    ("uranium://history", "Browsing History"),
+    ("uranium://downloads", "Downloads Manager"),
+    ("uranium://storage", "Web Storage Inspector"),
 ];
 
 /// Origin category for an address bar autocomplete suggestion.
@@ -358,7 +358,7 @@ fn score_suggestion(query: &str, url: &str, title: &str, source_bias: u8) -> Opt
     }
     let url_l = url.to_ascii_lowercase();
     let title_l = title.to_ascii_lowercase();
-    let short = url_l.strip_prefix("twfwb://").unwrap_or(&url_l);
+    let short = url_l.strip_prefix("uranium://").unwrap_or(&url_l);
     if url_l.starts_with(query) || short.starts_with(query) {
         Some(source_bias)
     } else if url_l.contains(query) {

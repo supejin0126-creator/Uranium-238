@@ -1,10 +1,10 @@
-use twfwb::engine::css::{
+use uranium_238::engine::css::{
     parse_stylesheet, resolve_css_vars, Display, GridTrack, GridTrackBound, Length, LengthOrAuto,
     MediaQuery,
 };
-use twfwb::engine::html::parse_html;
-use twfwb::engine::style::{resolve_styles, resolve_styles_ex};
-use twfwb::engine::Color;
+use uranium_238::engine::html::parse_html;
+use uranium_238::engine::style::{resolve_styles, resolve_styles_ex};
+use uranium_238::engine::Color;
 
 #[test]
 fn media_queries_types_units_level4_ranges_and_desktop_features() {
@@ -141,10 +141,10 @@ fn important_cascade_priority_and_math_override() {
         LengthOrAuto::Length(Length::Px(250.0))
     );
     // End-to-end check: non-important clamp(100px, 50%, 400px) must not shadow !important 250px in layout
-    let doc = twfwb::engine::PageDocument::render_page(html, "", 1280.0, 800.0);
+    let doc = uranium_238::engine::PageDocument::render_page(html, "", 1280.0, 800.0);
     assert!(doc.display_list().iter().any(|cmd| matches!(
         cmd,
-        twfwb::engine::DisplayCommand::SolidRect { rect, color, .. }
+        uranium_238::engine::DisplayCommand::SolidRect { rect, color, .. }
             if *color == Color::rgb(0x12, 0x34, 0x56) && (rect.width - 250.0).abs() < 0.5
     )));
 }
@@ -241,7 +241,7 @@ fn unsupported_pseudos_fail_entire_selector_never_stripping_to_prefix() {
     let k = &styles[dom.find_by_id("k").unwrap().0];
     assert_eq!(k.background_color, Color::rgb(0x11, 0xaa, 0x22));
     assert_eq!(k.padding_left, Length::Px(9.0));
-    let parsed_list = twfwb::engine::css::parse_selector_list(".ok::before, .keep, #x:focus-within");
+    let parsed_list = uranium_238::engine::css::parse_selector_list(".ok::before, .keep, #x:focus-within");
     assert_eq!(parsed_list.len(), 1);
 }
 

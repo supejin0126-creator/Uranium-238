@@ -5,13 +5,13 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use twfwb::engine::DisplayCommand;
-use twfwb::net::{
+use uranium_238::engine::DisplayCommand;
+use uranium_238::net::{
     canonical_url, cookie_fingerprint, fetch_bytes_with_cache, fetch_url_with_cache,
     is_link_navigation_allowed, post_form_url_with_cookies, CacheControl, HttpCache,
 };
-use twfwb::shell::{BrowserShell, BFCACHE_MAX_ENTRIES, CHROME_TOP_HEIGHT};
-use twfwb::storage::CookieJar;
+use uranium_238::shell::{BrowserShell, BFCACHE_MAX_ENTRIES, CHROME_TOP_HEIGHT};
+use uranium_238::storage::CookieJar;
 
 fn read_request(stream: &mut TcpStream) -> (String, String, String) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
@@ -253,7 +253,7 @@ fn shell_bfcache_instant_back_forward_scroll_zoom_js_async_and_reload_invalidati
         _ => http_resp("404 Not Found", &[], b"missing"),
     });
 
-    let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
     let (url_a, url_b) = (format!("{base}/a"), format!("{base}/b"));
 
     shell.navigate(&url_a);
@@ -302,22 +302,22 @@ fn shell_bfcache_instant_back_forward_scroll_zoom_js_async_and_reload_invalidati
 
 #[test]
 fn bfcache_respects_lru_cap_50k_dom_limit_reload_http_invalidation_and_security() {
-    let mut shell = BrowserShell::new("twfwb://bench-100k", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://bench-100k", 1280.0, 800.0);
     assert!(shell.active().doc.dom_node_count() > 50_000);
-    shell.navigate("twfwb://welcome");
+    shell.navigate("uranium://welcome");
     assert_eq!(shell.active().bfcache.len(), 0);
     assert_eq!(shell.active().bfcache.stats().skips_large_dom, 1);
 
-    let mut tab_shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    let mut tab_shell = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
     for i in 1..=8 {
-        tab_shell.navigate(&format!("twfwb://search?q=p{i}"));
+        tab_shell.navigate(&format!("uranium://search?q=p{i}"));
     }
     assert_eq!(tab_shell.active().bfcache.len(), BFCACHE_MAX_ENTRIES);
-    assert!(!tab_shell.active().bfcache.has_url("twfwb://welcome"));
-    assert!(!tab_shell.active().bfcache.has_url("twfwb://search?q=p1"));
-    assert!(tab_shell.active().bfcache.has_url("twfwb://search?q=p7"));
+    assert!(!tab_shell.active().bfcache.has_url("uranium://welcome"));
+    assert!(!tab_shell.active().bfcache.has_url("uranium://search?q=p1"));
+    assert!(tab_shell.active().bfcache.has_url("uranium://search?q=p7"));
 
-    tab_shell.new_tab("twfwb://arch");
+    tab_shell.new_tab("uranium://arch");
     assert_eq!(tab_shell.active().bfcache.len(), 0);
     assert!(!tab_shell.go_back(), "new tab must not inherit tab 0 BFCache or history");
 
@@ -330,14 +330,14 @@ fn bfcache_respects_lru_cap_50k_dom_limit_reload_http_invalidation_and_security(
             http_resp("200 OK", &[("Content-Type", "text/html"), ("Cache-Control", "max-age=60"), ("ETag", "\"r1\"")], body.as_bytes())
         }
     });
-    let mut rshell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+    let mut rshell = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
     let target = format!("{base}/cached");
     rshell.navigate(&target);
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     rshell.reload();
     assert_eq!(hits.load(Ordering::SeqCst), 2, "reload with ETag must revalidate via If-None-Match");
 
-    assert!(!is_link_navigation_allowed(&target, "twfwb://welcome"));
+    assert!(!is_link_navigation_allowed(&target, "uranium://welcome"));
     assert!(!is_link_navigation_allowed(&target, "file:///C:/Windows/win.ini"));
     drop(srv);
 }

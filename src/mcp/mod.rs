@@ -26,7 +26,7 @@ impl Default for McpServer {
 
 impl McpServer {
     pub fn new() -> Self {
-        let mut shell = BrowserShell::new("twfwb://welcome", 1280.0, 800.0);
+        let mut shell = BrowserShell::new("uranium://welcome", 1280.0, 800.0);
         let font_atlas = FontAtlas::new();
         shell.set_text_measurer(Some(font_atlas.text_measurer()));
         Self {
@@ -78,7 +78,7 @@ impl McpServer {
                         (
                             "serverInfo",
                             JsonValue::obj(vec![
-                                ("name", JsonValue::str("twfwb")),
+                                ("name", JsonValue::str("uranium-238")),
                                 ("version", JsonValue::str(env!("CARGO_PKG_VERSION"))),
                             ]),
                         ),
@@ -215,7 +215,7 @@ fn error_response(id: JsonValue, code: i64, message: &str) -> String {
     .to_json_string()
 }
 
-/// Entry point invoked by `twfwb --mcp`.
+/// Entry point invoked by `uranium-238 --mcp`.
 pub fn run_stdio_server() -> i32 {
     let stdin = io::stdin();
     let stdout = io::stdout();
@@ -224,7 +224,7 @@ pub fn run_stdio_server() -> i32 {
     match server.run_io(stdin.lock(), writer) {
         Ok(()) => 0,
         Err(err) => {
-            eprintln!("tWFWB MCP I/O error: {err}");
+            eprintln!("Uranium-238 MCP I/O error: {err}");
             1
         }
     }

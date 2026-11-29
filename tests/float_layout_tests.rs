@@ -1,11 +1,11 @@
-use twfwb::engine::css::{parse_stylesheet, ClearMode, FloatMode, Property};
-use twfwb::engine::display_list::build_display_list;
-use twfwb::engine::html::parse_html;
-use twfwb::engine::layout::{find_node_rect, hit_test_layout, layout_document};
-use twfwb::engine::style::resolve_styles;
-use twfwb::engine::{DisplayCommand, PageDocument};
+use uranium_238::engine::css::{parse_stylesheet, ClearMode, FloatMode, Property};
+use uranium_238::engine::display_list::build_display_list;
+use uranium_238::engine::html::parse_html;
+use uranium_238::engine::layout::{find_node_rect, hit_test_layout, layout_document};
+use uranium_238::engine::style::resolve_styles;
+use uranium_238::engine::{DisplayCommand, PageDocument};
 
-fn layout_html(html: &str, vw: f32, vh: f32) -> (twfwb::engine::dom::DomTree, Vec<twfwb::engine::style::ComputedStyle>, twfwb::engine::layout::LayoutResult) {
+fn layout_html(html: &str, vw: f32, vh: f32) -> (uranium_238::engine::dom::DomTree, Vec<uranium_238::engine::style::ComputedStyle>, uranium_238::engine::layout::LayoutResult) {
     let dom = parse_html(html);
     let sheet = parse_stylesheet(&dom.extract_styles());
     let styles = resolve_styles(&dom, &sheet);
@@ -113,7 +113,7 @@ fn inline_text_wraps_beside_float_and_recovers_full_width_below() {
     <html><body style="margin:0">
       <div style="width: 260px;">
         <p id="para" style="margin:0; font-size: 16px; line-height: 20px;">
-          <img id="pic" src="twfwb://thumb.png" width="100" height="40" style="float: left;" />
+          <img id="pic" src="uranium://thumb.png" width="100" height="40" style="float: left;" />
           alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron
         </p>
       </div>

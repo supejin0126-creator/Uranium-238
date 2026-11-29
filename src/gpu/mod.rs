@@ -77,7 +77,7 @@ impl GpuRenderer {
 
         let (device, queue) = pollster::block_on(adapter.request_device(
             &wgpu::DeviceDescriptor {
-                label: Some("twfwb-device"),
+                label: Some("uranium-device"),
                 required_features: wgpu::Features::empty(),
                 required_limits: wgpu::Limits::default(),
             },
@@ -131,21 +131,21 @@ impl GpuRenderer {
         surface.configure(&device, &config);
 
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("twfwb-uniforms"),
+            label: Some("uranium-uniforms"),
             size: std::mem::size_of::<FrameUniforms>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
 
         let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("twfwb-instances"),
+            label: Some("uranium-instances"),
             size: (INITIAL_INSTANCE_CAPACITY * std::mem::size_of::<QuadInstance>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
 
         let atlas_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("twfwb-font-atlas"),
+            label: Some("uranium-font-atlas"),
             size: wgpu::Extent3d {
                 width: ATLAS_SIZE,
                 height: ATLAS_SIZE,
@@ -160,7 +160,7 @@ impl GpuRenderer {
         });
         let atlas_view = atlas_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let atlas_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("twfwb-atlas-sampler"),
+            label: Some("uranium-atlas-sampler"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::FilterMode::Nearest,
@@ -168,7 +168,7 @@ impl GpuRenderer {
         });
 
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("twfwb-bgl"),
+            label: Some("uranium-bgl"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
@@ -200,7 +200,7 @@ impl GpuRenderer {
         });
 
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("twfwb-bg"),
+            label: Some("uranium-bg"),
             layout: &bind_group_layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -221,12 +221,12 @@ impl GpuRenderer {
         let image_cache = ImageTextureCache::new(&device, &queue, format.is_srgb());
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("twfwb-quad-shader"),
+            label: Some("uranium-quad-shader"),
             source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(QUAD_SHADER_WGSL)),
         });
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("twfwb-pipeline-layout"),
+            label: Some("uranium-pipeline-layout"),
             bind_group_layouts: &[&bind_group_layout, image_cache.bind_group_layout()],
             push_constant_ranges: &[],
         });
@@ -284,7 +284,7 @@ impl GpuRenderer {
         };
 
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("twfwb-quad-pipeline"),
+            label: Some("uranium-quad-pipeline"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
@@ -444,7 +444,7 @@ impl GpuRenderer {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("twfwb-encoder"),
+                label: Some("uranium-encoder"),
             });
 
         if has_opacity {
@@ -513,7 +513,7 @@ impl GpuRenderer {
         if needed > *capacity {
             let new_cap = needed.next_power_of_two();
             *buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("twfwb-instances"),
+                label: Some("uranium-instances"),
                 size: (new_cap * std::mem::size_of::<QuadInstance>()) as u64,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
@@ -527,7 +527,7 @@ impl GpuRenderer {
 
     fn record_fast_pass(&self, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("twfwb-main-pass"),
+            label: Some("uranium-main-pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view,
                 resolve_target: None,
@@ -584,7 +584,7 @@ impl GpuRenderer {
             };
 
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("twfwb-layer-pass"),
+                label: Some("uranium-layer-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target_view,
                     resolve_target: None,

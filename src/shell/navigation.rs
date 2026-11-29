@@ -230,13 +230,13 @@ impl BrowserShell {
 
     pub(super) fn virtual_storage_html(&self, url: &str) -> Option<String> {
         let trimmed = url.trim_end_matches('/');
-        if trimmed.eq_ignore_ascii_case("twfwb://bookmarks") {
+        if trimmed.eq_ignore_ascii_case("uranium://bookmarks") {
             Some(self.storage.render_bookmarks_html())
-        } else if trimmed.eq_ignore_ascii_case("twfwb://history") {
+        } else if trimmed.eq_ignore_ascii_case("uranium://history") {
             Some(self.storage.render_history_html())
-        } else if trimmed.eq_ignore_ascii_case("twfwb://downloads") {
+        } else if trimmed.eq_ignore_ascii_case("uranium://downloads") {
             Some(self.storage.render_downloads_html())
-        } else if trimmed.eq_ignore_ascii_case("twfwb://storage") {
+        } else if trimmed.eq_ignore_ascii_case("uranium://storage") {
             Some(self.storage.render_storage_html())
         } else {
             None
@@ -349,8 +349,8 @@ impl BrowserShell {
 
 pub(super) fn is_storage_virtual_url(url: &str) -> bool {
     let trimmed = url.trim_end_matches('/');
-    trimmed.eq_ignore_ascii_case("twfwb://bookmarks")
-        || trimmed.eq_ignore_ascii_case("twfwb://history")
-        || trimmed.eq_ignore_ascii_case("twfwb://downloads")
-        || trimmed.eq_ignore_ascii_case("twfwb://storage")
+    trimmed.eq_ignore_ascii_case("uranium://bookmarks")
+        || trimmed.eq_ignore_ascii_case("uranium://history")
+        || trimmed.eq_ignore_ascii_case("uranium://downloads")
+        || trimmed.eq_ignore_ascii_case("uranium://storage")
 }

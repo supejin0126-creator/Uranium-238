@@ -92,9 +92,9 @@ fn fetch_url_inner(
     let start = Instant::now();
     let url = normalize_url(raw_url);
 
-    if let Some(page) = url.strip_prefix("twfwb://") {
+    if let Some(page) = url.strip_prefix("uranium://") {
         let html = builtin_page(page)
-            .ok_or_else(|| NetError::NotFound(format!("Unknown built-in page: twfwb://{page}")))?;
+            .ok_or_else(|| NetError::NotFound(format!("Unknown built-in page: uranium://{page}")))?;
         let elapsed = start.elapsed().as_micros() as u64;
         return Ok(FetchResponse {
             url,
@@ -164,7 +164,7 @@ fn fetch_bytes_with_options(
     }
     let url = normalize_url(trimmed);
 
-    if let Some(page) = url.strip_prefix("twfwb://") {
+    if let Some(page) = url.strip_prefix("uranium://") {
         let key = page.split(['#', '?']).next().unwrap_or(page).trim_end_matches('/');
         if key.eq_ignore_ascii_case("logo.png") {
             let bytes = embedded_logo_png_bytes().to_vec();
@@ -180,7 +180,7 @@ fn fetch_bytes_with_options(
             (body.into_bytes(), mime.to_string())
         } else {
             let html = builtin_page(page).ok_or_else(|| {
-                NetError::NotFound(format!("Unknown built-in resource: twfwb://{page}"))
+                NetError::NotFound(format!("Unknown built-in resource: uranium://{page}"))
             })?;
             (html.into_bytes(), "text/html; charset=utf-8".to_string())
         };

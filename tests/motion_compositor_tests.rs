@@ -1,16 +1,16 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use twfwb::engine::DisplayCommand;
-use twfwb::font::FontAtlas;
-use twfwb::gpu::{BatchBuffer, ViewportMetrics};
-use twfwb::shell::{BrowserShell, ShellAction, CHROME_TOP_HEIGHT};
+use uranium_238::engine::DisplayCommand;
+use uranium_238::font::FontAtlas;
+use uranium_238::gpu::{BatchBuffer, ViewportMetrics};
+use uranium_238::shell::{BrowserShell, ShellAction, CHROME_TOP_HEIGHT};
 
 struct TempDirGuard(PathBuf);
 
 impl TempDirGuard {
     fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("twfwb_{name}_{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("uranium_{name}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).expect("create temp dir");
         Self(path)
@@ -65,14 +65,14 @@ fn find_rendered_text_rect(shell: &BrowserShell, needle: &str) -> (f32, f32, f32
 
 #[test]
 fn motion_lab_keyframes_advance_transforms_pause_resume_and_sticky_header_hit_test() {
-    let mut shell = BrowserShell::new("twfwb://motion-lab", 1280.0, 800.0);
+    let mut shell = BrowserShell::new("uranium://motion-lab", 1280.0, 800.0);
     assert!(shell.active().doc.has_active_animations());
     assert!(shell.active().doc.has_sticky_elements());
     assert!(shell.next_frame_wakeup_ms().is_some_and(|ms| ms <= 16));
 
     // Advance 400ms (25% of 1.6s 360deg spin) -> rotation matrix must become ~90deg ([0, -1, 1, 0, ...]).
     let t0 = collect_transforms(&shell);
-    assert!(!t0.is_empty(), "twfwb://motion-lab must emit PushTransform commands");
+    assert!(!t0.is_empty(), "uranium://motion-lab must emit PushTransform commands");
     shell.pump_frame_advance(400);
     let t400 = collect_transforms(&shell);
     assert_ne!(t0, t400, "animated @keyframes transforms must change as virtual clock advances");
@@ -226,7 +226,7 @@ fn hover_transition_interpolates_and_drives_gpu_affine_batches_then_idles() {
 #[test]
 fn smooth_scroll_converges_cleanly_and_static_pages_have_zero_motion_overhead() {
     // 1. Smooth scroll pacing (<15ms idle + 1..=16ms wakeup) & convergence on tall built-in page
-    let mut motion = BrowserShell::new("twfwb://bench", 1280.0, 800.0);
+    let mut motion = BrowserShell::new("uranium://bench", 1280.0, 800.0);
     assert_eq!(motion.active().scroll_y, 0.0);
     motion.scroll_smooth_by(500.0, 400.0, -320.0);
     let first_step = motion.active().scroll_y;
@@ -250,8 +250,8 @@ fn smooth_scroll_converges_cleanly_and_static_pages_have_zero_motion_overhead() 
         motion.active().scroll_y
     );
 
-    // 2. Zero overhead on twfwb://bench-100k (no transforms/animations/sticky, identity GPU quads)
-    let bench = BrowserShell::new("twfwb://bench-100k", 1280.0, 800.0);
+    // 2. Zero overhead on uranium://bench-100k (no transforms/animations/sticky, identity GPU quads)
+    let bench = BrowserShell::new("uranium://bench-100k", 1280.0, 800.0);
     assert!(!bench.active().doc.has_active_animations());
     assert!(!bench.active().doc.has_sticky_elements());
     assert!(bench.next_frame_wakeup_ms().is_none());

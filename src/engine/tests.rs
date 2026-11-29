@@ -5,7 +5,7 @@ fn full_pipeline_render_relayout_and_hit_test() {
     let html = r#"<!DOCTYPE html>
     <html>
       <head>
-        <title>tWFWB — 세계 최고속 브라우저</title>
+        <title>Uranium-238 — 세계 최고속 브라우저</title>
         <style>
           body { margin: 0; font-size: 16px; background: #f8fafc; color: #0f172a; }
           .container { max-width: 900px; margin: 0 auto; padding: 24px; }
@@ -18,20 +18,20 @@ fn full_pipeline_render_relayout_and_hit_test() {
       <body>
         <div class="container">
           <div class="header">
-            <div class="logo">tWFWB</div>
+            <div class="logo">Uranium-238</div>
             <div class="links">
-              <a href="twfwb://bench">벤치마크</a>
-              <a href="twfwb://arch">아키텍처</a>
+              <a href="uranium://bench">벤치마크</a>
+              <a href="uranium://arch">아키텍처</a>
             </div>
           </div>
-          <p>안녕하세요! Custom Rust browser engine with <a href="twfwb://welcome">Home Link</a> inside paragraph.</p>
+          <p>안녕하세요! Custom Rust browser engine with <a href="uranium://welcome">Home Link</a> inside paragraph.</p>
           <div class="hidden">Should not render</div>
         </div>
       </body>
     </html>"#;
 
     let mut doc = PageDocument::render_page(html, "p { font-size: 18px; }", 1280.0, 720.0);
-    assert_eq!(doc.title(), "tWFWB — 세계 최고속 브라우저");
+    assert_eq!(doc.title(), "Uranium-238 — 세계 최고속 브라우저");
     assert!(doc.dom_node_count() > 10);
     assert!(doc.content_height() >= 720.0);
     assert!(doc.metrics().display_commands > 0);
@@ -55,7 +55,7 @@ fn full_pipeline_render_relayout_and_hit_test() {
         .hit_test(home_rect.x + 2.0, home_rect.y + 2.0)
         .expect("hit_test should hit Home Link");
     assert_eq!(hit.tag, "a");
-    assert_eq!(hit.href.as_deref(), Some("twfwb://welcome"));
+    assert_eq!(hit.href.as_deref(), Some("uranium://welcome"));
     assert_eq!(hit.text, "Home Link");
 
     doc.relayout(360.0, 640.0);
@@ -79,10 +79,10 @@ fn phase2_subresources_hover_focus_forms_find_and_selection() {
         </style>
       </head>
       <body>
-        <img src="twfwb://logo.png" />
-        <a class="btn" href="twfwb://bench">Go Bench</a>
+        <img src="uranium://logo.png" />
+        <a class="btn" href="uranium://bench">Go Bench</a>
         <div class="resp">DesktopOnly</div>
-        <form action="twfwb://search" method="get">
+        <form action="uranium://search" method="get">
           <input type="text" name="q" value="rust" />
           <input type="password" name="pw" value="secret" />
           <textarea name="notes">hi</textarea>
@@ -98,10 +98,10 @@ fn phase2_subresources_hover_focus_forms_find_and_selection() {
     );
 
     let mut doc = PageDocument::render_page(html, "", 1024.0, 768.0);
-    assert_eq!(doc.extract_image_sources(), vec!["twfwb://logo.png"]);
+    assert_eq!(doc.extract_image_sources(), vec!["uranium://logo.png"]);
 
     let mut img_sizes = HashMap::new();
-    img_sizes.insert("twfwb://logo.png".into(), (64, 64));
+    img_sizes.insert("uranium://logo.png".into(), (64, 64));
     assert!(doc.update_image_sizes(&img_sizes, 1024.0, 768.0));
     assert!(!doc.update_image_sizes(&img_sizes, 1024.0, 768.0));
 
@@ -141,7 +141,7 @@ fn phase2_subresources_hover_focus_forms_find_and_selection() {
     assert_eq!(doc.handle_focused_key(InputKey::Left), None);
     assert!(doc.handle_focused_text_input('!'));
     let sub = doc.handle_focused_key(InputKey::Enter).expect("Enter submits form");
-    assert_eq!(sub.action, "twfwb://search");
+    assert_eq!(sub.action, "uranium://search");
     assert_eq!(sub.method, "GET");
     assert!(sub.params.contains(&("q".into(), "rust!웹".into())));
     assert!(sub.params.contains(&("pw".into(), "secret".into())));
@@ -195,7 +195,7 @@ fn hover_state_at_and_stylesheet_precheck_fast_paths() {
         <body>
             <div class="box">Box</div>
             <p class="plain">Plain</p>
-            <a class="btn" href="twfwb://bench">Go</a>
+            <a class="btn" href="uranium://bench">Go</a>
         </body></html>
     "#;
     let mut doc = PageDocument::render_page(html, "", 800.0, 600.0);
@@ -223,7 +223,7 @@ fn hover_state_at_and_stylesheet_precheck_fast_paths() {
     let (changed3, ptr3, href3) = doc.hover_state_at(link_rect.x + 2.0, link_rect.y + 2.0, 0.0);
     assert!(changed3);
     assert!(ptr3);
-    assert_eq!(href3.as_deref(), Some("twfwb://bench"));
+    assert_eq!(href3.as_deref(), Some("uranium://bench"));
     assert!(doc.display_list().iter().any(|c| matches!(
         c,
         DisplayCommand::Text { text, color, .. }
@@ -234,7 +234,7 @@ fn hover_state_at_and_stylesheet_precheck_fast_paths() {
     let (changed4, ptr4, href4) = doc.hover_state_at(link_rect.x + 3.0, link_rect.y + 2.0, 0.0);
     assert!(!changed4);
     assert!(ptr4);
-    assert_eq!(href4.as_deref(), Some("twfwb://bench"));
+    assert_eq!(href4.as_deref(), Some("uranium://bench"));
 
     // Leaving link triggers visual_changed=true back to unhovered state
     let (changed5, ptr5, href5) = doc.hover_state_at(10.0, 10.0, 0.0);
@@ -259,12 +259,12 @@ fn inner_overflow_scroll_and_interactive_checkbox_radio_select_pipeline() {
         </style></head>
         <body>
             <div class="scroller">
-                <div class="row"><a href="twfwb://r1">RowOne</a></div>
-                <div class="row"><a href="twfwb://r2">RowTwo</a></div>
-                <div class="row"><a href="twfwb://r3">RowThree</a></div>
-                <div class="row"><a href="twfwb://r4">RowFour</a></div>
+                <div class="row"><a href="uranium://r1">RowOne</a></div>
+                <div class="row"><a href="uranium://r2">RowTwo</a></div>
+                <div class="row"><a href="uranium://r3">RowThree</a></div>
+                <div class="row"><a href="uranium://r4">RowFour</a></div>
             </div>
-            <form action="twfwb://search" method="GET">
+            <form action="uranium://search" method="GET">
                 <input type="checkbox" name="chk" value="yes" />
                 <input type="radio" name="grp" value="a" checked />
                 <input type="radio" name="grp" value="b" />
@@ -283,7 +283,7 @@ fn inner_overflow_scroll_and_interactive_checkbox_radio_select_pipeline() {
     assert_eq!(
         doc.hit_test_viewport(30.0, 20.0, 0.0)
             .and_then(|h| h.href),
-        Some("twfwb://r1".to_owned())
+        Some("uranium://r1".to_owned())
     );
 
     // Scroll down 80px inside .scroller -> RowThree moves to (y ~ 20)!
@@ -291,7 +291,7 @@ fn inner_overflow_scroll_and_interactive_checkbox_radio_select_pipeline() {
     assert_eq!(
         doc.hit_test_viewport(30.0, 20.0, 0.0)
             .and_then(|h| h.href),
-        Some("twfwb://r3".to_owned())
+        Some("uranium://r3".to_owned())
     );
     // Clamps cleanly and returns false once at bottom
     doc.scroll_element_at(40.0, 30.0, 0.0, 500.0);

@@ -198,7 +198,7 @@ impl BrowserShell {
                 }
             }
             if layout.new_tab_rect.contains(x, y) {
-                self.new_tab("twfwb://welcome");
+                self.new_tab("uranium://welcome");
                 return ShellAction::Redraw;
             }
             return ShellAction::None;
@@ -223,7 +223,7 @@ impl BrowserShell {
             }
             if layout.home_rect.contains(x, y) {
                 self.dismiss_autocomplete();
-                self.navigate_or_async("twfwb://welcome");
+                self.navigate_or_async("uranium://welcome");
                 return ShellAction::Redraw;
             }
             if layout.zoom_rect.contains(x, y) {
@@ -395,7 +395,7 @@ impl BrowserShell {
             }
             KeyAction::ToggleBookmark => {
                 self.toggle_bookmark_active();
-                if self.active().url.eq_ignore_ascii_case("twfwb://bookmarks") {
+                if self.active().url.eq_ignore_ascii_case("uranium://bookmarks") {
                     self.reload();
                 }
                 ShellAction::Redraw
@@ -410,7 +410,7 @@ impl BrowserShell {
                 ShellAction::Redraw
             }
             KeyAction::OpenDownloads => {
-                self.navigate_or_async("twfwb://downloads");
+                self.navigate_or_async("uranium://downloads");
                 ShellAction::Redraw
             }
             KeyAction::ZoomIn => self.zoom_in(),
@@ -419,7 +419,7 @@ impl BrowserShell {
             KeyAction::Copy => ShellAction::None,
             KeyAction::Paste(pasted) => self.handle_text_input(&pasted),
             KeyAction::NewTab => {
-                self.new_tab("twfwb://welcome");
+                self.new_tab("uranium://welcome");
                 ShellAction::Redraw
             }
             KeyAction::CloseTab => {
