@@ -20,6 +20,11 @@ use twfwb::storage::BrowserStorage;
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
 
+    if args.iter().any(|a| a == "--mcp") {
+        let exit_code = twfwb::mcp::run_stdio_server();
+        process::exit(exit_code);
+    }
+
     if args.iter().any(|a| a == "--headless-bench") {
         let exit_code = cli::run_headless_bench(&args);
         process::exit(exit_code);

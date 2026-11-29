@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::engine::arena::NodeId;
-use crate::engine::css::{CalcLength, Length, Overflow, TextDecoration, Visibility};
+use crate::engine::css::{CalcLength, Length, Overflow, Position, TextDecoration, Visibility};
 use crate::engine::layout::sticky::shift_rect;
 use crate::engine::layout::{EdgeOffsets, InlineFragment, LayoutBox};
 use crate::engine::motion::NodeMotionOverride;
@@ -224,10 +224,8 @@ pub(super) fn paint_inline_bg_frag(
         return;
     }
     let iov = motion_overrides.and_then(|m| m.get(&node_id));
-    let live_op = iov.and_then(|o| o.opacity).unwrap_or(st.inline_opacity);
-    if live_op <= 0.001 {
-        return;
-    }
+    let raw_op = iov.and_then(|o| o.opacity).unwrap_or(st.inline_opacity);
+    let live_op = if raw_op <= 0.001 { 1.0 } else { raw_op };
     let live_bg = if is_form_ctl {
         bg_color
     } else {
@@ -277,10 +275,8 @@ pub(super) fn paint_inline_text_frag(
         return;
     }
     let tov = motion_overrides.and_then(|m| m.get(&node_id));
-    let live_op = tov.and_then(|o| o.opacity).unwrap_or(tstyle.inline_opacity);
-    if live_op <= 0.001 {
-        return;
-    }
+    let raw_op = tov.and_then(|o| o.opacity).unwrap_or(tstyle.inline_opacity);
+    let live_op = if raw_op <= 0.001 { 1.0 } else { raw_op };
     let col = if is_form_ctl {
         scale_alpha(color, live_op)
     } else if motion_overrides.is_none() && live_op >= 0.999 {
@@ -342,33 +338,12 @@ pub(super) fn subtree_has_visible_descendant(lb: &LayoutBox, styles: &[ComputedS
     false
 }
 
-/// Returns `true` when an `overflow: hidden` (or `clip`) box is collapsed to zero size,
-/// has `max-height: 0`, or matches the `.sr-only` / `.visually-hidden` (`<= 1.5px x 1.5px`)
-/// pattern so its descendants never leak into the DisplayList.
+/// Returns `true` only for the `.sr-only` / `.visually-hidden` pattern
+/// (`position: absolute`, `overflow: hidden`, and `<= 2px x 2px`).
 #[inline]
-pub(super) fn is_collapsed_overflow_clip(
-    st: &ComputedStyle,
-    box_rect: Rect,
-    pad_rect: Rect,
-) -> bool {
-    if st.overflow != Overflow::Hidden {
-        return false;
-    }
-    if pad_rect.height <= 0.5 || pad_rect.width <= 0.5 {
-        return true;
-    }
-    if box_rect.width <= 1.5 && box_rect.height <= 1.5 {
-        return true;
-    }
-    matches!(
-        st.max_height,
-        Some(
-            Length::Px(v)
-                | Length::Em(v)
-                | Length::Rem(v)
-                | Length::Percent(v)
-                | Length::Vh(v)
-                | Length::Vw(v)
-        ) if v <= 0.5
-    )
+pub(super) fn is_sr_only_clip(st: &ComputedStyle, box_rect: Rect) -> bool {
+    st.position == Position::Absolute
+        && st.overflow == Overflow::Hidden
+        && box_rect.width <= 2.0
+        && box_rect.height <= 2.0
 }

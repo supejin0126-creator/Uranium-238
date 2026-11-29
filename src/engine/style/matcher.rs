@@ -89,6 +89,38 @@ pub(crate) fn collect_matching_hover_roots(
     }
 }
 
+pub(crate) fn query_selector_first(
+    dom: &DomTree,
+    vw: f32,
+    vh: f32,
+    focused: Option<NodeId>,
+    checked: &HashSet<NodeId>,
+    selectors: &[Selector],
+) -> Option<NodeId> {
+    if selectors.is_empty() {
+        return None;
+    }
+    let ctx = StyleContext {
+        dom,
+        vw,
+        vh,
+        hovered_chain: Vec::new(),
+        focused,
+        checked,
+        force_hover: false,
+    };
+    for raw in 0..dom.node_count() {
+        let nid = NodeId(raw);
+        if !matches!(dom.node(nid).kind, NodeKind::Element(_)) {
+            continue;
+        }
+        if selectors.iter().any(|s| selector_matches_opt(&ctx, &[], nid, None, s)) {
+            return Some(nid);
+        }
+    }
+    None
+}
+
 pub(super) fn selector_matches(
     ctx: &StyleContext<'_>,
     elem_indices: &[u32],

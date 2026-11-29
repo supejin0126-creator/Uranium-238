@@ -243,7 +243,7 @@ impl BrowserShell {
         }
     }
 
-    pub(super) fn submit_form(&mut self, sub: FormSubmission) {
+    pub(crate) fn submit_form(&mut self, sub: FormSubmission) {
         let page_url = self.active().url.clone();
         let eff_base = self.active().effective_base_url().to_string();
         let action_base = if sub.action.trim().is_empty() { page_url.as_str() } else { eff_base.as_str() };

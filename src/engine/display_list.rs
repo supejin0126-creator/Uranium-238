@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use crate::engine::arena::NodeId;
 use crate::engine::css::{Length, Overflow, Position, Visibility};
 use crate::engine::display_list_paint::{
-    is_collapsed_overflow_clip, paint_borders, paint_inline_bg_frag, paint_inline_text_frag,
+    is_sr_only_clip, paint_borders, paint_inline_bg_frag, paint_inline_text_frag,
     paint_scrollbar, push_vector_cmd_shifted, resolve_radius, subtree_has_visible_descendant,
 };
 use crate::engine::layout::sticky::{
@@ -265,14 +265,14 @@ fn paint_box(
     let own_opacity = ov
         .and_then(|o| o.opacity)
         .unwrap_or_else(|| style.map(|s| s.own_opacity).unwrap_or(1.0));
-    if own_opacity <= 0.001 || style.is_some_and(|s| s.clip_empty) {
+    if style.is_some_and(|s| s.clip_empty) {
         return;
     }
     let visible = style.map(|s| s.visibility == Visibility::Visible).unwrap_or(true);
     if !visible && !subtree_has_visible_descendant(lb, env.styles) {
         return;
     }
-    let pushed_opacity = own_opacity < 0.999;
+    let pushed_opacity = own_opacity > 0.001 && own_opacity < 0.999;
     if pushed_opacity {
         cmds.push(DisplayCommand::PushOpacity { opacity: own_opacity });
     }
@@ -288,12 +288,12 @@ fn paint_box(
         && style.is_some_and(|s| matches!(s.overflow, Overflow::Scroll | Overflow::Auto));
     let css_clip = style
         .is_some_and(|s| matches!(s.overflow, Overflow::Hidden | Overflow::Scroll | Overflow::Auto));
-    let overflow_clip = matches!(lb.box_type, BoxType::FormControl | BoxType::Svg) || css_clip;
-
     let pad_rect = shift_rect(lb.padding_rect, cur_dx, cur_dy);
     let content_rect = shift_rect(lb.content_rect, cur_dx, cur_dy);
-    let collapsed_overflow =
-        style.is_some_and(|st| is_collapsed_overflow_clip(st, box_rect, pad_rect));
+    let overflow_clip = (matches!(lb.box_type, BoxType::FormControl | BoxType::Svg) || css_clip)
+        && pad_rect.width > 0.5
+        && pad_rect.height > 0.5;
+    let collapsed_overflow = style.is_some_and(|st| is_sr_only_clip(st, box_rect));
     let mut clip_radius = 0.0_f32;
 
     if let Some(st) = style {

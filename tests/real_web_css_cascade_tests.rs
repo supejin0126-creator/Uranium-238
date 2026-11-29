@@ -223,6 +223,7 @@ fn unsupported_pseudos_fail_entire_selector_never_stripping_to_prefix() {
         div > { color: #ff0000 !important; }
         div[bad==1] { color: #ff0000 !important; }
         .ok::before, .keep { background-color: #11aa22; }
+        :is(.bad::before, .keep) { padding-left: 9px; }
     </style></head><body>
         <div id="t" class="ok"><span>Inner</span></div>
         <div id="k" class="keep">Keep</div>
@@ -236,11 +237,12 @@ fn unsupported_pseudos_fail_entire_selector_never_stripping_to_prefix() {
     assert_eq!(t.display, Display::Block);
     assert_eq!(t.background_color, Color::rgba(0, 0, 0, 0));
 
-    // Valid sibling selector in comma list still matches
-    assert_eq!(
-        styles[dom.find_by_id("k").unwrap().0].background_color,
-        Color::rgb(0x11, 0xaa, 0x22)
-    );
+    // Valid sibling selector in comma list & :is() still matches while dropping only unsupported branches
+    let k = &styles[dom.find_by_id("k").unwrap().0];
+    assert_eq!(k.background_color, Color::rgb(0x11, 0xaa, 0x22));
+    assert_eq!(k.padding_left, Length::Px(9.0));
+    let parsed_list = twfwb::engine::css::parse_selector_list(".ok::before, .keep, #x:focus-within");
+    assert_eq!(parsed_list.len(), 1);
 }
 
 #[test]

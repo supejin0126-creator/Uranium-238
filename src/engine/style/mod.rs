@@ -10,7 +10,7 @@ mod ua;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use matcher::{collect_matching_hover_roots, query_selector_dom};
+pub(crate) use matcher::{collect_matching_hover_roots, query_selector_dom, query_selector_first};
 pub use matcher::{hover_chain_could_match, hover_chain_could_match_with_state};
 pub use motion::MotionStyle;
 pub(crate) use parallel::resolve_styles_incremental;

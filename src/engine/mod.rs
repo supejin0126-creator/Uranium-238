@@ -618,4 +618,29 @@ impl PageDocument {
         }
         false
     }
+
+    #[inline]
+    pub(crate) fn dom(&self) -> &DomTree { &self.dom }
+    #[inline]
+    pub(crate) fn styles(&self) -> &[ComputedStyle] { &self.styles }
+    #[inline]
+    pub(crate) fn form_value_str(&self, node_id: usize) -> Option<&str> {
+        self.form_values.get(&NodeId(node_id)).map(|s| s.value.as_str())
+    }
+    #[inline]
+    pub(crate) fn is_node_checked(&self, node_id: usize) -> bool {
+        self.checked_nodes.contains(&NodeId(node_id))
+    }
+    pub(crate) fn query_selector_first(&self, selector: &str) -> Option<usize> {
+        let sels = css::parse_selector_list(selector);
+        style::query_selector_first(
+            &self.dom,
+            self.viewport_width,
+            self.viewport_height,
+            self.focused_node,
+            &self.checked_nodes,
+            &sels,
+        )
+        .map(|id| id.0)
+    }
 }

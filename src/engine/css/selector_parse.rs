@@ -31,7 +31,9 @@ fn parse_selector_list_depth(input: &str, depth: usize) -> Vec<Selector> {
             continue;
         }
         if let Some(sel) = parse_selector(trimmed, depth) {
-            out.push(sel);
+            if !selector_contains_never_match(&sel) {
+                out.push(sel);
+            }
         }
     }
     out
@@ -249,12 +251,21 @@ fn parse_compound_selector(
                             PseudoClass::NeverMatch
                         }
                         ("is", true) => {
-                            PseudoClass::Is(parse_selector_list_depth(arg.unwrap_or(""), depth + 1))
+                            let list = parse_selector_list_depth(arg.unwrap_or(""), depth + 1);
+                            if list.is_empty() {
+                                PseudoClass::NeverMatch
+                            } else {
+                                PseudoClass::Is(list)
+                            }
                         }
-                        ("where", true) => PseudoClass::Where(parse_selector_list_depth(
-                            arg.unwrap_or(""),
-                            depth + 1,
-                        )),
+                        ("where", true) => {
+                            let list = parse_selector_list_depth(arg.unwrap_or(""), depth + 1);
+                            if list.is_empty() {
+                                PseudoClass::NeverMatch
+                            } else {
+                                PseudoClass::Where(list)
+                            }
+                        }
                         ("not", true) => parse_not_selector_list(arg.unwrap_or(""), depth + 1)
                             .map(PseudoClass::Not)
                             .unwrap_or(PseudoClass::NeverMatch),

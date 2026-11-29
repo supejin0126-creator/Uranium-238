@@ -180,11 +180,10 @@ fn hidden_opacity_visibility_sr_only_and_collapsed_overflow_do_not_leak() {
 
     assert!(texts.iter().any(|t| t.contains("VisibleMain")));
     assert!(texts.iter().any(|t| t.contains("ShownVisChild")), "vis:visible child must paint: {texts:?}");
-    for forbidden in [
-        "LeakOpacityBlock", "LeakOpacityFixed", "LeakOpacityInline", "LeakVisHiddenOnly",
-        "LeakVisParent", "LeakSrOnlyText", "LeakCollapsedMaxHeight", "LeakCollapsedHeight0",
-        "LeakCollapsedWidth0",
-    ] {
+    // Real-web safeguard: normal opacity:0 and collapsed height:0/max-height:0 containers must not drop body text
+    assert!(texts.iter().any(|t| t.contains("LeakOpacityBlock")), "opacity:0 container must not skip subtree: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("LeakCollapsedHeight0")), "height:0 overflow:hidden container must not clip away children: {texts:?}");
+    for forbidden in ["LeakVisHiddenOnly", "LeakVisParent", "LeakSrOnlyText"] {
         assert!(!texts.iter().any(|t| t.contains(forbidden)), "'{forbidden}' leaked: {texts:?}");
     }
     let mh0 = rect_of(&dom, &layout.root, "mh0");

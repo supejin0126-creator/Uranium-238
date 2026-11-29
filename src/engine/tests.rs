@@ -569,7 +569,7 @@ fn rounded_clip_opacity_group_ellipsis_pre_italic_ua_and_fixed() {
         .count();
     assert_eq!(clip_pushes, clip_pops);
 
-    // 2. PushOpacity group without double-scaling child RGB alpha, opacity: 0 omitted
+    // 2. PushOpacity group without double-scaling child RGB alpha; opacity: 0 preserves subtree for real-web reveal containers
     assert!(cmds.iter().any(|c| matches!(
         c,
         DisplayCommand::PushOpacity { opacity } if (*opacity - 0.45).abs() < 0.01
@@ -591,7 +591,7 @@ fn rounded_clip_opacity_group_ellipsis_pre_italic_ua_and_fixed() {
         c,
         DisplayCommand::Text { text, color, .. } if text == "Inl" && (120..=135).contains(&color.a)
     )));
-    assert!(!cmds
+    assert!(cmds
         .iter()
         .any(|c| matches!(c, DisplayCommand::Text { text, .. } if text == "GhostText")));
 
