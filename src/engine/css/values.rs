@@ -173,23 +173,32 @@ pub(super) fn parse_font_size(val: &str) -> Option<Length> {
     if let Some(len) = parse_length(val) {
         return Some(len);
     }
-    Some(match val.to_ascii_lowercase().as_str() {
-        "xx-small" => Length::Px(10.0),
-        "x-small" => Length::Px(11.0),
-        "small" => Length::Px(13.0),
-        "medium" => Length::Px(16.0),
-        "large" => Length::Px(18.0),
-        "x-large" => Length::Px(24.0),
-        "xx-large" => Length::Px(32.0),
-        "smaller" => Length::Em(0.85),
-        "larger" => Length::Em(1.2),
-        _ => return None,
-    })
+    if val.eq_ignore_ascii_case("xx-small") {
+        Some(Length::Px(10.0))
+    } else if val.eq_ignore_ascii_case("x-small") {
+        Some(Length::Px(11.0))
+    } else if val.eq_ignore_ascii_case("small") {
+        Some(Length::Px(13.0))
+    } else if val.eq_ignore_ascii_case("medium") {
+        Some(Length::Px(16.0))
+    } else if val.eq_ignore_ascii_case("large") {
+        Some(Length::Px(18.0))
+    } else if val.eq_ignore_ascii_case("x-large") {
+        Some(Length::Px(24.0))
+    } else if val.eq_ignore_ascii_case("xx-large") {
+        Some(Length::Px(32.0))
+    } else if val.eq_ignore_ascii_case("smaller") {
+        Some(Length::Em(0.85))
+    } else if val.eq_ignore_ascii_case("larger") {
+        Some(Length::Em(1.2))
+    } else {
+        None
+    }
 }
 
 pub(super) fn parse_border_shorthand(val: &str) -> (Option<Length>, Option<Color>) {
-    let lower = val.trim().to_ascii_lowercase();
-    if lower == "none" || lower == "0" {
+    let trimmed = val.trim();
+    if trimmed.eq_ignore_ascii_case("none") || trimmed == "0" {
         return (Some(Length::Px(0.0)), None);
     }
     let mut width = None;
@@ -205,11 +214,14 @@ pub(super) fn parse_border_shorthand(val: &str) -> (Option<Length>, Option<Color
 }
 
 fn parse_border_width_token(tok: &str) -> Option<Length> {
-    match tok.to_ascii_lowercase().as_str() {
-        "thin" => Some(Length::Px(1.0)),
-        "medium" => Some(Length::Px(3.0)),
-        "thick" => Some(Length::Px(5.0)),
-        _ => parse_length(tok),
+    if tok.eq_ignore_ascii_case("thin") {
+        Some(Length::Px(1.0))
+    } else if tok.eq_ignore_ascii_case("medium") {
+        Some(Length::Px(3.0))
+    } else if tok.eq_ignore_ascii_case("thick") {
+        Some(Length::Px(5.0))
+    } else {
+        parse_length(tok)
     }
 }
 
@@ -306,7 +318,7 @@ pub fn parse_length(val: &str) -> Option<Length> {
     }
     if starts_with_ci(t, "calc(") {
         if let Some(c) = super::calc::parse_calc(t) {
-            return Some(Length::Calc(c));
+            return Some(Length::calc(c));
         }
     }
     if starts_with_ci(t, "min(") || starts_with_ci(t, "max(") || starts_with_ci(t, "clamp(") {

@@ -50,7 +50,7 @@ use crate::engine::layout::{
     hit_test_viewport_with_motion, hover_href_for_node, layout_document_with_measurer_id,
     select_text_in_display_list, FormFieldState, LayoutBox, StickyViewport,
 };
-use crate::engine::style::resolve_styles_with_state;
+use crate::engine::style::resolve_styles_with_state_tracked;
 use crate::engine::style::ComputedStyle;
 
 #[derive(Debug)]
@@ -229,7 +229,7 @@ impl PageDocument {
         let css_parse_us = t_css.elapsed().as_micros() as u64;
 
         let t_style = Instant::now();
-        let styles = resolve_styles_with_state(
+        let (styles, has_inline_motion) = resolve_styles_with_state_tracked(
             &dom,
             &stylesheet,
             viewport_width,
@@ -259,7 +259,7 @@ impl PageDocument {
         );
         let layout_us = t_layout.elapsed().as_micros() as u64;
 
-        let motion = motion::MotionRuntime::from_initial(&styles, &stylesheet);
+        let motion = motion::MotionRuntime::from_initial_fast(&styles, &stylesheet, has_inline_motion);
         let t_dl = Instant::now();
         let init_vp = StickyViewport {
             scroll_y: initial_scroll_y,

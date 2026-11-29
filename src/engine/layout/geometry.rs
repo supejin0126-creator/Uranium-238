@@ -1,6 +1,6 @@
 use super::{EdgeOffsets, InlineFragment, LayoutBox, LayoutContext};
 use crate::engine::css::ext_parse::StyleMathSlot;
-use crate::engine::css::{BoxSizing, Length, LengthOrAuto, Overflow, Position, ZIndex};
+use crate::engine::css::{BoxSizing, CalcLength, Length, LengthOrAuto, Overflow, Position, ZIndex};
 use crate::engine::style::ComputedStyle;
 
 #[inline]
@@ -11,8 +11,10 @@ pub(super) fn resolve_slot_len(
     pct_base: f32,
     ctx: &LayoutContext,
 ) -> f32 {
-    if let Some(v) = style.math_len(slot, pct_base, ctx.viewport_width, ctx.viewport_height) {
-        return v;
+    if style.math_lengths.is_some() {
+        if let Some(v) = style.math_len(slot, pct_base, ctx.viewport_width, ctx.viewport_height) {
+            return v;
+        }
     }
     resolve_len(normal, pct_base, ctx)
 }
@@ -25,8 +27,10 @@ pub(super) fn resolve_slot_len_auto(
     pct_base: f32,
     ctx: &LayoutContext,
 ) -> Option<f32> {
-    if let Some(v) = style.math_len(slot, pct_base, ctx.viewport_width, ctx.viewport_height) {
-        return Some(v);
+    if style.math_lengths.is_some() {
+        if let Some(v) = style.math_len(slot, pct_base, ctx.viewport_width, ctx.viewport_height) {
+            return Some(v);
+        }
     }
     resolve_len_auto(normal, pct_base, ctx)
 }
@@ -40,7 +44,7 @@ pub(super) fn resolve_len(len: Length, pct_base: f32, ctx: &LayoutContext) -> f3
         Length::Vh(v) => ctx.viewport_height * (v / 100.0),
         Length::Em(e) => e * 16.0,
         Length::Rem(r) => r * 16.0,
-        Length::Calc(c) => c.eval(pct_base, ctx.viewport_width, ctx.viewport_height),
+        Length::Calc(id) => CalcLength::get(id).eval(pct_base, ctx.viewport_width, ctx.viewport_height),
     }
 }
 
@@ -101,9 +105,15 @@ pub(super) fn resolve_edges(
     ctx: &LayoutContext,
 ) -> (EdgeOffsets, EdgeOffsets, EdgeOffsets, bool, bool) {
     let ml_auto = matches!(style.margin_left, LengthOrAuto::Auto)
-        && style.math_len(StyleMathSlot::MarginLeft, pct_base, ctx.viewport_width, ctx.viewport_height).is_none();
+        && (style.math_lengths.is_none()
+            || style
+                .math_len(StyleMathSlot::MarginLeft, pct_base, ctx.viewport_width, ctx.viewport_height)
+                .is_none());
     let mr_auto = matches!(style.margin_right, LengthOrAuto::Auto)
-        && style.math_len(StyleMathSlot::MarginRight, pct_base, ctx.viewport_width, ctx.viewport_height).is_none();
+        && (style.math_lengths.is_none()
+            || style
+                .math_len(StyleMathSlot::MarginRight, pct_base, ctx.viewport_width, ctx.viewport_height)
+                .is_none());
     let margin = EdgeOffsets {
         top: resolve_slot_len_auto(style, StyleMathSlot::MarginTop, style.margin_top, pct_base, ctx).unwrap_or(0.0),
         right: resolve_slot_len_auto(style, StyleMathSlot::MarginRight, style.margin_right, pct_base, ctx).unwrap_or(0.0),
@@ -327,7 +337,8 @@ fn resolve_height_len(
 ) -> Option<f32> {
     match len {
         Length::Percent(p) => containing_height.map(|ch| ch * (p / 100.0)),
-        Length::Calc(c) => {
+        Length::Calc(id) => {
+            let c = CalcLength::get(id);
             if c.percent != 0.0 {
                 containing_height.map(|ch| c.eval(ch, ctx.viewport_width, ctx.viewport_height))
             } else {

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use super::{ComputedStyle, MathLengthList, StyleContext};
+use super::{ComputedStyle, ComputedStyleData, MathLengthList, StyleContext};
 
 static EMPTY_VARS: OnceLock<HashMap<String, String>> = OnceLock::new();
 
@@ -12,10 +12,10 @@ fn vars_map(opt: &Option<Arc<HashMap<String, String>>>) -> &HashMap<String, Stri
 }
 use crate::engine::css::ext_parse::{MathLenExpr, StyleMathSlot};
 use crate::engine::css::{
-    expand_property_resolved, resolve_css_vars_fast, AlignItems, AlignSelf, BoxSizing, ClearMode,
-    Declaration, Display, FlexDirection, FlexWrap, FloatMode, GridAutoRepeat, GridTemplate,
-    GridTrack, GridTrackBound, JustifyContent, Length, LengthOrAuto, Overflow, Position, Property,
-    TextOverflow, ZIndex,
+    expand_property_resolved, resolve_css_vars_fast, AlignItems, AlignSelf, BoxSizing, CalcLength,
+    ClearMode, Declaration, Display, FlexDirection, FlexWrap, FloatMode, GridAutoRepeat,
+    GridTemplate, GridTrack, GridTrackBound, JustifyContent, Length, LengthOrAuto, Overflow,
+    Position, Property, TextOverflow, ZIndex,
 };
 use crate::engine::dom::DomTree;
 use crate::engine::Color;
@@ -25,7 +25,7 @@ impl ComputedStyle {
     /// without allocating an intermediate `HashMap` for `custom_vars`.
     #[inline]
     pub(super) fn inherit_from(parent: &ComputedStyle) -> Self {
-        Self {
+        Self(Arc::new(ComputedStyleData {
             display: Display::Inline,
             box_sizing: BoxSizing::ContentBox,
             position: Position::Static,
@@ -97,14 +97,14 @@ impl ComputedStyle {
             custom_vars: parent.custom_vars.as_ref().map(Arc::clone),
             motion: None,
             math_lengths: None,
-        }
+        }))
     }
 
     /// Lightweight inheritance for text/comment leaf nodes that never resolve CSS `var(...)`,
     /// avoiding `Arc::clone` atomic traffic on text nodes.
     #[inline]
     pub(super) fn inherit_for_leaf(parent: &ComputedStyle, inline_opacity: f32) -> Self {
-        let mut st = Self {
+        let mut st = ComputedStyleData {
             cursor: parent.cursor,
             color: parent.color,
             effective_opacity: parent.effective_opacity,
@@ -122,10 +122,10 @@ impl ComputedStyle {
             white_space: parent.white_space,
             visibility: parent.visibility,
             list_style_type: parent.list_style_type,
-            ..Self::default()
+            ..ComputedStyleData::default()
         };
         st.custom_vars = None;
-        st
+        Self(Arc::new(st))
     }
 }
 
@@ -295,25 +295,26 @@ fn resolve_font_size(len: Length, parent_fs: f32, root_fs: f32, vw: f32, vh: f32
         Length::Rem(r) => root_fs * r,
         Length::Vw(v) => vw * (v / 100.0),
         Length::Vh(v) => vh * (v / 100.0),
-        Length::Calc(c) => {
-            let r = c.resolve_units(parent_fs, root_fs, vw, vh);
+        Length::Calc(id) => {
+            let r = CalcLength::get(id).resolve_units(parent_fs, root_fs, vw, vh);
             r.px + parent_fs * (r.percent / 100.0)
         }
     }
 }
 
 #[inline]
-pub(super) fn resolve_em_rem(
-    len: Length,
-    own_fs: f32,
-    root_fs: f32,
-    vw: f32,
-    vh: f32,
-) -> Length {
+pub(super) fn resolve_em_rem(len: Length, own_fs: f32, root_fs: f32, vw: f32, vh: f32) -> Length {
     match len {
         Length::Em(e) => Length::Px(own_fs * e),
         Length::Rem(r) => Length::Px(root_fs * r),
-        Length::Calc(c) => Length::Calc(c.resolve_units(own_fs, root_fs, vw, vh)),
+        Length::Calc(id) => {
+            let c = CalcLength::get(id);
+            if c.em == 0.0 && c.rem == 0.0 && c.vw == 0.0 && c.vh == 0.0 {
+                Length::Calc(id)
+            } else {
+                Length::calc(c.resolve_units(own_fs, root_fs, vw, vh))
+            }
+        }
         other => other,
     }
 }
@@ -530,6 +531,9 @@ fn apply_declaration(
 /// return `false` so layout refreshes `CullBounds` and inline `BoxBg` fragments.
 #[inline]
 pub(crate) fn layout_affecting_props_equal(a: &ComputedStyle, b: &ComputedStyle) -> bool {
+    if Arc::ptr_eq(&a.0, &b.0) {
+        return true;
+    }
     a.display == b.display
         && a.box_sizing == b.box_sizing
         && a.position == b.position

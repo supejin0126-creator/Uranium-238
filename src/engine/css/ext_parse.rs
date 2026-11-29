@@ -139,9 +139,13 @@ fn supports_declaration(prop: &str, val: &str) -> bool {
     if prop.starts_with("--") {
         return !val.is_empty();
     }
-    let prop_l = prop.to_ascii_lowercase();
+    let prop_l = if prop.bytes().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(prop.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(prop)
+    };
     let mut tmp = Vec::new();
-    super::properties::expand_property_resolved(&prop_l, val, false, &mut tmp);
+    super::properties::expand_property_resolved(prop_l.as_ref(), val, false, &mut tmp);
     !tmp.is_empty() || super::values::contains_ci(val, "var(")
 }
 
@@ -283,7 +287,7 @@ fn parse_single_calc_term(t: &str) -> Option<CalcLength> {
         Length::Rem(rem) => Some(CalcLength { rem, ..CalcLength::zero() }),
         Length::Vw(vw) => Some(CalcLength { vw, ..CalcLength::zero() }),
         Length::Vh(vh) => Some(CalcLength { vh, ..CalcLength::zero() }),
-        Length::Calc(c) => Some(c),
+        Length::Calc(id) => Some(CalcLength::get(id)),
     }
 }
 
@@ -292,7 +296,7 @@ fn parse_basic_len(t: &str) -> Option<Length> {
         return Some(Length::Px(0.0));
     }
     if starts_with_ci(t, "calc(") {
-        return parse_calc(t).map(Length::Calc);
+        return parse_calc(t).map(Length::calc);
     }
     if let Some(num) = strip_suffix_ci(t, "px") {
         return num.trim().parse::<f32>().ok().map(Length::Px);
@@ -540,6 +544,37 @@ pub fn compound_hover_focus(comp: &CompoundSelector) -> (bool, bool) {
         }
     }
     (h, f)
+}
+
+/// Returns `true` if `prop` can produce `position: sticky` or any CSS transform/transition/animation.
+pub(super) fn is_motion_or_sticky_decl(prop: &Property) -> bool {
+    match prop {
+        Property::Position(super::Position::Sticky)
+        | Property::Transform(_)
+        | Property::TransformOrigin(_)
+        | Property::Transition(_)
+        | Property::TransitionProperty(_)
+        | Property::TransitionDuration(_)
+        | Property::TransitionTimingFunction(_)
+        | Property::TransitionDelay(_)
+        | Property::Animation(_)
+        | Property::AnimationName(_)
+        | Property::AnimationDuration(_)
+        | Property::AnimationTimingFunction(_)
+        | Property::AnimationDelay(_)
+        | Property::AnimationIterationCount(_)
+        | Property::AnimationDirection(_)
+        | Property::AnimationFillMode(_)
+        | Property::AnimationPlayState(_) => true,
+        Property::DeferredVar { prop, .. } => {
+            prop == "position"
+                || prop == "transform"
+                || prop == "transform-origin"
+                || prop.starts_with("transition")
+                || prop.starts_with("animation")
+        }
+        _ => false,
+    }
 }
 
 /// Parses CSS `float` and `clear` properties, returning `true` when `name` matched.

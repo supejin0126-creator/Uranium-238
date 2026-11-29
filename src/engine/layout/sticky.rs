@@ -3,7 +3,9 @@ use std::collections::{HashMap, HashSet};
 use super::hit_test::{box_inner_scroll, promote_to_hit_result};
 use super::{collect_fixed_boxes, ordered_child_indices, InlineFragment, LayoutBox};
 use crate::engine::arena::NodeId;
-use crate::engine::css::{Length, LengthOrAuto, Overflow, Position, TransformOp, TransformOrigin, Visibility};
+use crate::engine::css::{
+    CalcLength, Length, LengthOrAuto, Overflow, Position, TransformOp, TransformOrigin, Visibility,
+};
 use crate::engine::dom::{DomTree, NodeKind};
 use crate::engine::motion::NodeMotionOverride;
 use crate::engine::style::ComputedStyle;
@@ -87,7 +89,7 @@ fn resolve_box_len(len: Length, pct_base: f32, vw: f32, vh: f32) -> f32 {
         Length::Vh(v) => vh * (v / 100.0),
         Length::Em(e) => e * 16.0,
         Length::Rem(r) => r * 16.0,
-        Length::Calc(c) => c.eval(pct_base, vw, vh),
+        Length::Calc(id) => CalcLength::get(id).eval(pct_base, vw, vh),
     }
 }
 

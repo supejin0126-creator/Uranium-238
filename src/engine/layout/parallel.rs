@@ -132,47 +132,179 @@ pub(super) fn layout_block_run_parallel(
     }
 }
 
+/// Counts all boxes in `lb`, splitting top-level children across `std::thread::scope`.
+pub(super) fn count_boxes_parallel(lb: &LayoutBox) -> usize {
+    count_boxes_depth(lb, 0)
+}
+
+fn count_boxes_depth(lb: &LayoutBox, depth: usize) -> usize {
+    if lb.children.len() >= 32 && depth < 6 {
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .min((lb.children.len() / 8).max(1));
+        if workers > 1 {
+            let chunk_sz = lb.children.len().div_ceil(workers);
+            let child_sum: usize = std::thread::scope(|s| {
+                let mut handles = Vec::with_capacity(workers);
+                for chunk in lb.children.chunks(chunk_sz) {
+                    handles.push(s.spawn(move || chunk.iter().map(count_boxes_seq).sum::<usize>()));
+                }
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("count_boxes worker panicked"))
+                    .sum()
+            });
+            let inline_sum: usize = lb
+                .inline_items
+                .iter()
+                .map(|frag| match frag {
+                    super::InlineFragment::InlineBox(b) => count_boxes_seq(b),
+                    _ => 0,
+                })
+                .sum();
+            return 1 + child_sum + inline_sum;
+        }
+    }
+    let mut count = 1usize;
+    for c in &lb.children {
+        count += count_boxes_depth(c, depth + 1);
+    }
+    for frag in &lb.inline_items {
+        if let super::InlineFragment::InlineBox(b) = frag {
+            count += count_boxes_seq(b);
+        }
+    }
+    count
+}
+
+fn count_boxes_seq(lb: &LayoutBox) -> usize {
+    let mut count = 1usize;
+    for c in &lb.children {
+        count += count_boxes_seq(c);
+    }
+    for frag in &lb.inline_items {
+        if let super::InlineFragment::InlineBox(b) = frag {
+            count += count_boxes_seq(b);
+        }
+    }
+    count
+}
+
 /// Computes exact vertical visual bounds `(min_y, max_y)` and `has_fixed` flags bottom-up
 /// so viewport culling (`display_list_for_viewport`) and `collect_fixed_boxes` skip
 /// offscreen / non-fixed subtrees in O(1) without any false culls.
+#[allow(dead_code)]
 pub(super) fn finalize_cull_bounds(lb: &mut LayoutBox, styles: &[ComputedStyle]) {
-    let mut min_y = lb.rect.y;
-    let mut max_y = lb.rect.y + lb.rect.height;
-    let mut has_fixed = lb.is_fixed;
+    let _ = finalize_cull_bounds_and_count(lb, styles);
+}
 
-    let style = lb.node_id.map(|id| &styles[id.0]);
-    let mut has_sticky = style.is_some_and(|s| s.position == crate::engine::css::Position::Sticky);
-    let mut has_transform = style.is_some_and(|s| {
-        s.motion
-            .as_deref()
-            .is_some_and(|m| m.has_transform() || m.has_animations() || m.has_transitions())
-    });
-    if let Some(st) = style {
-        if let Some(sh) = st.box_shadow.as_deref() {
-            let expand = sh.blur_radius.abs() + sh.spread_radius.abs() + 2.0;
-            min_y = min_y.min(lb.rect.y + sh.offset_y - expand);
-            max_y = max_y.max(lb.rect.y + lb.rect.height + sh.offset_y + expand);
-        }
-        if st.is_focused {
-            min_y = min_y.min(lb.rect.y - 3.0);
-            max_y = max_y.max(lb.rect.y + lb.rect.height + 3.0);
+/// Computes cull bounds and total box count in a single parallel pass over large subtrees.
+pub(super) fn finalize_cull_bounds_and_count(
+    lb: &mut LayoutBox,
+    styles: &[ComputedStyle],
+) -> usize {
+    finalize_cull_depth(lb, styles, 0)
+}
+
+fn finalize_cull_depth(lb: &mut LayoutBox, styles: &[ComputedStyle], depth: usize) -> usize {
+    let (mut min_y, mut max_y, mut has_fixed, mut has_sticky, mut has_transform, clips) =
+        cull_init_box(lb, styles);
+
+    let mut box_count = 1usize;
+    for frag in &mut lb.inline_items {
+        match frag {
+            super::InlineFragment::InlineBox(ib) => {
+                box_count += finalize_cull_seq(ib, styles);
+                has_fixed |= ib.cull.has_fixed;
+                has_sticky |= ib.cull.has_sticky;
+                has_transform |= ib.cull.has_transform;
+                if !clips && !ib.is_fixed {
+                    min_y = min_y.min(ib.cull.min_y);
+                    max_y = max_y.max(ib.cull.max_y);
+                }
+            }
+            super::InlineFragment::Text { rect, .. }
+            | super::InlineFragment::BoxBg { rect, .. } => {
+                if !clips {
+                    min_y = min_y.min(rect.y);
+                    max_y = max_y.max(rect.y + rect.height);
+                }
+            }
+            super::InlineFragment::Vector(_) => {}
         }
     }
 
-    let clips = matches!(
-        lb.box_type,
-        super::BoxType::FormControl | super::BoxType::Svg
-    ) || style.is_some_and(|s| {
-        matches!(
-            s.overflow,
-            Overflow::Hidden | Overflow::Scroll | Overflow::Auto
-        )
-    });
+    if lb.children.len() >= 32 && depth < 6 {
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .min((lb.children.len() / 8).max(1));
+        if workers > 1 {
+            let chunk_sz = lb.children.len().div_ceil(workers);
+            let child_count: usize = std::thread::scope(|s| {
+                let mut handles = Vec::with_capacity(workers);
+                for chunk in lb.children.chunks_mut(chunk_sz) {
+                    handles.push(s.spawn(move || {
+                        let mut cnt = 0usize;
+                        for child in chunk {
+                            cnt += finalize_cull_seq(child, styles);
+                        }
+                        cnt
+                    }));
+                }
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("cull bounds worker panicked"))
+                    .sum()
+            });
+            box_count += child_count;
+            for child in &lb.children {
+                has_fixed |= child.cull.has_fixed;
+                has_sticky |= child.cull.has_sticky;
+                has_transform |= child.cull.has_transform;
+                if !clips && !child.is_fixed {
+                    min_y = min_y.min(child.cull.min_y);
+                    max_y = max_y.max(child.cull.max_y);
+                }
+            }
+            lb.cull.min_y = min_y;
+            lb.cull.max_y = max_y;
+            lb.cull.has_fixed = has_fixed;
+            lb.cull.has_sticky = has_sticky;
+            lb.cull.has_transform = has_transform;
+            return box_count;
+        }
+    }
+
+    for child in &mut lb.children {
+        box_count += finalize_cull_depth(child, styles, depth + 1);
+        has_fixed |= child.cull.has_fixed;
+        has_sticky |= child.cull.has_sticky;
+        has_transform |= child.cull.has_transform;
+        if !clips && !child.is_fixed {
+            min_y = min_y.min(child.cull.min_y);
+            max_y = max_y.max(child.cull.max_y);
+        }
+    }
+
+    lb.cull.min_y = min_y;
+    lb.cull.max_y = max_y;
+    lb.cull.has_fixed = has_fixed;
+    lb.cull.has_sticky = has_sticky;
+    lb.cull.has_transform = has_transform;
+    box_count
+}
+
+fn finalize_cull_seq(lb: &mut LayoutBox, styles: &[ComputedStyle]) -> usize {
+    let (mut min_y, mut max_y, mut has_fixed, mut has_sticky, mut has_transform, clips) =
+        cull_init_box(lb, styles);
+    let mut box_count = 1usize;
 
     for frag in &mut lb.inline_items {
         match frag {
             super::InlineFragment::InlineBox(ib) => {
-                finalize_cull_bounds(ib, styles);
+                box_count += finalize_cull_seq(ib, styles);
                 has_fixed |= ib.cull.has_fixed;
                 has_sticky |= ib.cull.has_sticky;
                 has_transform |= ib.cull.has_transform;
@@ -193,7 +325,7 @@ pub(super) fn finalize_cull_bounds(lb: &mut LayoutBox, styles: &[ComputedStyle])
     }
 
     for child in &mut lb.children {
-        finalize_cull_bounds(child, styles);
+        box_count += finalize_cull_seq(child, styles);
         has_fixed |= child.cull.has_fixed;
         has_sticky |= child.cull.has_sticky;
         has_transform |= child.cull.has_transform;
@@ -208,4 +340,40 @@ pub(super) fn finalize_cull_bounds(lb: &mut LayoutBox, styles: &[ComputedStyle])
     lb.cull.has_fixed = has_fixed;
     lb.cull.has_sticky = has_sticky;
     lb.cull.has_transform = has_transform;
+    box_count
+}
+
+#[inline]
+fn cull_init_box(lb: &LayoutBox, styles: &[ComputedStyle]) -> (f32, f32, bool, bool, bool, bool) {
+    let mut min_y = lb.rect.y;
+    let mut max_y = lb.rect.y + lb.rect.height;
+    let has_fixed = lb.is_fixed;
+    let mut has_sticky = false;
+    let mut has_transform = false;
+    let mut css_clips = false;
+    if let Some(st) = lb.node_id.map(|id| &*styles[id.0].0) {
+        has_sticky = st.position == crate::engine::css::Position::Sticky;
+        has_transform = st
+            .motion
+            .as_deref()
+            .is_some_and(|m| m.has_transform() || m.has_animations() || m.has_transitions());
+        if let Some(sh) = st.box_shadow.as_deref() {
+            let expand = sh.blur_radius.abs() + sh.spread_radius.abs() + 2.0;
+            min_y = min_y.min(lb.rect.y + sh.offset_y - expand);
+            max_y = max_y.max(lb.rect.y + lb.rect.height + sh.offset_y + expand);
+        }
+        if st.is_focused {
+            min_y = min_y.min(lb.rect.y - 3.0);
+            max_y = max_y.max(lb.rect.y + lb.rect.height + 3.0);
+        }
+        css_clips = matches!(
+            st.overflow,
+            Overflow::Hidden | Overflow::Scroll | Overflow::Auto
+        );
+    }
+    let clips = matches!(
+        lb.box_type,
+        super::BoxType::FormControl | super::BoxType::Svg
+    ) || css_clips;
+    (min_y, max_y, has_fixed, has_sticky, has_transform, clips)
 }

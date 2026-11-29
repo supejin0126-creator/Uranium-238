@@ -3,7 +3,10 @@ use std::sync::Arc;
 
 use super::apply::{layout_affecting_props_equal, propagate_body_background};
 use super::matcher::{IndexedSelector, RuleIndex};
-use super::{resolve_single_node_style, ComputedStyle, StyleContext, StyleScratch};
+use super::{
+    resolve_single_node_cached, resolve_single_node_style, ComputedStyle, StyleContext,
+    StyleScratch,
+};
 use crate::engine::arena::NodeId;
 use crate::engine::css::Stylesheet;
 use crate::engine::dom::{DomTree, NodeKind};
@@ -23,6 +26,7 @@ struct FrontierTask {
     node_id: NodeId,
     elem_index: usize,
     parent_style: ComputedStyle,
+    parent_key: u64,
     parent_inline_op: f32,
     root_font_size: f32,
 }
@@ -58,7 +62,7 @@ pub(super) fn resolve_styles_parallel(
     ctx: &StyleContext<'_>,
     index: &RuleIndex<'_>,
     workers: usize,
-) -> Vec<ComputedStyle> {
+) -> (Vec<ComputedStyle>, bool) {
     let dom = ctx.dom;
     let node_count = dom.node_count();
     let elem_indices = if index.has_ancestor_nth_child {
@@ -67,32 +71,28 @@ pub(super) fn resolve_styles_parallel(
         Vec::new()
     };
     let elem_indices_ref: &[u32] = &elem_indices;
-    let mut styles = vec![ComputedStyle::default(); node_count];
+    let mut styles = Vec::with_capacity(node_count);
+    let fill_step = node_count.div_ceil(workers.max(1));
+    let mut filled = 0usize;
+    while filled < node_count {
+        filled = (filled + fill_step).min(node_count);
+        styles.resize(filled, ComputedStyle::fresh_default());
+    }
     let mut scratch = StyleScratch::new();
+    let mut has_inline_motion = false;
 
     // Expand top-of-tree sequentially until we have enough independent subtrees to balance across threads.
     let target_frontier = (workers * 4).max(8);
-    let (root_style, root_child_inline_op, root_fs) = resolve_single_node_style(
-        ctx,
-        dom.root,
-        1,
-        None,
-        1.0,
-        16.0,
-        index,
-        elem_indices_ref,
-        &mut scratch,
+    let (root_style, root_child_inline_op, root_fs, root_key) = resolve_single_node_cached(
+        ctx, dom.root, 1, None, 1, 1.0, 16.0, index, elem_indices_ref, &mut scratch,
+        &mut has_inline_motion,
     );
+    let root_key = if root_key == 0 { 1 } else { root_key };
     styles[dom.root.0] = root_style.clone();
 
     let mut frontier: Vec<FrontierTask> = Vec::with_capacity(target_frontier * 2);
     push_children_to_frontier(
-        dom,
-        dom.root,
-        &root_style,
-        root_child_inline_op,
-        root_fs,
-        &mut frontier,
+        dom, dom.root, &root_style, root_key, root_child_inline_op, root_fs, &mut frontier,
     );
 
     let mut expanded = 1usize;
@@ -100,28 +100,17 @@ pub(super) fn resolve_styles_parallel(
         let mut next_frontier = Vec::with_capacity(frontier.len() * 4);
         let mut any_expanded = false;
         for task in frontier {
-            let (st, child_inl_op, next_root_fs) = resolve_single_node_style(
-                ctx,
-                task.node_id,
-                task.elem_index,
-                Some(&task.parent_style),
-                task.parent_inline_op,
-                task.root_font_size,
-                index,
-                elem_indices_ref,
-                &mut scratch,
+            let (st, child_inl_op, next_root_fs, self_key) = resolve_single_node_cached(
+                ctx, task.node_id, task.elem_index, Some(&task.parent_style), task.parent_key,
+                task.parent_inline_op, task.root_font_size, index, elem_indices_ref, &mut scratch,
+                &mut has_inline_motion,
             );
             styles[task.node_id.0] = st.clone();
             expanded += 1;
             if dom.node(task.node_id).first_child.is_some() {
                 any_expanded = true;
                 push_children_to_frontier(
-                    dom,
-                    task.node_id,
-                    &st,
-                    child_inl_op,
-                    next_root_fs,
-                    &mut next_frontier,
+                    dom, task.node_id, &st, self_key, child_inl_op, next_root_fs, &mut next_frontier,
                 );
             }
         }
@@ -134,20 +123,13 @@ pub(super) fn resolve_styles_parallel(
     if frontier.len() < 2 {
         for task in frontier {
             resolve_subtree_into_slice(
-                ctx,
-                task.node_id,
-                task.elem_index,
-                &task.parent_style,
-                task.parent_inline_op,
-                task.root_font_size,
-                index,
-                elem_indices_ref,
-                &mut scratch,
-                &mut styles,
+                ctx, task.node_id, task.elem_index, &task.parent_style, task.parent_key,
+                task.parent_inline_op, task.root_font_size, index, elem_indices_ref,
+                &mut scratch, &mut styles, &mut has_inline_motion,
             );
         }
         propagate_body_background(dom, &mut styles);
-        return styles;
+        return (styles, has_inline_motion);
     }
 
     // Sort frontier subtrees by arena NodeId and split `styles` into disjoint `&mut [ComputedStyle]`
@@ -183,33 +165,46 @@ pub(super) fn resolve_styles_parallel(
         work_items.push((start, head, bucket));
     }
 
-    let overflows: Vec<Vec<(NodeId, ComputedStyle)>> = std::thread::scope(|s| {
+    let results: Vec<(Vec<(NodeId, ComputedStyle)>, bool)> = std::thread::scope(|s| {
         let mut handles = Vec::with_capacity(work_items.len());
         for (slice_start, slice_mut, bucket) in work_items {
             handles.push(s.spawn(move || {
                 let mut local_scratch = StyleScratch::new();
                 let mut overflow = Vec::new();
+                let mut local_has_inl_motion = false;
+                let mut local_parent_cache: Option<(u64, ComputedStyle)> = None;
                 let mut local_var_cache: Option<(usize, Arc<HashMap<String, String>>)> = None;
-                for mut task in bucket {
-                    if let Some(ref arc) = task.parent_style.custom_vars {
-                        let ptr = Arc::as_ptr(arc) as usize;
-                        let local_arc = match &local_var_cache {
-                            Some((cached_ptr, cached_arc)) if *cached_ptr == ptr => {
-                                Arc::clone(cached_arc)
+                for task in bucket {
+                    let parent_ref = match &local_parent_cache {
+                        Some((ck, cs)) if *ck == task.parent_key && task.parent_key != 0 => cs.clone(),
+                        _ => {
+                            let mut cloned = ComputedStyle(Arc::new((*task.parent_style.0).clone()));
+                            if let Some(ref arc) = cloned.0.custom_vars {
+                                let ptr = Arc::as_ptr(arc) as usize;
+                                let local_arc = match &local_var_cache {
+                                    Some((cached_ptr, cached_arc)) if *cached_ptr == ptr => {
+                                        Arc::clone(cached_arc)
+                                    }
+                                    _ => {
+                                        let fresh = Arc::new((**arc).clone());
+                                        local_var_cache = Some((ptr, Arc::clone(&fresh)));
+                                        fresh
+                                    }
+                                };
+                                cloned.custom_vars = Some(local_arc);
                             }
-                            _ => {
-                                let fresh = Arc::new((**arc).clone());
-                                local_var_cache = Some((ptr, Arc::clone(&fresh)));
-                                fresh
+                            if task.parent_key != 0 {
+                                local_parent_cache = Some((task.parent_key, cloned.clone()));
                             }
-                        };
-                        task.parent_style.custom_vars = Some(local_arc);
-                    }
+                            cloned
+                        }
+                    };
                     resolve_subtree_into_window(
                         ctx,
                         task.node_id,
                         task.elem_index,
-                        &task.parent_style,
+                        &parent_ref,
+                        task.parent_key,
                         task.parent_inline_op,
                         task.root_font_size,
                         index,
@@ -218,9 +213,10 @@ pub(super) fn resolve_styles_parallel(
                         slice_start,
                         slice_mut,
                         &mut overflow,
+                        &mut local_has_inl_motion,
                     );
                 }
-                overflow
+                (overflow, local_has_inl_motion)
             }));
         }
         handles
@@ -229,20 +225,22 @@ pub(super) fn resolve_styles_parallel(
             .collect()
     });
 
-    for chunk in overflows {
+    for (chunk, worker_inl_motion) in results {
+        has_inline_motion |= worker_inl_motion;
         for (nid, st) in chunk {
             styles[nid.0] = st;
         }
     }
 
     propagate_body_background(dom, &mut styles);
-    styles
+    (styles, has_inline_motion)
 }
 
 fn push_children_to_frontier(
     dom: &DomTree,
     parent: NodeId,
     parent_style: &ComputedStyle,
+    parent_key: u64,
     child_inline_op: f32,
     root_fs: f32,
     out: &mut Vec<FrontierTask>,
@@ -260,6 +258,7 @@ fn push_children_to_frontier(
             node_id: cid,
             elem_index: next_idx,
             parent_style: parent_style.clone(),
+            parent_key,
             parent_inline_op: child_inline_op,
             root_font_size: root_fs,
         });
@@ -273,6 +272,7 @@ fn resolve_subtree_into_window<'a, 'idx>(
     node_id: NodeId,
     elem_index: usize,
     parent_style: &ComputedStyle,
+    parent_key: u64,
     parent_inline_op: f32,
     root_font_size: f32,
     index: &'idx RuleIndex<'a>,
@@ -281,17 +281,11 @@ fn resolve_subtree_into_window<'a, 'idx>(
     slice_start: usize,
     slice_mut: &mut [ComputedStyle],
     overflow: &mut Vec<(NodeId, ComputedStyle)>,
+    has_inline_motion: &mut bool,
 ) {
-    let (style, child_inline_op, next_root_fs) = resolve_single_node_style(
-        ctx,
-        node_id,
-        elem_index,
-        Some(parent_style),
-        parent_inline_op,
-        root_font_size,
-        index,
-        elem_indices,
-        scratch,
+    let (style, child_inline_op, next_root_fs, self_key) = resolve_single_node_cached(
+        ctx, node_id, elem_index, Some(parent_style), parent_key, parent_inline_op,
+        root_font_size, index, elem_indices, scratch, has_inline_motion,
     );
     let mut child = ctx.dom.node(node_id).first_child;
     let mut cidx = 0usize;
@@ -303,18 +297,8 @@ fn resolve_subtree_into_window<'a, 'idx>(
             1
         };
         resolve_subtree_into_window(
-            ctx,
-            cid,
-            next_idx,
-            &style,
-            child_inline_op,
-            next_root_fs,
-            index,
-            elem_indices,
-            scratch,
-            slice_start,
-            slice_mut,
-            overflow,
+            ctx, cid, next_idx, &style, self_key, child_inline_op, next_root_fs,
+            index, elem_indices, scratch, slice_start, slice_mut, overflow, has_inline_motion,
         );
         child = ctx.dom.node(cid).next_sibling;
     }
@@ -331,23 +315,18 @@ fn resolve_subtree_into_slice<'a, 'idx>(
     node_id: NodeId,
     elem_index: usize,
     parent_style: &ComputedStyle,
+    parent_key: u64,
     parent_inline_op: f32,
     root_font_size: f32,
     index: &'idx RuleIndex<'a>,
     elem_indices: &[u32],
     scratch: &mut StyleScratch<'a, 'idx>,
     styles: &mut [ComputedStyle],
+    has_inline_motion: &mut bool,
 ) {
-    let (style, child_inline_op, next_root_fs) = resolve_single_node_style(
-        ctx,
-        node_id,
-        elem_index,
-        Some(parent_style),
-        parent_inline_op,
-        root_font_size,
-        index,
-        elem_indices,
-        scratch,
+    let (style, child_inline_op, next_root_fs, self_key) = resolve_single_node_cached(
+        ctx, node_id, elem_index, Some(parent_style), parent_key, parent_inline_op,
+        root_font_size, index, elem_indices, scratch, has_inline_motion,
     );
     let mut child = ctx.dom.node(node_id).first_child;
     let mut cidx = 0usize;
@@ -359,16 +338,8 @@ fn resolve_subtree_into_slice<'a, 'idx>(
             1
         };
         resolve_subtree_into_slice(
-            ctx,
-            cid,
-            next_idx,
-            &style,
-            child_inline_op,
-            next_root_fs,
-            index,
-            elem_indices,
-            scratch,
-            styles,
+            ctx, cid, next_idx, &style, self_key, child_inline_op, next_root_fs,
+            index, elem_indices, scratch, styles, has_inline_motion,
         );
         child = ctx.dom.node(cid).next_sibling;
     }

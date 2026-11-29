@@ -2,7 +2,7 @@ use super::colors::parse_color;
 use super::values::{
     parse_length, split_top_level, split_ws_respecting_parens, strip_prefix_ci, strip_suffix_ci,
 };
-use super::Length;
+use super::{CalcLength, Length};
 use crate::engine::Color;
 
 /// Parsed CSS `box-shadow` value prior to resolving optional `currentColor`.
@@ -155,7 +155,7 @@ fn parse_px_only_shadow_len(tok: &str) -> Option<f32> {
         Length::Rem(r) => r * 16.0,
         Length::Vw(v) => v * 12.8,
         Length::Vh(v) => v * 8.0,
-        Length::Calc(c) => c.eval(0.0, 1280.0, 800.0),
+        Length::Calc(id) => CalcLength::get(id).eval(0.0, 1280.0, 800.0),
         Length::Percent(_) => return None,
     };
     if px.is_finite() {

@@ -454,7 +454,7 @@ fn fmt_length(l: Length) -> String {
         Length::Rem(v) => format!("{}rem", fmt_num(v)),
         Length::Vw(v) => format!("{}vw", fmt_num(v)),
         Length::Vh(v) => format!("{}vh", fmt_num(v)),
-        Length::Calc(c) => fmt_calc(c),
+        Length::Calc(id) => fmt_calc(CalcLength::get(id)),
     }
 }
 

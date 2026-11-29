@@ -1,10 +1,10 @@
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use crate::engine::arena::NodeId;
-use crate::engine::css::{Length, Overflow, Visibility};
+use crate::engine::css::{Length, Overflow, Position, Visibility};
 use crate::engine::display_list_paint::{
-    paint_borders, paint_scrollbar, push_vector_cmd_shifted, resolve_radius, scale_alpha,
+    paint_borders, paint_inline_bg_frag, paint_inline_text_frag, paint_scrollbar,
+    push_vector_cmd_shifted, resolve_radius,
 };
 use crate::engine::layout::sticky::{
     compute_sticky_offset, resolve_box_transform, shift_rect, transform_rect_y_bounds,
@@ -47,6 +47,29 @@ pub fn build_display_list_ex(
     build_display_list_motion(root, styles, scroll_offsets, vp, None)
 }
 
+fn estimate_subtree_cmds(lb: &LayoutBox, depth: usize) -> usize {
+    let own = 2 + lb.inline_items.len();
+    let n = lb.children.len();
+    if n == 0 {
+        return own;
+    }
+    if depth >= 6 {
+        return own + n * 6;
+    }
+    if n <= 8 {
+        let mut sum = own;
+        for c in &lb.children {
+            sum += estimate_subtree_cmds(c, depth + 1);
+        }
+        return sum;
+    }
+    let s0 = estimate_subtree_cmds(&lb.children[0], depth + 1);
+    let sm = estimate_subtree_cmds(&lb.children[n / 2], depth + 1);
+    let sl = estimate_subtree_cmds(&lb.children[n - 1], depth + 1);
+    let est_child = ((s0 + sm + sl) / 3).max(s0.max(sm).max(sl) / 2);
+    own + est_child * n
+}
+
 /// Generates a paint-ordered [`DisplayCommand`] list applying inner scroll, sticky, and live motion.
 pub(crate) fn build_display_list_motion(
     root: &LayoutBox,
@@ -55,7 +78,9 @@ pub(crate) fn build_display_list_motion(
     vp: StickyViewport,
     motion_overrides: Option<&HashMap<NodeId, NodeMotionOverride>>,
 ) -> Vec<DisplayCommand> {
-    let mut cmds = Vec::with_capacity(128);
+    let raw_est = estimate_subtree_cmds(root, 0);
+    let est = (raw_est + raw_est / 8).clamp(128, 1_500_000);
+    let mut cmds = Vec::with_capacity(est);
     let allow_par = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1)
@@ -133,6 +158,9 @@ fn append_fixed_boxes(
     cull_y: Option<(f32, f32)>,
     cmds: &mut Vec<DisplayCommand>,
 ) {
+    if !root.cull.has_fixed {
+        return;
+    }
     let mut fixed = Vec::new();
     collect_fixed_boxes(root, &mut fixed);
     if !fixed.is_empty() {
@@ -172,31 +200,35 @@ fn paint_box(
         .node_id
         .and_then(|id| env.motion_overrides.and_then(|m| m.get(&id)));
 
-    let pre_rect = shift_rect(lb.rect, acc_dx, acc_dy);
-    let (sdx, sdy) = style
-        .map(|st| {
-            compute_sticky_offset(
-                st,
-                pre_rect,
-                cb_rect,
-                scrollport,
-                env.vp.viewport_w,
-                env.vp.viewport_h,
-            )
-        })
-        .unwrap_or((0.0, 0.0));
+    let (sdx, sdy) = match style {
+        Some(st) if st.position == Position::Sticky => compute_sticky_offset(
+            st,
+            shift_rect(lb.rect, acc_dx, acc_dy),
+            cb_rect,
+            scrollport,
+            env.vp.viewport_w,
+            env.vp.viewport_h,
+        ),
+        _ => (0.0, 0.0),
+    };
     let cur_dx = acc_dx + sdx;
     let cur_dy = acc_dy + sdy;
     let box_rect = shift_rect(lb.rect, cur_dx, cur_dy);
 
-    let transform_mat = resolve_box_transform(
-        lb,
-        style,
-        box_rect,
-        env.motion_overrides,
-        env.vp.viewport_w,
-        env.vp.viewport_h,
-    );
+    let transform_mat = if env.motion_overrides.is_some()
+        || style.is_some_and(|st| st.motion.is_some())
+    {
+        resolve_box_transform(
+            lb,
+            style,
+            box_rect,
+            env.motion_overrides,
+            env.vp.viewport_w,
+            env.vp.viewport_h,
+        )
+    } else {
+        None
+    };
 
     if let Some((min_y, max_y)) = cull_y {
         if !lb.cull.has_sticky && !lb.cull.has_transform && transform_mat.is_none() {
@@ -250,16 +282,28 @@ fn paint_box(
     let mut clip_radius = 0.0_f32;
 
     if let Some(st) = style {
-        let radius = ov
-            .and_then(|o| o.border_radius)
-            .unwrap_or_else(|| resolve_radius(st, box_rect));
-        let min_border = lb.border.top.min(lb.border.right).min(lb.border.bottom).min(lb.border.left);
-        clip_radius = (radius - min_border).max(0.0);
+        let radius = if let Some(r) = ov.and_then(|o| o.border_radius) {
+            r
+        } else if let Length::Px(r) = st.border_radius {
+            r.max(0.0)
+        } else {
+            resolve_radius(st, box_rect)
+        };
+        if css_clip && radius > 0.5 {
+            let min_border = lb.border.top.min(lb.border.right).min(lb.border.bottom).min(lb.border.left);
+            clip_radius = (radius - min_border).max(0.0);
+        }
 
         if visible {
-            let bg_col = ov.and_then(|o| o.background_color).unwrap_or(st.background_color);
-            let bd_col = ov.and_then(|o| o.border_color).unwrap_or(st.border_color);
-            let fg_col = ov.and_then(|o| o.color).unwrap_or(st.color);
+            let (bg_col, bd_col, fg_col) = if let Some(o) = ov {
+                (
+                    o.background_color.unwrap_or(st.background_color),
+                    o.border_color.unwrap_or(st.border_color),
+                    o.color.unwrap_or(st.color),
+                )
+            } else {
+                (st.background_color, st.border_color, st.color)
+            };
 
             if let Some(sh) = st.box_shadow.as_deref() {
                 if box_rect.width > 0.0 && box_rect.height > 0.0 {
@@ -309,7 +353,14 @@ fn paint_box(
                     }
                 }
             }
-            paint_borders(box_rect, lb.border, bd_col, cmds);
+            if bd_col.a > 0
+                && (lb.border.top > 0.0
+                    || lb.border.right > 0.0
+                    || lb.border.bottom > 0.0
+                    || lb.border.left > 0.0)
+            {
+                paint_borders(box_rect, lb.border, bd_col, cmds);
+            }
             if st.is_focused && box_rect.width > 0.0 && box_rect.height > 0.0 {
                 cmds.push(DisplayCommand::Border {
                     rect: Rect::new(
@@ -367,104 +418,21 @@ fn paint_box(
     for frag in &lb.inline_items {
         match frag {
             InlineFragment::BoxBg {
-                node_id,
-                rect,
-                bg_color,
-                border_color,
-                border_width,
-                border_radius,
+                node_id, rect, bg_color, border_color, border_width, border_radius,
             } if visible => {
-                let r = shift_rect(*rect, cur_dx, child_dy);
-                let st = &env.styles[node_id.0];
-                let iov = env.motion_overrides.and_then(|m| m.get(node_id));
-                let live_op = iov.and_then(|o| o.opacity).unwrap_or(st.inline_opacity);
-                let live_bg = if is_form_ctl {
-                    *bg_color
-                } else {
-                    scale_alpha(iov.and_then(|o| o.background_color).unwrap_or(st.background_color), live_op)
-                };
-                let synth_focus = st.is_focused
-                    && ((matches!(st.border_top_width, Length::Px(w) if w < 1.5)
-                        && matches!(st.border_left_width, Length::Px(w) if w < 1.5))
-                        || (*border_width >= 1.5 && st.border_color.a == 0));
-                let live_bc = if is_form_ctl {
-                    *border_color
-                } else if synth_focus {
-                    scale_alpha(Color::rgb(59, 130, 246), live_op)
-                } else {
-                    scale_alpha(iov.and_then(|o| o.border_color).unwrap_or(st.border_color), live_op)
-                };
-                let rad = iov.and_then(|o| o.border_radius).unwrap_or(*border_radius);
-                if live_bg.a > 0 && r.width > 0.0 && r.height > 0.0 {
-                    cmds.push(DisplayCommand::SolidRect { rect: r, color: live_bg, border_radius: rad });
-                }
-                if *border_width > 0.0 && live_bc.a > 0 {
-                    cmds.push(DisplayCommand::Border { rect: r, width: *border_width, color: live_bc });
-                }
+                paint_inline_bg_frag(
+                    env.styles, env.motion_overrides, *node_id, *rect, *bg_color, *border_color,
+                    *border_width, *border_radius, cur_dx, child_dy, is_form_ctl, cmds,
+                );
             }
             InlineFragment::Text {
-                node_id,
-                rect,
-                text,
-                color,
-                font_size,
-                bold,
-                underline,
-                line_through,
+                node_id, rect, text, color, font_size, bold, underline, line_through,
             } => {
-                let tstyle = &env.styles[node_id.0];
-                if tstyle.visibility == Visibility::Visible && !text.is_empty() {
-                    let tov = env.motion_overrides.and_then(|m| m.get(node_id));
-                    let base_col = if is_form_ctl {
-                        *color
-                    } else {
-                        tov.and_then(|o| o.color).or(child_color_ov).unwrap_or(tstyle.color)
-                    };
-                    let live_op = tov.and_then(|o| o.opacity).unwrap_or(tstyle.inline_opacity);
-                    let col = scale_alpha(base_col, live_op);
-                    if col.a > 0 {
-                        let r = shift_rect(*rect, cur_dx, child_dy);
-                        let ul = if is_form_ctl {
-                            *underline
-                        } else {
-                            tstyle.text_decoration == crate::engine::css::TextDecoration::Underline
-                        };
-                        let lt = if is_form_ctl {
-                            *line_through
-                        } else {
-                            tstyle.text_decoration == crate::engine::css::TextDecoration::LineThrough
-                        };
-                        if let Some(ref fam) = tstyle.font_family {
-                            cmds.push(DisplayCommand::PushFontFamily {
-                                family: Arc::clone(fam),
-                            });
-                        }
-                        cmds.push(DisplayCommand::Text {
-                            rect: r,
-                            text: text.clone(),
-                            color: col,
-                            font_size: *font_size,
-                            bold: *bold,
-                        });
-                        if tstyle.font_family.is_some() {
-                            cmds.push(DisplayCommand::PopFontFamily);
-                        }
-                        if ul {
-                            cmds.push(DisplayCommand::SolidRect {
-                                rect: Rect::new(r.x, r.y + font_size + 1.0, r.width, 1.0),
-                                color: col,
-                                border_radius: 0.0,
-                            });
-                        }
-                        if lt {
-                            cmds.push(DisplayCommand::SolidRect {
-                                rect: Rect::new(r.x, r.y + font_size * 0.55, r.width, 1.0),
-                                color: col,
-                                border_radius: 0.0,
-                            });
-                        }
-                    }
-                }
+                paint_inline_text_frag(
+                    env.styles, env.motion_overrides, *node_id, *rect, text, *color, *font_size,
+                    *bold, *underline, *line_through, cur_dx, child_dy, is_form_ctl,
+                    child_color_ov, cmds,
+                );
             }
             InlineFragment::InlineBox(ib) => {
                 let ib_env = PaintEnv { allow_parallel: false, ..env };
@@ -477,59 +445,95 @@ fn paint_box(
         }
     }
 
-    let ordered = ordered_child_indices(&lb.children, env.styles);
-    if env.allow_parallel && child_cull.is_none() && lb.children.len() >= 64 {
-        let indices: Vec<usize> = ordered.collect();
-        let workers = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
-            .min(indices.len() / 16)
-            .max(1);
-        let chunk_sz = indices.len().div_ceil(workers);
-        let worker_env = PaintEnv { allow_parallel: false, ..env };
-        let parts: Vec<Vec<DisplayCommand>> = std::thread::scope(|s| {
-            let mut handles = Vec::with_capacity(workers);
-            for chunk in indices.chunks(chunk_sz) {
-                handles.push(s.spawn(move || {
-                    let mut local = Vec::with_capacity(chunk.len() * 16);
-                    for &idx in chunk {
-                        paint_box(
-                            &lb.children[idx],
-                            worker_env,
-                            cur_dx,
-                            child_dy,
-                            child_cb,
-                            child_sp,
-                            None,
-                            child_color_ov,
-                            &mut local,
-                        );
-                    }
-                    local
-                }));
+    if lb.children.len() == 1 {
+        paint_box(
+            &lb.children[0],
+            env,
+            cur_dx,
+            child_dy,
+            child_cb,
+            child_sp,
+            child_cull,
+            child_color_ov,
+            cmds,
+        );
+    } else if !lb.children.is_empty() {
+        let can_fast_seq = !lb.cull.has_sticky
+            && !lb.children.iter().any(|c| c.has_z_index && c.z_index != 0);
+        let par_ok = env.allow_parallel
+            && child_cull.is_none()
+            && (lb.children.len() >= 64
+                || (lb.children.len() >= 16 && !lb.children[0].children.is_empty()));
+        if par_ok {
+            let n_ch = lb.children.len();
+            let workers = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
+                .min(n_ch / 16)
+                .max(1);
+            let worker_env = PaintEnv { allow_parallel: false, ..env };
+            let sample_est = |a: &LayoutBox, b: &LayoutBox, c: &LayoutBox| {
+                ((estimate_subtree_cmds(a, 1)
+                    + estimate_subtree_cmds(b, 1)
+                    + estimate_subtree_cmds(c, 1))
+                    / 3)
+                    .max(16)
+            };
+            if can_fast_seq {
+                let per_child_est = sample_est(
+                    &lb.children[0],
+                    &lb.children[n_ch / 2],
+                    &lb.children[n_ch - 1],
+                );
+                paint_children_parallel(&lb.children, workers, per_child_est, |child, local| {
+                    paint_box(
+                        child, worker_env, cur_dx, child_dy, child_cb, child_sp, None,
+                        child_color_ov, local,
+                    );
+                }, cmds);
+            } else {
+                let indices: Vec<usize> = ordered_child_indices(&lb.children, env.styles).collect();
+                let m = indices.len();
+                let per_child_est = sample_est(
+                    &lb.children[indices[0]],
+                    &lb.children[indices[m / 2]],
+                    &lb.children[indices[m - 1]],
+                );
+                paint_children_parallel(&indices, workers, per_child_est, |&idx, local| {
+                    paint_box(
+                        &lb.children[idx], worker_env, cur_dx, child_dy, child_cb, child_sp, None,
+                        child_color_ov, local,
+                    );
+                }, cmds);
             }
-            handles
-                .into_iter()
-                .map(|h| h.join().expect("display list worker panicked"))
-                .collect()
-        });
-        cmds.reserve(parts.iter().map(Vec::len).sum());
-        for part in parts {
-            cmds.extend(part);
-        }
-    } else {
-        for idx in ordered {
-            paint_box(
-                &lb.children[idx],
-                env,
-                cur_dx,
-                child_dy,
-                child_cb,
-                child_sp,
-                child_cull,
-                child_color_ov,
-                cmds,
-            );
+        } else if can_fast_seq {
+            for child in &lb.children {
+                paint_box(
+                    child,
+                    env,
+                    cur_dx,
+                    child_dy,
+                    child_cb,
+                    child_sp,
+                    child_cull,
+                    child_color_ov,
+                    cmds,
+                );
+            }
+        } else {
+            for idx in ordered_child_indices(&lb.children, env.styles) {
+                paint_box(
+                    &lb.children[idx],
+                    env,
+                    cur_dx,
+                    child_dy,
+                    child_cb,
+                    child_sp,
+                    child_cull,
+                    child_color_ov,
+                    cmds,
+                );
+            }
         }
     }
 
@@ -544,6 +548,37 @@ fn paint_box(
     }
     if pushed_opacity {
         cmds.push(DisplayCommand::PopOpacity);
+    }
+}
+
+fn paint_children_parallel<T: Sync>(
+    items: &[T],
+    workers: usize,
+    per_child_est: usize,
+    worker_fn: impl Fn(&T, &mut Vec<DisplayCommand>) + Sync,
+    cmds: &mut Vec<DisplayCommand>,
+) {
+    let chunk_sz = items.len().div_ceil(workers);
+    let wf = &worker_fn;
+    let parts: Vec<Vec<DisplayCommand>> = std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(workers);
+        for chunk in items.chunks(chunk_sz) {
+            handles.push(s.spawn(move || {
+                let mut local = Vec::with_capacity(chunk.len() * per_child_est);
+                for item in chunk {
+                    wf(item, &mut local);
+                }
+                local
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("display list worker panicked"))
+            .collect()
+    });
+    cmds.reserve(parts.iter().map(Vec::len).sum());
+    for part in parts {
+        cmds.extend(part);
     }
 }
 

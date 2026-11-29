@@ -1,5 +1,11 @@
-use crate::engine::css::Length;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::engine::arena::NodeId;
+use crate::engine::css::{CalcLength, Length, TextDecoration, Visibility};
+use crate::engine::layout::sticky::shift_rect;
 use crate::engine::layout::EdgeOffsets;
+use crate::engine::motion::NodeMotionOverride;
 use crate::engine::style::ComputedStyle;
 use crate::engine::{Color, DisplayCommand, Rect};
 
@@ -16,7 +22,7 @@ pub(super) fn resolve_radius(st: &ComputedStyle, rect: Rect) -> f32 {
     match st.border_radius {
         Length::Px(r) => r.max(0.0),
         Length::Percent(p) => rect.width.min(rect.height) * (p / 100.0),
-        Length::Calc(c) => c.eval(rect.width.min(rect.height), 1280.0, 800.0).max(0.0),
+        Length::Calc(id) => CalcLength::get(id).eval(rect.width.min(rect.height), 1280.0, 800.0).max(0.0),
         _ => 0.0,
     }
 }
@@ -114,6 +120,7 @@ pub(super) fn push_vector_cmd_shifted(
     }
 }
 
+#[inline]
 pub(super) fn paint_borders(
     rect: Rect,
     b: EdgeOffsets,
@@ -193,4 +200,105 @@ pub(super) fn paint_scrollbar(
         color: Color::rgba(148, 163, 184, 185),
         border_radius: 2.0,
     });
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_inline_bg_frag(
+    styles: &[ComputedStyle],
+    motion_overrides: Option<&HashMap<NodeId, NodeMotionOverride>>,
+    node_id: NodeId,
+    rect: Rect,
+    bg_color: Color,
+    border_color: Color,
+    border_width: f32,
+    border_radius: f32,
+    cur_dx: f32,
+    child_dy: f32,
+    is_form_ctl: bool,
+    cmds: &mut Vec<DisplayCommand>,
+) {
+    let r = shift_rect(rect, cur_dx, child_dy);
+    let st = &styles[node_id.0];
+    let iov = motion_overrides.and_then(|m| m.get(&node_id));
+    let live_op = iov.and_then(|o| o.opacity).unwrap_or(st.inline_opacity);
+    let live_bg = if is_form_ctl {
+        bg_color
+    } else {
+        scale_alpha(iov.and_then(|o| o.background_color).unwrap_or(st.background_color), live_op)
+    };
+    let synth_focus = st.is_focused
+        && ((matches!(st.border_top_width, Length::Px(w) if w < 1.5)
+            && matches!(st.border_left_width, Length::Px(w) if w < 1.5))
+            || (border_width >= 1.5 && st.border_color.a == 0));
+    let live_bc = if is_form_ctl {
+        border_color
+    } else if synth_focus {
+        scale_alpha(Color::rgb(59, 130, 246), live_op)
+    } else {
+        scale_alpha(iov.and_then(|o| o.border_color).unwrap_or(st.border_color), live_op)
+    };
+    let rad = iov.and_then(|o| o.border_radius).unwrap_or(border_radius);
+    if live_bg.a > 0 && r.width > 0.0 && r.height > 0.0 {
+        cmds.push(DisplayCommand::SolidRect { rect: r, color: live_bg, border_radius: rad });
+    }
+    if border_width > 0.0 && live_bc.a > 0 {
+        cmds.push(DisplayCommand::Border { rect: r, width: border_width, color: live_bc });
+    }
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_inline_text_frag(
+    styles: &[ComputedStyle],
+    motion_overrides: Option<&HashMap<NodeId, NodeMotionOverride>>,
+    node_id: NodeId,
+    rect: Rect,
+    text: &str,
+    color: Color,
+    font_size: f32,
+    bold: bool,
+    underline: bool,
+    line_through: bool,
+    cur_dx: f32,
+    child_dy: f32,
+    is_form_ctl: bool,
+    child_color_ov: Option<Color>,
+    cmds: &mut Vec<DisplayCommand>,
+) {
+    let tstyle = &styles[node_id.0];
+    if tstyle.visibility != Visibility::Visible || text.is_empty() {
+        return;
+    }
+    let col = if is_form_ctl {
+        let tov = motion_overrides.and_then(|m| m.get(&node_id));
+        let op = tov.and_then(|o| o.opacity).unwrap_or(tstyle.inline_opacity);
+        scale_alpha(color, op)
+    } else if motion_overrides.is_none() && tstyle.inline_opacity >= 0.999 {
+        child_color_ov.unwrap_or(tstyle.color)
+    } else {
+        let tov = motion_overrides.and_then(|m| m.get(&node_id));
+        let base_col = tov.and_then(|o| o.color).or(child_color_ov).unwrap_or(tstyle.color);
+        let live_op = tov.and_then(|o| o.opacity).unwrap_or(tstyle.inline_opacity);
+        scale_alpha(base_col, live_op)
+    };
+    if col.a == 0 {
+        return;
+    }
+    let r = shift_rect(rect, cur_dx, child_dy);
+    let ul = if is_form_ctl { underline } else { tstyle.text_decoration == TextDecoration::Underline };
+    let lt = if is_form_ctl { line_through } else { tstyle.text_decoration == TextDecoration::LineThrough };
+    if let Some(ref fam) = tstyle.font_family {
+        cmds.push(DisplayCommand::PushFontFamily { family: Arc::clone(fam) });
+    }
+    cmds.push(DisplayCommand::Text { rect: r, text: text.to_owned(), color: col, font_size, bold });
+    if tstyle.font_family.is_some() {
+        cmds.push(DisplayCommand::PopFontFamily);
+    }
+    if ul {
+        cmds.push(DisplayCommand::SolidRect { rect: Rect::new(r.x, r.y + font_size + 1.0, r.width, 1.0), color: col, border_radius: 0.0 });
+    }
+    if lt {
+        cmds.push(DisplayCommand::SolidRect { rect: Rect::new(r.x, r.y + font_size * 0.55, r.width, 1.0), color: col, border_radius: 0.0 });
+    }
 }

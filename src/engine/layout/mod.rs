@@ -1,5 +1,6 @@
 mod block;
 mod flex;
+mod flex_lines;
 mod float_ctx;
 mod geometry;
 mod grid;
@@ -154,16 +155,7 @@ const _: fn() = || {
 
 impl LayoutBox {
     pub fn count_boxes(&self) -> usize {
-        let mut count = 1usize;
-        for c in &self.children {
-            count += c.count_boxes();
-        }
-        for frag in &self.inline_items {
-            if let InlineFragment::InlineBox(b) = frag {
-                count += b.count_boxes();
-            }
-        }
-        count
+        parallel::count_boxes_parallel(self)
     }
 
     pub fn translate(&mut self, dx: f32, dy: f32) {
@@ -279,7 +271,7 @@ pub struct LayoutContext<'a> {
 impl<'a> LayoutContext<'a> {
     #[inline]
     pub(super) fn char_advance(&self, ch: char, font_size: f32, bold: bool) -> f32 {
-        text::char_advance_with(self.text_measurer, ch, font_size, bold)
+        text::char_advance_with_id(self.text_measurer, self.text_measurer_id, ch, font_size, bold)
     }
 
     #[inline]
@@ -295,7 +287,14 @@ impl<'a> LayoutContext<'a> {
         bold: bool,
         family: Option<&str>,
     ) -> f32 {
-        text::char_advance_with_family(self.text_measurer, ch, font_size, bold, family)
+        text::char_advance_with_family_id(
+            self.text_measurer,
+            self.text_measurer_id,
+            ch,
+            font_size,
+            bold,
+            family,
+        )
     }
 
     #[inline]
@@ -481,7 +480,7 @@ pub(crate) fn layout_document_with_measurer_id(
         false,
     );
 
-    parallel::finalize_cull_bounds(&mut root, styles);
+    let box_count = parallel::finalize_cull_bounds_and_count(&mut root, styles);
     let mut natural_height = (root.rect.y + root.rect.height + root.margin.bottom)
         .max(root.cull.max_y)
         .max(0.0);
@@ -495,7 +494,6 @@ pub(crate) fn layout_document_with_measurer_id(
         root.content_rect.height = root.padding_rect.height - root.padding.vertical();
     }
 
-    let box_count = root.count_boxes();
     LayoutResult {
         root,
         content_height: natural_height.max(ctx.viewport_height),

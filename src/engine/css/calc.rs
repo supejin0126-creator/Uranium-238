@@ -1,7 +1,15 @@
-use super::values::strip_suffix_ci;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::{OnceLock, RwLock};
 
 const MAX_CALC_DEPTH: usize = 32;
 const MAX_CALC_TOKENS: usize = 256;
+const CALC_READ_SLOTS: usize = 64;
+const CALC_INTERN_SLOTS: usize = 32;
+
+/// Compact 4-byte handle into the global deduplicated `calc(...)` table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CalcId(pub u32);
 
 /// Linear combination of CSS length units produced by evaluating a `calc(...)` expression.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -12,6 +20,63 @@ pub struct CalcLength {
     pub rem: f32,
     pub vw: f32,
     pub vh: f32,
+}
+
+#[derive(Default)]
+struct CalcTable {
+    entries: Vec<CalcLength>,
+    dedup: HashMap<[u32; 6], u32>,
+}
+
+static CALC_TABLE: OnceLock<RwLock<CalcTable>> = OnceLock::new();
+
+thread_local! {
+    static CALC_READ_CACHE: RefCell<[(u32, CalcLength); CALC_READ_SLOTS]> =
+        const { RefCell::new([(u32::MAX, CalcLength::zero()); CALC_READ_SLOTS]) };
+    static CALC_INTERN_CACHE: RefCell<[([u32; 6], u32); CALC_INTERN_SLOTS]> =
+        const { RefCell::new([([0; 6], u32::MAX); CALC_INTERN_SLOTS]) };
+}
+
+#[inline]
+fn calc_table() -> &'static RwLock<CalcTable> {
+    CALC_TABLE.get_or_init(|| {
+        RwLock::new(CalcTable {
+            entries: Vec::with_capacity(64),
+            dedup: HashMap::with_capacity(64),
+        })
+    })
+}
+
+#[inline]
+fn norm_f32_bits(v: f32) -> u32 {
+    if v == 0.0 {
+        0
+    } else if v.is_nan() {
+        f32::NAN.to_bits()
+    } else {
+        v.to_bits()
+    }
+}
+
+#[inline]
+fn calc_key(c: CalcLength) -> [u32; 6] {
+    [
+        norm_f32_bits(c.px),
+        norm_f32_bits(c.percent),
+        norm_f32_bits(c.em),
+        norm_f32_bits(c.rem),
+        norm_f32_bits(c.vw),
+        norm_f32_bits(c.vh),
+    ]
+}
+
+#[inline]
+fn intern_slot_idx(key: &[u32; 6]) -> usize {
+    let mut h = 0x9e37_79b9_u32;
+    for &k in key {
+        h = h.wrapping_mul(0x85eb_ca6b) ^ k;
+    }
+    (h as usize) & (CALC_INTERN_SLOTS - 1)
 }
 
 impl CalcLength {
@@ -25,6 +90,76 @@ impl CalcLength {
             vw: 0.0,
             vh: 0.0,
         }
+    }
+
+    /// Interns `c` into the thread-safe deduplicated calc table and returns its 4-byte [`CalcId`].
+    pub fn intern(c: Self) -> CalcId {
+        let key = calc_key(c);
+        let islot = intern_slot_idx(&key);
+        if let Some(id) = CALC_INTERN_CACHE.with(|cell| {
+            let cache = cell.borrow();
+            let (k, id) = cache[islot];
+            (id != u32::MAX && k == key).then_some(id)
+        }) {
+            return CalcId(id);
+        }
+
+        if let Ok(guard) = calc_table().read() {
+            if let Some(&id) = guard.dedup.get(&key) {
+                CALC_INTERN_CACHE.with(|cell| cell.borrow_mut()[islot] = (key, id));
+                CALC_READ_CACHE.with(|cell| {
+                    cell.borrow_mut()[(id as usize) & (CALC_READ_SLOTS - 1)] = (id, c);
+                });
+                return CalcId(id);
+            }
+        }
+
+        let id = if let Ok(mut guard) = calc_table().write() {
+            if let Some(&existing) = guard.dedup.get(&key) {
+                existing
+            } else {
+                let next = u32::try_from(guard.entries.len()).unwrap_or(u32::MAX - 1);
+                if (next as usize) >= guard.entries.len() && next < u32::MAX {
+                    guard.entries.push(c);
+                    guard.dedup.insert(key, next);
+                    next
+                } else {
+                    0
+                }
+            }
+        } else {
+            0
+        };
+
+        if id != u32::MAX {
+            CALC_INTERN_CACHE.with(|cell| cell.borrow_mut()[islot] = (key, id));
+            CALC_READ_CACHE.with(|cell| {
+                cell.borrow_mut()[(id as usize) & (CALC_READ_SLOTS - 1)] = (id, c);
+            });
+        }
+        CalcId(id)
+    }
+
+    /// Looks up the [`CalcLength`] for `id`, hitting a lock-free thread-local cache on repeats.
+    #[inline]
+    pub fn get(id: CalcId) -> Self {
+        let rslot = (id.0 as usize) & (CALC_READ_SLOTS - 1);
+        if let Some(val) = CALC_READ_CACHE.with(|cell| {
+            let cache = cell.borrow();
+            let (cached_id, val) = cache[rslot];
+            (cached_id == id.0 && id.0 != u32::MAX).then_some(val)
+        }) {
+            return val;
+        }
+        let val = calc_table()
+            .read()
+            .ok()
+            .and_then(|g| g.entries.get(id.0 as usize).copied())
+            .unwrap_or_else(Self::zero);
+        if id.0 != u32::MAX {
+            CALC_READ_CACHE.with(|cell| cell.borrow_mut()[rslot] = (id.0, val));
+        }
+        val
     }
 
     #[inline]
@@ -309,7 +444,6 @@ fn read_num_or_dim(input: &str, start: usize) -> Option<(CalcTok, usize)> {
     } else {
         return None;
     };
-    let _ = strip_suffix_ci(unit, "");
     Some((CalcTok::Dim(len), i))
 }
 

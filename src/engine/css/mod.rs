@@ -8,12 +8,13 @@ pub mod motion;
 pub mod motion_parse;
 mod parser;
 mod properties;
+mod properties_box;
 mod values;
 
 #[cfg(test)]
 mod tests;
 
-pub use calc::CalcLength;
+pub use calc::{CalcId, CalcLength};
 pub use colors::parse_color;
 pub use crate::engine::real_web::extract_css_imports;
 pub use effects::{
@@ -115,13 +116,26 @@ pub enum Length {
     Rem(f32),
     Vw(f32),
     Vh(f32),
-    Calc(CalcLength),
+    Calc(CalcId),
 }
 
 impl Length {
     #[inline]
     pub const fn zero() -> Self {
         Self::Px(0.0)
+    }
+
+    #[inline]
+    pub fn calc(c: CalcLength) -> Self {
+        Self::Calc(CalcLength::intern(c))
+    }
+
+    #[inline]
+    pub fn resolve_calc(self, pct_base: f32, vw: f32, vh: f32) -> Option<f32> {
+        match self {
+            Self::Calc(id) => Some(CalcLength::get(id).eval(pct_base, vw, vh)),
+            _ => None,
+        }
     }
 }
 
@@ -410,6 +424,7 @@ pub struct Stylesheet {
     pub font_faces: Vec<FontFaceRule>,
     pub has_hover: bool,
     pub has_focus: bool,
+    pub has_motion_or_sticky: bool,
     pub hover_segments: Vec<(usize, usize, usize)>,
 }
 

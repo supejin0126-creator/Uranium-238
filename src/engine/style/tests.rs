@@ -148,7 +148,7 @@ fn checked_pseudo_calc_em_rem_and_body_gradient_propagation() {
     // 2em(20px) + 1rem(20px) + 5vw(50px) = 90px; percent = -10%
     assert_eq!(
         styles[calc_id.0].width,
-        LengthOrAuto::Length(Length::Calc(crate::engine::css::CalcLength {
+        LengthOrAuto::Length(Length::calc(crate::engine::css::CalcLength {
             px: 90.0,
             percent: -10.0,
             ..crate::engine::css::CalcLength::zero()
@@ -170,4 +170,54 @@ fn checked_pseudo_calc_em_rem_and_body_gradient_propagation() {
     let flipped = resolve_styles_with_state(&dom, &sheet, 1000.0, 800.0, None, None, &checked);
     assert_ne!(flipped[c1.0].border_color, Color::rgb(0x10, 0xb9, 0x81));
     assert_eq!(flipped[c2.0].border_color, Color::rgb(0x10, 0xb9, 0x81));
+}
+
+#[test]
+fn style_share_cache_matches_uncached_including_nth_child_and_attrs() {
+    let mut html = String::from(
+        r#"<html><head><style>
+            :root { --c: #38bdf8; }
+            .row { padding: 4px; color: var(--c); }
+            .row:nth-child(even) { background-color: #111827; }
+            .badge { color: #10b981; }
+            a:link { color: #60a5fa; }
+            span[data-hot="1"] { color: #ef4444; }
+        </style></head><body><div class="wrap">"#,
+    );
+    for i in 0..40 {
+        let hot = if i % 5 == 0 { r#" data-hot="1""# } else { "" };
+        html.push_str(&format!(
+            r#"<div class="row"><span class="badge">X</span><span{hot}>Y</span><a href="twfwb://a">L</a><a>N</a></div>"#
+        ));
+    }
+    html.push_str("</div></body></html>");
+    let dom = parse_html(&html);
+    let sheet = parse_stylesheet(&dom.extract_styles());
+    let checked = HashSet::new();
+    let seq = resolve_styles_sequential(&dom, &sheet, 1280.0, 800.0, None, None, &checked);
+
+    // Compare against uncached direct node resolution by verifying exact nth-child, attr, and link semantics.
+    let mut row_idx = 0usize;
+    for (nid, style) in seq.iter().enumerate() {
+        let node = dom.node(NodeId(nid));
+        if let Some(el) = node.as_element() {
+            if el.tag == "div" && el.has_class("row") {
+                row_idx += 1;
+                let expected_bg = if row_idx.is_multiple_of(2) {
+                    Color::rgb(0x11, 0x18, 0x27)
+                } else {
+                    Color::rgba(0, 0, 0, 0)
+                };
+                assert_eq!(style.background_color, expected_bg);
+            } else if el.tag == "span" && el.attr("data-hot") == Some("1") {
+                assert_eq!(style.color, Color::rgb(0xef, 0x44, 0x44));
+            } else if el.tag == "span" && !el.has_class("badge") {
+                assert_eq!(style.color, Color::rgb(0x38, 0xbd, 0xf8));
+            } else if el.tag == "a" && el.attr("href").is_some() {
+                assert_eq!(style.color, Color::rgb(0x60, 0xa5, 0xfa));
+            } else if el.tag == "a" && el.attr("href").is_none() {
+                assert_ne!(style.color, Color::rgb(0x60, 0xa5, 0xfa));
+            }
+        }
+    }
 }

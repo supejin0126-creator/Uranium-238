@@ -1,7 +1,8 @@
 use std::borrow::Cow;
 
 use super::ext_parse::{
-    compound_hover_focus, scan_paren_arg, selector_specificity, supports_condition_matches,
+    compound_hover_focus, is_motion_or_sticky_decl, scan_paren_arg, selector_specificity,
+    supports_condition_matches,
 };
 use super::font_face::{parse_font_face_rule, FontFaceRule};
 use super::media::MediaQuery;
@@ -37,8 +38,12 @@ pub fn parse_stylesheet(input: &str) -> Stylesheet {
     let rules = parser.parse_rules();
     let mut has_hover = false;
     let mut has_focus = false;
+    let mut has_motion_or_sticky = !keyframes.is_empty();
     let mut hover_segments = Vec::new();
     for (r_idx, r) in rules.iter().enumerate() {
+        if !has_motion_or_sticky && r.declarations.iter().any(|d| is_motion_or_sticky_decl(&d.property)) {
+            has_motion_or_sticky = true;
+        }
         for (s_idx, sel) in r.selectors.iter().enumerate() {
             for (seg_idx, (_, comp)) in sel.segments.iter().enumerate() {
                 let (uses_hover, uses_focus) = compound_hover_focus(comp);
@@ -53,13 +58,16 @@ pub fn parse_stylesheet(input: &str) -> Stylesheet {
         }
     }
     Stylesheet {
-        rules,
-        media_queries,
-        keyframes,
-        font_faces,
-        has_hover,
-        has_focus,
-        hover_segments,
+        rules, media_queries, keyframes, font_faces, has_hover, has_focus, has_motion_or_sticky, hover_segments,
+    }
+}
+
+#[inline]
+fn to_ascii_lower_cow(s: &str) -> Cow<'_, str> {
+    if s.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(s.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(s)
     }
 }
 
@@ -474,7 +482,7 @@ fn parse_compound_selector(
                 while pos < bytes.len() && is_ident_char(bytes[pos]) {
                     pos += 1;
                 }
-                let pname = input[start..pos].to_ascii_lowercase();
+                let pname = to_ascii_lower_cow(&input[start..pos]);
                 let mut arg = None;
                 if pos < bytes.len() && bytes[pos] == b'(' {
                     let (a, next) = scan_paren_arg(input, pos + 1);
@@ -484,7 +492,7 @@ fn parse_compound_selector(
                 let pseudo = if is_pseudo_elem {
                     PseudoClass::NeverMatch
                 } else {
-                    match pname.as_str() {
+                    match pname.as_ref() {
                         "root" => PseudoClass::Root,
                         "first-child" => PseudoClass::FirstChild,
                         "last-child" => PseudoClass::LastChild,
@@ -547,7 +555,8 @@ fn parse_attr_selector(inner: &str) -> Option<AttrSelector> {
 }
 
 fn parse_nth_child(arg: &str) -> PseudoClass {
-    let s = arg.trim().to_ascii_lowercase();
+    let s_cow = to_ascii_lower_cow(arg.trim());
+    let s = s_cow.as_ref();
     if s == "odd" {
         return PseudoClass::NthChild(2, 1);
     }
@@ -612,18 +621,18 @@ fn parse_declaration_block(block: &str) -> Vec<Declaration> {
             });
             continue;
         }
-        let prop = raw_name.to_ascii_lowercase();
+        let prop = to_ascii_lower_cow(raw_name);
         if contains_ci(val_raw, "var(") {
             decls.push(Declaration {
                 property: Property::DeferredVar {
-                    prop,
+                    prop: prop.into_owned(),
                     raw_val: val_raw.to_owned(),
                 },
                 important,
             });
             continue;
         }
-        expand_property_resolved(&prop, val_raw, important, &mut decls);
+        expand_property_resolved(prop.as_ref(), val_raw, important, &mut decls);
     }
     decls
 }

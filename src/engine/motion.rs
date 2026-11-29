@@ -76,6 +76,18 @@ pub(crate) struct MotionRuntime {
 }
 
 impl MotionRuntime {
+    #[inline]
+    pub(crate) fn from_initial_fast(
+        styles: &[ComputedStyle],
+        stylesheet: &Stylesheet,
+        has_inline_style: bool,
+    ) -> Option<Box<Self>> {
+        if !stylesheet.has_motion_or_sticky && !has_inline_style {
+            return None;
+        }
+        Self::from_initial(styles, stylesheet)
+    }
+
     pub(crate) fn from_initial(
         styles: &[ComputedStyle],
         stylesheet: &Stylesheet,

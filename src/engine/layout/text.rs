@@ -29,6 +29,14 @@ const ASCII_ADVANCE_FACTORS: [f32; 128] = {
 };
 
 const TEXT_CACHE_SLOTS: usize = 512;
+const ASCII_WIDTH_CACHE_SLOTS: usize = 16;
+
+struct AsciiWidthTable {
+    measurer_id: u64,
+    size_bits: u32,
+    bold: bool,
+    widths: [f32; 96],
+}
 
 struct TextWidthSlot {
     measurer_id: u64,
@@ -54,6 +62,7 @@ impl Default for TextWidthSlot {
 
 thread_local! {
     static TEXT_WIDTH_CACHE: RefCell<Vec<TextWidthSlot>> = const { RefCell::new(Vec::new()) };
+    static ASCII_WIDTH_CACHE: RefCell<Vec<AsciiWidthTable>> = const { RefCell::new(Vec::new()) };
 }
 
 #[inline]
@@ -189,7 +198,10 @@ fn tokenize_text_into_pieces(
     let text = transformed.as_ref();
     let preserve_ws = matches!(ws, WhiteSpace::Pre | WhiteSpace::PreWrap);
     let fam = style.font_family.as_deref();
-    let space_w = ctx.char_advance_family(' ', style.font_size, style.bold, fam);
+    let mut cached_space_w: Option<f32> = None;
+    let get_space_w = |slot: &mut Option<f32>| -> f32 {
+        *slot.get_or_insert_with(|| ctx.char_advance_family(' ', style.font_size, style.bold, fam))
+    };
 
     if preserve_ws {
         for (line_idx, line) in text.split('\n').enumerate() {
@@ -266,58 +278,121 @@ fn tokenize_text_into_pieces(
         return;
     }
 
-    let mut cur = String::new();
-    let mut in_space = false;
-
-    for ch in text.chars() {
-        if ch.is_whitespace() {
-            if !cur.is_empty() {
-                let w = ctx.measure_text_family(&cur, style.font_size, style.bold, fam);
+    let ul = style.text_decoration == TextDecoration::Underline;
+    let lt = style.text_decoration == TextDecoration::LineThrough;
+    if text.is_ascii() {
+        let bytes = text.as_bytes();
+        if let (true, true, Some(m)) = (
+            fam.is_none(),
+            ctx.text_measurer_id != 0,
+            ctx.text_measurer,
+        ) {
+            if bytes
+                .iter()
+                .all(|&b| b == b'\n' || b == b'\r' || (0x20..=0x7E).contains(&b))
+            {
+                with_ascii_widths(m, ctx.text_measurer_id, style.font_size, style.bold, |w| {
+                    let sw = w[0];
+                    let mut i = 0usize;
+                    let mut in_space = false;
+                    while i < bytes.len() {
+                        if bytes[i].is_ascii_whitespace() {
+                            if !in_space {
+                                in_space = true;
+                                out.push(InlinePiece::Space {
+                                    node_id, inline_elem, width: sw, font_size: style.font_size,
+                                    bold: style.bold, line_height: style.line_height_px, color: style.color,
+                                    underline: ul, line_through: lt,
+                                });
+                            }
+                            i += 1;
+                        } else {
+                            in_space = false;
+                            let start = i;
+                            let mut word_w = 0.0_f32;
+                            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                                word_w += w[(bytes[i] - 0x20) as usize];
+                                i += 1;
+                            }
+                            out.push(InlinePiece::Word {
+                                node_id, inline_elem, text: text[start..i].to_owned(), width: word_w,
+                                font_size: style.font_size, bold: style.bold,
+                                line_height: style.line_height_px, color: style.color,
+                                underline: ul, line_through: lt,
+                            });
+                        }
+                    }
+                });
+                return;
+            }
+        }
+        let mut i = 0usize;
+        let mut in_space = false;
+        while i < bytes.len() {
+            if bytes[i].is_ascii_whitespace() {
+                if !in_space {
+                    in_space = true;
+                    out.push(InlinePiece::Space {
+                        node_id, inline_elem, width: get_space_w(&mut cached_space_w), font_size: style.font_size,
+                        bold: style.bold, line_height: style.line_height_px, color: style.color,
+                        underline: ul, line_through: lt,
+                    });
+                }
+                i += 1;
+            } else {
+                in_space = false;
+                let start = i;
+                while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                let word = &text[start..i];
+                let w = ctx.measure_text_family(word, style.font_size, style.bold, fam);
                 out.push(InlinePiece::Word {
-                    node_id,
-                    inline_elem,
-                    text: std::mem::take(&mut cur),
-                    width: w,
-                    font_size: style.font_size,
-                    bold: style.bold,
-                    line_height: style.line_height_px,
-                    color: style.color,
-                    underline: style.text_decoration == TextDecoration::Underline,
-                    line_through: style.text_decoration == TextDecoration::LineThrough,
+                    node_id, inline_elem, text: word.to_owned(), width: w,
+                    font_size: style.font_size, bold: style.bold,
+                    line_height: style.line_height_px, color: style.color,
+                    underline: ul, line_through: lt,
+                });
+            }
+        }
+        return;
+    }
+
+    let mut word_start: Option<usize> = None;
+    let mut in_space = false;
+    for (byte_idx, ch) in text.char_indices() {
+        if ch.is_whitespace() {
+            if let Some(ws_start) = word_start.take() {
+                let word = &text[ws_start..byte_idx];
+                let w = ctx.measure_text_family(word, style.font_size, style.bold, fam);
+                out.push(InlinePiece::Word {
+                    node_id, inline_elem, text: word.to_owned(), width: w,
+                    font_size: style.font_size, bold: style.bold,
+                    line_height: style.line_height_px, color: style.color,
+                    underline: ul, line_through: lt,
                 });
             }
             if !in_space {
                 in_space = true;
                 out.push(InlinePiece::Space {
-                    node_id,
-                    inline_elem,
-                    width: space_w,
-                    font_size: style.font_size,
-                    bold: style.bold,
-                    line_height: style.line_height_px,
-                    color: style.color,
-                    underline: style.text_decoration == TextDecoration::Underline,
-                    line_through: style.text_decoration == TextDecoration::LineThrough,
+                    node_id, inline_elem, width: get_space_w(&mut cached_space_w), font_size: style.font_size,
+                    bold: style.bold, line_height: style.line_height_px, color: style.color,
+                    underline: ul, line_through: lt,
                 });
             }
         } else {
             in_space = false;
-            cur.push(ch);
+            word_start.get_or_insert(byte_idx);
         }
     }
-    if !cur.is_empty() {
-        let w = ctx.measure_text_family(&cur, style.font_size, style.bold, fam);
+    if let Some(ws_start) = word_start {
+        let word = &text[ws_start..];
+        let w = ctx.measure_text_family(word, style.font_size, style.bold, fam);
         out.push(InlinePiece::Word {
-            node_id,
-            inline_elem,
-            text: cur,
-            width: w,
-            font_size: style.font_size,
-            bold: style.bold,
-            line_height: style.line_height_px,
-            color: style.color,
-            underline: style.text_decoration == TextDecoration::Underline,
-            line_through: style.text_decoration == TextDecoration::LineThrough,
+            node_id, inline_elem, text: word.to_owned(), width: w,
+            font_size: style.font_size, bold: style.bold,
+            line_height: style.line_height_px, color: style.color,
+            underline: ul, line_through: lt,
         });
     }
 }
@@ -396,18 +471,63 @@ pub fn measure_text(text: &str, font_size: f32, bold: bool) -> f32 {
 }
 
 #[inline]
-pub(super) fn char_advance_with(
+fn with_ascii_widths<R>(
+    m: &dyn TextMeasurer,
+    measurer_id: u64,
+    font_size: f32,
+    bold: bool,
+    f: impl FnOnce(&[f32; 96]) -> R,
+) -> R {
+    let size_bits = font_size.to_bits();
+    ASCII_WIDTH_CACHE.with(|cell| {
+        {
+            let cache = cell.borrow();
+            if let Some(entry) = cache
+                .iter()
+                .find(|e| e.measurer_id == measurer_id && e.size_bits == size_bits && e.bold == bold)
+            {
+                return f(&entry.widths);
+            }
+        }
+        let mut cache = cell.borrow_mut();
+        if let Some(entry) = cache
+            .iter()
+            .find(|e| e.measurer_id == measurer_id && e.size_bits == size_bits && e.bold == bold)
+        {
+            return f(&entry.widths);
+        }
+        let mut widths = [0.0f32; 96];
+        for i in 0..95u8 {
+            widths[i as usize] = m.char_advance((0x20 + i) as char, font_size, bold);
+        }
+        if cache.len() >= ASCII_WIDTH_CACHE_SLOTS {
+            cache.remove(0);
+        }
+        cache.push(AsciiWidthTable {
+            measurer_id,
+            size_bits,
+            bold,
+            widths,
+        });
+        f(&cache.last().unwrap().widths)
+    })
+}
+
+#[inline]
+pub(super) fn char_advance_with_id(
     measurer: Option<&dyn TextMeasurer>,
+    measurer_id: u64,
     ch: char,
     font_size: f32,
     bold: bool,
 ) -> f32 {
-    char_advance_with_family(measurer, ch, font_size, bold, None)
+    char_advance_with_family_id(measurer, measurer_id, ch, font_size, bold, None)
 }
 
 #[inline]
-pub(super) fn char_advance_with_family(
+pub(super) fn char_advance_with_family_id(
     measurer: Option<&dyn TextMeasurer>,
+    measurer_id: u64,
     ch: char,
     font_size: f32,
     bold: bool,
@@ -416,6 +536,10 @@ pub(super) fn char_advance_with_family(
     if let Some(m) = measurer {
         if family.is_some() {
             m.char_advance_family(ch, font_size, bold, family)
+        } else if measurer_id != 0 && (0x20..=0x7E).contains(&(ch as u32)) {
+            with_ascii_widths(m, measurer_id, font_size, bold, |w| {
+                w[(ch as u32 - 0x20) as usize]
+            })
         } else {
             m.char_advance(ch, font_size, bold)
         }
@@ -452,6 +576,15 @@ pub(super) fn measure_text_with_family(
     }
     if family.is_some() {
         return m.measure_text_family(text, font_size, bold, family);
+    }
+    if measurer_id != 0 && text.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
+        return with_ascii_widths(m, measurer_id, font_size, bold, |w| {
+            let mut sum = 0.0f32;
+            for &b in text.as_bytes() {
+                sum += w[(b - 0x20) as usize];
+            }
+            sum
+        });
     }
     if measurer_id == 0 || text.len() > 64 {
         return m.measure_text(text, font_size, bold);

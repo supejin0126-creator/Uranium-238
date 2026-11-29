@@ -1,4 +1,5 @@
 mod apply;
+mod fast_index;
 mod matcher;
 mod motion;
 mod parallel;
@@ -13,11 +14,16 @@ pub use motion::MotionStyle;
 pub(crate) use parallel::resolve_styles_incremental;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::ops::{Deref, DerefMut};
+use std::sync::{Arc, OnceLock};
 
 use apply::{
     apply_custom_vars_from_decls, apply_decls_pass, apply_font_size_from_decls,
     propagate_body_background, resolve_em_rem, LengthExt,
+};
+use fast_index::{
+    build_style_ctx, collect_dom_checked, resolve_node_seq, resolve_single_node_cached,
+    StyleShareCache,
 };
 use matcher::{selector_matches, IndexedSelector, RuleIndex};
 use parallel::{resolve_styles_parallel, PARALLEL_STYLE_THRESHOLD};
@@ -38,9 +44,13 @@ use crate::engine::Color;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MathLengthList(pub(crate) Vec<(StyleMathSlot, MathLenExpr)>);
 
-/// Resolved style values per DOM node (indexed by `NodeId.0`).
+/// Shared handle to resolved style values per DOM node (8 bytes, COW on mutation).
+#[derive(Debug, Clone)]
+pub struct ComputedStyle(pub(crate) Arc<ComputedStyleData>);
+
+/// Resolved style data backing [`ComputedStyle`].
 #[derive(Debug, Clone, PartialEq)]
-pub struct ComputedStyle {
+pub struct ComputedStyleData {
     pub display: Display,
     pub box_sizing: BoxSizing,
     pub position: Position,
@@ -114,7 +124,7 @@ pub struct ComputedStyle {
     pub(crate) math_lengths: Option<Box<MathLengthList>>,
 }
 
-impl Default for ComputedStyle {
+impl Default for ComputedStyleData {
     fn default() -> Self {
         Self {
             display: Display::Inline,
@@ -192,7 +202,34 @@ impl Default for ComputedStyle {
     }
 }
 
+static DEFAULT_STYLE_DATA: OnceLock<Arc<ComputedStyleData>> = OnceLock::new();
+
+impl Default for ComputedStyle {
+    #[inline]
+    fn default() -> Self {
+        Self(DEFAULT_STYLE_DATA.get_or_init(|| Arc::new(ComputedStyleData::default())).clone())
+    }
+}
+
+impl Deref for ComputedStyle {
+    type Target = ComputedStyleData;
+    #[inline] fn deref(&self) -> &Self::Target { &self.0 }
+}
+
+impl DerefMut for ComputedStyle {
+    #[inline] fn deref_mut(&mut self) -> &mut Self::Target { Arc::make_mut(&mut self.0) }
+}
+
+impl PartialEq for ComputedStyle {
+    #[inline] fn eq(&self, other: &Self) -> bool { Arc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0 }
+}
+
 impl ComputedStyle {
+    #[inline]
+    pub(super) fn fresh_default() -> Self {
+        Self(Arc::new(ComputedStyleData::default()))
+    }
+
     #[inline]
     pub(crate) fn math_len(&self, slot: StyleMathSlot, pct_base: f32, vw: f32, vh: f32) -> Option<f32> {
         self.math_lengths.as_deref().and_then(|list| {
@@ -227,6 +264,7 @@ struct StyleScratch<'a, 'idx> {
     matched: Vec<MatchedRule<'a>>,
     deferred: Vec<Declaration>,
     var_buf: String,
+    share_cache: StyleShareCache,
 }
 
 impl<'a, 'idx> StyleScratch<'a, 'idx> {
@@ -236,6 +274,7 @@ impl<'a, 'idx> StyleScratch<'a, 'idx> {
             matched: Vec::with_capacity(32),
             deferred: Vec::with_capacity(8),
             var_buf: String::with_capacity(64),
+            share_cache: StyleShareCache::new(),
         }
     }
 }
@@ -286,6 +325,28 @@ pub fn resolve_styles_with_state(
     focused: Option<NodeId>,
     checked: &HashSet<NodeId>,
 ) -> Vec<ComputedStyle> {
+    resolve_styles_with_state_tracked(
+        dom,
+        stylesheet,
+        viewport_width,
+        viewport_height,
+        hovered,
+        focused,
+        checked,
+    )
+    .0
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_styles_with_state_tracked(
+    dom: &DomTree,
+    stylesheet: &Stylesheet,
+    viewport_width: f32,
+    viewport_height: f32,
+    hovered: Option<NodeId>,
+    focused: Option<NodeId>,
+    checked: &HashSet<NodeId>,
+) -> (Vec<ComputedStyle>, bool) {
     let workers = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
@@ -294,7 +355,7 @@ pub fn resolve_styles_with_state(
         let ctx = build_style_ctx(dom, viewport_width, viewport_height, hovered, focused, checked);
         return resolve_styles_parallel(&ctx, &index, workers);
     }
-    resolve_styles_sequential(
+    resolve_styles_sequential_tracked(
         dom,
         stylesheet,
         viewport_width,
@@ -305,79 +366,48 @@ pub fn resolve_styles_with_state(
     )
 }
 
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_styles_sequential(
-    dom: &DomTree,
-    stylesheet: &Stylesheet,
-    viewport_width: f32,
-    viewport_height: f32,
-    hovered: Option<NodeId>,
-    focused: Option<NodeId>,
-    checked: &HashSet<NodeId>,
+    dom: &DomTree, stylesheet: &Stylesheet, vw: f32, vh: f32,
+    hovered: Option<NodeId>, focused: Option<NodeId>, checked: &HashSet<NodeId>,
 ) -> Vec<ComputedStyle> {
+    resolve_styles_sequential_tracked(dom, stylesheet, vw, vh, hovered, focused, checked).0
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_styles_sequential_tracked(
+    dom: &DomTree, stylesheet: &Stylesheet, viewport_width: f32, viewport_height: f32,
+    hovered: Option<NodeId>, focused: Option<NodeId>, checked: &HashSet<NodeId>,
+) -> (Vec<ComputedStyle>, bool) {
     let mut styles = vec![ComputedStyle::default(); dom.node_count()];
     let index = RuleIndex::build_for_viewport(stylesheet, viewport_width, viewport_height);
     let mut scratch = StyleScratch::new();
     let ctx = build_style_ctx(dom, viewport_width, viewport_height, hovered, focused, checked);
-    let mut elem_indices = vec![0u32; dom.node_count()];
+    let mut elem_indices = if index.has_ancestor_nth_child {
+        vec![0u32; dom.node_count()]
+    } else {
+        Vec::new()
+    };
+    let mut has_inline_motion = false;
 
-    resolve_node(
+    resolve_node_seq(
         &ctx,
         dom.root,
         1,
         None,
+        1,
         1.0,
         16.0,
         &index,
         &mut scratch,
         &mut elem_indices,
         &mut styles,
+        &mut has_inline_motion,
     );
 
     propagate_body_background(dom, &mut styles);
-    styles
-}
-
-fn build_style_ctx<'a>(
-    dom: &'a DomTree,
-    viewport_width: f32,
-    viewport_height: f32,
-    hovered: Option<NodeId>,
-    focused: Option<NodeId>,
-    checked: &'a HashSet<NodeId>,
-) -> StyleContext<'a> {
-    let mut hovered_chain = Vec::new();
-    let mut cur = hovered;
-    while let Some(id) = cur {
-        hovered_chain.push(id);
-        cur = dom.node(id).parent;
-    }
-    StyleContext {
-        dom,
-        vw: viewport_width,
-        vh: viewport_height,
-        hovered_chain,
-        focused,
-        checked,
-        force_hover: false,
-    }
-}
-
-fn collect_dom_checked(dom: &DomTree) -> HashSet<NodeId> {
-    let mut set = HashSet::new();
-    for idx in 0..dom.node_count() {
-        let nid = NodeId(idx);
-        if let Some(el) = dom.node(nid).as_element() {
-            if el.tag == "input"
-                && el
-                    .attr("type")
-                    .is_some_and(|t| t.eq_ignore_ascii_case("checkbox") || t.eq_ignore_ascii_case("radio"))
-                && el.attr("checked").is_some()
-            {
-                set.insert(nid);
-            }
-        }
-    }
-    set
+    (styles, has_inline_motion)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -387,10 +417,38 @@ fn resolve_single_node_style<'a, 'idx>(
     elem_index: usize,
     parent_style: Option<&ComputedStyle>,
     parent_inline_op: f32,
+    root_font_size: f32,
+    index: &'idx RuleIndex<'a>,
+    elem_indices: &[u32],
+    scratch: &mut StyleScratch<'a, 'idx>,
+) -> (ComputedStyle, f32, f32) {
+    let mut dummy = false;
+    resolve_single_node_style_inner(
+        ctx,
+        node_id,
+        elem_index,
+        parent_style,
+        parent_inline_op,
+        root_font_size,
+        index,
+        elem_indices,
+        scratch,
+        &mut dummy,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_single_node_style_inner<'a, 'idx>(
+    ctx: &StyleContext<'a>,
+    node_id: NodeId,
+    elem_index: usize,
+    parent_style: Option<&ComputedStyle>,
+    parent_inline_op: f32,
     mut root_font_size: f32,
     index: &'idx RuleIndex<'a>,
     elem_indices: &[u32],
     scratch: &mut StyleScratch<'a, 'idx>,
+    had_inline_style: &mut bool,
 ) -> (ComputedStyle, f32, f32) {
     let is_element = matches!(ctx.dom.node(node_id).kind, NodeKind::Element(_));
     if !is_element {
@@ -439,6 +497,7 @@ fn resolve_single_node_style<'a, 'idx>(
             .map(parse_inline_declarations)
             .unwrap_or_default();
         let has_inline = !inline_decls.is_empty();
+        *had_inline_style = has_inline;
 
         if scratch.matched.len() > 1 {
             scratch.matched.sort_by_key(|m| (m.0, m.1));
@@ -568,57 +627,4 @@ fn resolve_single_node_style<'a, 'idx>(
     }
 
     (style, child_inline_op, root_font_size)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn resolve_node<'a, 'idx>(
-    ctx: &StyleContext<'a>,
-    node_id: NodeId,
-    elem_index: usize,
-    parent_style: Option<&ComputedStyle>,
-    parent_inline_op: f32,
-    root_font_size: f32,
-    index: &'idx RuleIndex<'a>,
-    scratch: &mut StyleScratch<'a, 'idx>,
-    elem_indices: &mut [u32],
-    styles: &mut [ComputedStyle],
-) {
-    elem_indices[node_id.0] = elem_index as u32;
-    let (style, child_inline_op, next_root_fs) = resolve_single_node_style(
-        ctx,
-        node_id,
-        elem_index,
-        parent_style,
-        parent_inline_op,
-        root_font_size,
-        index,
-        elem_indices,
-        scratch,
-    );
-
-    let mut child = ctx.dom.node(node_id).first_child;
-    let mut child_elem_idx = 0usize;
-    while let Some(cid) = child {
-        let next_idx = if matches!(ctx.dom.node(cid).kind, NodeKind::Element(_)) {
-            child_elem_idx += 1;
-            child_elem_idx
-        } else {
-            1
-        };
-        resolve_node(
-            ctx,
-            cid,
-            next_idx,
-            Some(&style),
-            child_inline_op,
-            next_root_fs,
-            index,
-            scratch,
-            elem_indices,
-            styles,
-        );
-        child = ctx.dom.node(cid).next_sibling;
-    }
-
-    styles[node_id.0] = style;
 }

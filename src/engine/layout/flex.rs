@@ -1,8 +1,11 @@
+use std::ops::Range;
+
 use super::block::layout_out_of_flow_node;
+use super::flex_lines::{layout_flex_lines, partition_flex_lines, resolve_align_self, FlexItemMeta};
 use super::geometry::{
     clamp_border_width, compute_box_geometry, compute_relative_offset, finalize_scroll_extent,
-    flex_cross_offset, is_out_of_flow, resolve_definite_content_height, resolve_edges,
-    resolve_explicit_height, resolve_len, resolve_slot_len, z_info,
+    is_out_of_flow, resolve_definite_content_height, resolve_edges, resolve_explicit_height,
+    resolve_len, resolve_slot_len, z_info,
 };
 use super::{
     layout_node, BoxType, CullBounds, EdgeOffsets, InlineFragment, LayoutBox, LayoutContext,
@@ -10,8 +13,8 @@ use super::{
 use crate::engine::arena::NodeId;
 use crate::engine::css::ext_parse::StyleMathSlot;
 use crate::engine::css::{
-    AlignItems, AlignSelf, BoxSizing, Display, FlexDirection, FlexWrap, JustifyContent, Length,
-    LengthOrAuto, Position, TextDecoration,
+    AlignItems, BoxSizing, CalcLength, Display, FlexDirection, FlexWrap, Length, LengthOrAuto,
+    Position, TextDecoration,
 };
 use crate::engine::dom::NodeKind;
 use crate::engine::Rect;
@@ -20,7 +23,8 @@ use crate::engine::Rect;
 fn resolve_flex_len(len: Length, main_pct_base: Option<f32>, ctx: &LayoutContext) -> Option<f32> {
     match len {
         Length::Percent(p) => main_pct_base.map(|b| b * (p / 100.0)),
-        Length::Calc(c) => {
+        Length::Calc(id) => {
+            let c = CalcLength::get(id);
             if c.percent != 0.0 {
                 main_pct_base.map(|b| c.eval(b, ctx.viewport_width, ctx.viewport_height))
             } else {
@@ -69,24 +73,6 @@ pub(super) fn layout_flex_node(
     let main_gap = if is_row { col_gap } else { row_gap };
     let cross_gap = if is_row { row_gap } else { col_gap };
 
-    struct FlexItemMeta {
-        node_id: NodeId,
-        elem_index: usize,
-        base_main: f32,
-        resolved_main: f32,
-        grow: f32,
-        shrink: f32,
-        margin_main_start: f32,
-        margin_main_end: f32,
-        margin_cross_start: f32,
-        margin_cross_end: f32,
-        auto_margins: [bool; 4], // [main_start, main_end, cross_start, cross_end]
-        explicit_cross: bool,
-        forced_cross_w: Option<f32>,
-        probe: Option<LayoutBox>,
-        laid_out: Option<LayoutBox>,
-    }
-
     let explicit_container_ch = resolve_definite_content_height(
         style,
         &geom.padding,
@@ -120,7 +106,7 @@ pub(super) fn layout_flex_node(
         positioned_cb
     };
 
-    let mut metas: Vec<FlexItemMeta> = Vec::new();
+    let mut metas: Vec<FlexItemMeta> = Vec::with_capacity(4);
     let mut out_of_flow: Vec<(NodeId, usize)> = Vec::new();
     let mut child_elem_idx = 0usize;
     for item_id in ctx.dom.children(node_id) {
@@ -297,270 +283,45 @@ pub(super) fn layout_flex_node(
         });
     }
 
-    // Partition into flex lines
-    let mut lines: Vec<Vec<usize>> = Vec::new();
-    if style.flex_wrap == FlexWrap::Wrap && (is_row || explicit_container_ch.is_some()) {
-        let mut cur_line: Vec<usize> = Vec::new();
-        let mut cur_used = 0.0_f32;
-        for (idx, m) in metas.iter().enumerate() {
-            let outer = m.base_main + m.margin_main_start + m.margin_main_end;
-            let needed = if cur_line.is_empty() {
-                outer
-            } else {
-                main_gap + outer
-            };
-            if !cur_line.is_empty() && cur_used + needed > container_main + 0.5 {
-                lines.push(cur_line);
-                cur_line = vec![idx];
-                cur_used = outer;
-            } else {
-                cur_line.push(idx);
-                cur_used += needed;
-            }
-        }
-        if !cur_line.is_empty() {
-            lines.push(cur_line);
-        }
-    } else if !metas.is_empty() {
-        lines.push((0..metas.len()).collect());
-    }
+    let single_range: Range<usize>;
+    let wrap_lines: Vec<Range<usize>>;
+    let lines: &[Range<usize>] = if metas.is_empty() {
+        &[]
+    } else if !(style.flex_wrap == FlexWrap::Wrap && (is_row || explicit_container_ch.is_some())) {
+        single_range = 0..metas.len();
+        std::slice::from_ref(&single_range)
+    } else {
+        wrap_lines = partition_flex_lines(
+            &metas,
+            style.flex_wrap,
+            is_row,
+            explicit_container_ch,
+            container_main,
+            main_gap,
+        );
+        &wrap_lines
+    };
 
     let mut children_boxes: Vec<LayoutBox> = Vec::with_capacity(metas.len() + out_of_flow.len());
-    let mut cross_cursor = 0.0_f32;
-    let mut max_line_main = 0.0_f32;
-
-    for line_indices in &lines {
-        let gap_total = main_gap * (line_indices.len().saturating_sub(1) as f32);
-        let used_base: f32 = line_indices
-            .iter()
-            .map(|&i| metas[i].base_main + metas[i].margin_main_start + metas[i].margin_main_end)
-            .sum::<f32>()
-            + gap_total;
-
-        let can_flex_main = is_row || explicit_container_ch.is_some();
-        if can_flex_main {
-            let free = container_main - used_base;
-            if free > 0.0 {
-                let total_grow: f32 = line_indices.iter().map(|&i| metas[i].grow).sum();
-                if total_grow > 0.0 {
-                    for &i in line_indices {
-                        metas[i].resolved_main =
-                            metas[i].base_main + free * (metas[i].grow / total_grow);
-                    }
-                }
-            } else if free < 0.0 {
-                let weighted_shrink: f32 = line_indices
-                    .iter()
-                    .map(|&i| metas[i].shrink * metas[i].base_main.max(1.0))
-                    .sum();
-                if weighted_shrink > 0.0 {
-                    for &i in line_indices {
-                        let ratio =
-                            (metas[i].shrink * metas[i].base_main.max(1.0)) / weighted_shrink;
-                        let istyle = &ctx.styles[metas[i].node_id.0];
-                        let min_m = if is_row {
-                            resolve_slot_len(istyle, StyleMathSlot::MinWidth, istyle.min_width, available_cw, ctx)
-                        } else {
-                            resolve_slot_len(istyle, StyleMathSlot::MinHeight, istyle.min_height, container_main, ctx)
-                        }
-                        .max(0.0);
-                        metas[i].resolved_main = (metas[i].base_main + free * ratio).max(min_m);
-                    }
-                }
-            }
-        }
-
-        let mut line_cross = 0.0_f32;
-        for &i in line_indices {
-            if metas[i].laid_out.is_none() {
-                let rm = metas[i].resolved_main;
-                let unchanged = (rm - metas[i].base_main).abs() < 0.01;
-                if unchanged {
-                    if let Some(p) = metas[i].probe.take() {
-                        metas[i].laid_out = Some(p);
-                    }
-                }
-                if metas[i].laid_out.is_none() {
-                    let lb = if is_row {
-                        layout_node(
-                            ctx,
-                            metas[i].node_id,
-                            metas[i].elem_index,
-                            0.0,
-                            0.0,
-                            available_cw,
-                            explicit_container_ch,
-                            child_pos_cb,
-                            Some(rm),
-                            None,
-                            false,
-                        )
-                    } else {
-                        let fw = metas[i].forced_cross_w;
-                        layout_node(
-                            ctx,
-                            metas[i].node_id,
-                            metas[i].elem_index,
-                            0.0,
-                            0.0,
-                            available_cw,
-                            explicit_container_ch,
-                            child_pos_cb,
-                            fw,
-                            Some(rm),
-                            fw.is_none(),
-                        )
-                    };
-                    metas[i].laid_out = Some(lb);
-                }
-            }
-            let lb = metas[i].laid_out.as_ref().unwrap();
-            let item_cross = if is_row { lb.rect.height } else { lb.rect.width }
-                + metas[i].margin_cross_start
-                + metas[i].margin_cross_end;
-            line_cross = line_cross.max(item_cross);
-        }
-
-        if lines.len() == 1 {
-            if is_row {
-                if let Some(ch) = explicit_container_ch {
-                    line_cross = line_cross.max(ch);
-                }
-            } else if let Some(cw) = geom.explicit_cw {
-                line_cross = line_cross.max(cw);
-            }
-        }
-        if !is_row && explicit_container_ch.is_none() {
-            line_cross = line_cross.max(available_cw);
-        }
-
-        if is_row {
-            for &i in line_indices {
-                let istyle = &ctx.styles[metas[i].node_id.0];
-                let effective_align = resolve_align_self(istyle.align_self, style.align_items);
-                if effective_align == AlignItems::Stretch && !metas[i].explicit_cross {
-                    let target_h =
-                        (line_cross - metas[i].margin_cross_start - metas[i].margin_cross_end)
-                            .max(0.0);
-                    let lb = metas[i].laid_out.as_mut().unwrap();
-                    if target_h > lb.rect.height {
-                        let extra = target_h - lb.rect.height;
-                        lb.rect.height = target_h;
-                        lb.padding_rect.height += extra;
-                        lb.content_rect.height += extra;
-                    }
-                }
-            }
-        }
-
-        let resolved_used: f32 = line_indices
-            .iter()
-            .map(|&i| {
-                let lb = metas[i].laid_out.as_ref().unwrap();
-                let main_sz = if is_row { lb.rect.width } else { lb.rect.height };
-                main_sz + metas[i].margin_main_start + metas[i].margin_main_end
-            })
-            .sum::<f32>()
-            + gap_total;
-
-        max_line_main = max_line_main.max(resolved_used);
-        let mut remaining = (container_main - resolved_used).max(0.0);
-        let auto_main_count: usize = line_indices
-            .iter()
-            .map(|&i| usize::from(metas[i].auto_margins[0]) + usize::from(metas[i].auto_margins[1]))
-            .sum();
-        if can_flex_main && remaining > 0.0 && auto_main_count > 0 {
-            let extra = remaining / auto_main_count as f32;
-            for &i in line_indices {
-                if metas[i].auto_margins[0] {
-                    metas[i].margin_main_start += extra;
-                }
-                if metas[i].auto_margins[1] {
-                    metas[i].margin_main_end += extra;
-                }
-            }
-            remaining = 0.0;
-        }
-        let n = line_indices.len();
-
-        let (mut main_cursor, extra_gap) = if !can_flex_main {
-            (0.0, 0.0)
-        } else {
-            match style.justify_content {
-                JustifyContent::FlexStart => (0.0, 0.0),
-                JustifyContent::Center => (remaining * 0.5, 0.0),
-                JustifyContent::FlexEnd => (remaining, 0.0),
-                JustifyContent::SpaceBetween => {
-                    if n > 1 {
-                        (0.0, remaining / (n - 1) as f32)
-                    } else {
-                        (0.0, 0.0)
-                    }
-                }
-                JustifyContent::SpaceAround => {
-                    let step = remaining / n as f32;
-                    (step * 0.5, step)
-                }
-                JustifyContent::SpaceEvenly => {
-                    let step = remaining / (n + 1) as f32;
-                    (step, step)
-                }
-            }
-        };
-
-        let ordered: Vec<usize> = if is_reverse {
-            line_indices.iter().copied().rev().collect()
-        } else {
-            line_indices.clone()
-        };
-
-        for (pos_in_line, &i) in ordered.iter().enumerate() {
-            if pos_in_line > 0 {
-                main_cursor += main_gap + extra_gap;
-            }
-            let istyle = &ctx.styles[metas[i].node_id.0];
-            let effective_align = resolve_align_self(istyle.align_self, style.align_items);
-            let mut lb = metas[i].laid_out.take().unwrap();
-            let item_main = if is_row { lb.rect.width } else { lb.rect.height };
-            let item_cross = if is_row { lb.rect.height } else { lb.rect.width };
-
-            let cross_offset = flex_cross_offset(
-                effective_align,
-                line_cross,
-                item_cross,
-                metas[i].margin_cross_start,
-                metas[i].margin_cross_end,
-                metas[i].auto_margins[2],
-                metas[i].auto_margins[3],
-            );
-
-            let target_x = geom.content_x
-                + if is_row {
-                    main_cursor + metas[i].margin_main_start
-                } else {
-                    cross_cursor + cross_offset
-                };
-            let target_y = geom.content_y
-                + if is_row {
-                    cross_cursor + cross_offset
-                } else {
-                    main_cursor + metas[i].margin_main_start
-                };
-
-            let dx = target_x - lb.rect.x;
-            let dy = target_y - lb.rect.y;
-            lb.translate(dx, dy);
-            children_boxes.push(lb);
-
-            main_cursor += metas[i].margin_main_start + item_main + metas[i].margin_main_end;
-        }
-
-        cross_cursor += line_cross + cross_gap;
-    }
-
-    if !lines.is_empty() {
-        cross_cursor = (cross_cursor - cross_gap).max(0.0);
-    }
+    let (cross_cursor, max_line_main) = layout_flex_lines(
+        ctx,
+        &mut metas,
+        lines,
+        is_row,
+        is_reverse,
+        available_cw,
+        explicit_container_ch,
+        geom.explicit_cw,
+        container_main,
+        main_gap,
+        cross_gap,
+        style.justify_content,
+        style.align_items,
+        geom.content_x,
+        geom.content_y,
+        child_pos_cb,
+        &mut children_boxes,
+    );
 
     let final_cw = if shrink_to_fit && geom.explicit_cw.is_none() && forced_border_width.is_none()
     {
@@ -634,15 +395,4 @@ pub(super) fn layout_flex_node(
     let (dx, dy) = compute_relative_offset(style, containing_width, border_h, ctx);
     lb.translate(dx, dy);
     lb
-}
-
-#[inline]
-fn resolve_align_self(align_self: AlignSelf, align_items: AlignItems) -> AlignItems {
-    match align_self {
-        AlignSelf::Auto => align_items,
-        AlignSelf::Stretch => AlignItems::Stretch,
-        AlignSelf::FlexStart => AlignItems::FlexStart,
-        AlignSelf::Center => AlignItems::Center,
-        AlignSelf::FlexEnd => AlignItems::FlexEnd,
-    }
 }

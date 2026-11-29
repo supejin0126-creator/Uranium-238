@@ -223,17 +223,23 @@ fn calc_grid_box_shadow_linear_gradient_and_checked_parsing() {
         .any(|d| matches!(d.property, Property::Display(Display::Grid))));
     assert!(r0.iter().any(|d| matches!(
         d.property,
-        Property::Width(LengthOrAuto::Length(Length::Calc(c)))
-            if (c.percent - 100.0).abs() < 0.01 && (c.px + 24.0).abs() < 0.01
+        Property::Width(LengthOrAuto::Length(Length::Calc(id)))
+            if {
+                let c = CalcLength::get(id);
+                (c.percent - 100.0).abs() < 0.01 && (c.px + 24.0).abs() < 0.01
+            }
     )));
     assert!(r0.iter().any(|d| matches!(
         d.property,
-        Property::PaddingTop(Length::Calc(c))
-            if (c.px - 5.0).abs() < 0.01 && (c.em - 1.0).abs() < 0.01
+        Property::PaddingTop(Length::Calc(id))
+            if {
+                let c = CalcLength::get(id);
+                (c.px - 5.0).abs() < 0.01 && (c.em - 1.0).abs() < 0.01
+            }
     )));
     assert!(r0.iter().any(|d| matches!(
         d.property,
-        Property::RowGap(Length::Calc(c)) if (c.px - 12.0).abs() < 0.01
+        Property::RowGap(Length::Calc(id)) if (CalcLength::get(id).px - 12.0).abs() < 0.01
     )));
     assert!(r0.iter().any(|d| matches!(
         d.property,
@@ -289,4 +295,24 @@ fn calc_grid_box_shadow_linear_gradient_and_checked_parsing() {
         .unwrap()
         .pseudos
         .contains(&PseudoClass::Checked));
+}
+
+#[test]
+fn length_is_compact_8_bytes_and_calc_table_deduplicates() {
+    assert!(std::mem::size_of::<Length>() <= 8);
+    assert!(std::mem::size_of::<LengthOrAuto>() <= 8);
+    let a = Length::calc(CalcLength {
+        px: 12.0,
+        percent: 50.0,
+        ..CalcLength::zero()
+    });
+    let b = Length::calc(CalcLength {
+        px: 12.0,
+        percent: 50.0,
+        em: -0.0,
+        ..CalcLength::zero()
+    });
+    assert_eq!(a, b);
+    assert!((a.resolve_calc(200.0, 1280.0, 800.0).unwrap() - 112.0).abs() < 0.01);
+    assert_eq!(Length::Px(5.0).resolve_calc(200.0, 1280.0, 800.0), None);
 }

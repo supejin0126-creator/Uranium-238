@@ -86,6 +86,7 @@ pub(crate) fn hash_css_str(s: &str) -> u64 {
 /// for incremental restyle and relayout.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct DirtyTracker {
+    node_count: usize,
     flags: Vec<u8>,
     doc_style_dirty: bool,
     doc_layout_dirty: bool,
@@ -95,7 +96,8 @@ pub(crate) struct DirtyTracker {
 impl DirtyTracker {
     pub(crate) fn new(node_count: usize) -> Self {
         Self {
-            flags: vec![0u8; node_count],
+            node_count,
+            flags: Vec::new(),
             doc_style_dirty: false,
             doc_layout_dirty: false,
             dirty_style_roots: Vec::new(),
@@ -104,8 +106,16 @@ impl DirtyTracker {
 
     #[inline]
     pub(crate) fn sync_len(&mut self, node_count: usize) {
-        if self.flags.len() != node_count {
+        self.node_count = node_count;
+        if !self.flags.is_empty() && self.flags.len() != node_count {
             self.flags.resize(node_count, 0);
+        }
+    }
+
+    #[inline]
+    fn ensure_flags(&mut self) {
+        if self.flags.len() != self.node_count {
+            self.flags.resize(self.node_count, 0);
         }
     }
 
@@ -126,7 +136,8 @@ impl DirtyTracker {
     }
 
     pub(crate) fn mark_node_style(&mut self, dom: &DomTree, nid: NodeId) {
-        self.sync_len(dom.node_count());
+        self.node_count = dom.node_count();
+        self.ensure_flags();
         if nid.0 >= self.flags.len() {
             return;
         }
@@ -145,13 +156,17 @@ impl DirtyTracker {
     }
 
     pub(crate) fn clear_all(&mut self) {
-        for root in self.dirty_style_roots.drain(..) {
-            if root.0 < self.flags.len() {
-                self.flags[root.0] = 0;
+        if !self.flags.is_empty() {
+            for root in self.dirty_style_roots.drain(..) {
+                if root.0 < self.flags.len() {
+                    self.flags[root.0] = 0;
+                }
             }
-        }
-        if self.doc_style_dirty || self.doc_layout_dirty {
-            self.flags.fill(0);
+            if self.doc_style_dirty || self.doc_layout_dirty {
+                self.flags.fill(0);
+            }
+        } else {
+            self.dirty_style_roots.clear();
         }
         self.doc_style_dirty = false;
         self.doc_layout_dirty = false;

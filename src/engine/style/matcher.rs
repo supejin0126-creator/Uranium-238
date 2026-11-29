@@ -1,5 +1,6 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
+use super::fast_index::{FnvHashMap, FnvHashSet};
 use super::StyleContext;
 use crate::engine::arena::NodeId;
 use crate::engine::css::{
@@ -18,20 +19,28 @@ pub(super) struct IndexedSelector<'a> {
 }
 
 pub(super) struct RuleIndex<'a> {
-    by_id: HashMap<&'a str, Vec<IndexedSelector<'a>>>,
-    by_class: HashMap<&'a str, Vec<IndexedSelector<'a>>>,
-    by_tag: HashMap<&'a str, Vec<IndexedSelector<'a>>>,
+    by_id: FnvHashMap<&'a str, Vec<IndexedSelector<'a>>>,
+    by_class: FnvHashMap<&'a str, Vec<IndexedSelector<'a>>>,
+    by_tag: FnvHashMap<&'a str, Vec<IndexedSelector<'a>>>,
     universal: Vec<IndexedSelector<'a>>,
+    unsafe_classes: FnvHashSet<&'a str>,
+    unsafe_tags: FnvHashSet<&'a str>,
+    universal_unsafe: bool,
+    pub(super) has_sensitive_ancestor_selectors: bool,
     pub(super) has_ancestor_nth_child: bool,
 }
 
 impl<'a> RuleIndex<'a> {
     pub(super) fn build_for_viewport(stylesheet: &'a Stylesheet, vw: f32, vh: f32) -> Self {
         let mut idx = Self {
-            by_id: HashMap::new(),
-            by_class: HashMap::new(),
-            by_tag: HashMap::new(),
+            by_id: FnvHashMap::default(),
+            by_class: FnvHashMap::default(),
+            by_tag: FnvHashMap::default(),
             universal: Vec::new(),
+            unsafe_classes: FnvHashSet::default(),
+            unsafe_tags: FnvHashSet::default(),
+            universal_unsafe: false,
+            has_sensitive_ancestor_selectors: false,
             has_ancestor_nth_child: false,
         };
         for rule in &stylesheet.rules {
@@ -67,8 +76,16 @@ impl<'a> RuleIndex<'a> {
                         }) {
                             idx.has_ancestor_nth_child = true;
                         }
+                        if compound_has_sensitive_ancestor_cond(comp) {
+                            idx.has_sensitive_ancestor_selectors = true;
+                        }
                     }
                 }
+                if selector_has_sensitive_nested_ancestor(sel) {
+                    idx.has_sensitive_ancestor_selectors = true;
+                }
+                let subj_safe = !selector_has_sibling_combinator(sel)
+                    && sel.subject().is_some_and(compound_is_cache_safe_subject);
                 let entry = IndexedSelector {
                     selector: sel,
                     declarations: &rule.declarations,
@@ -81,19 +98,76 @@ impl<'a> RuleIndex<'a> {
                     if let Some(ref id) = subj.id {
                         idx.by_id.entry(id.as_str()).or_default().push(entry);
                     } else if let Some(first_cls) = subj.classes.first() {
+                        if !subj_safe {
+                            idx.unsafe_classes.insert(first_cls.as_str());
+                        }
                         idx.by_class
                             .entry(first_cls.as_str())
                             .or_default()
                             .push(entry);
                     } else if let Some(ref tag) = subj.tag {
+                        if !subj_safe {
+                            idx.unsafe_tags.insert(tag.as_str());
+                        }
                         idx.by_tag.entry(tag.as_str()).or_default().push(entry);
+                    } else if subj.pseudos.contains(&PseudoClass::Root) {
+                        if !subj_safe {
+                            idx.unsafe_tags.insert("html");
+                        }
+                        idx.by_tag.entry("html").or_default().push(entry);
                     } else {
+                        if !subj_safe {
+                            idx.universal_unsafe = true;
+                        }
                         idx.universal.push(entry);
                     }
                 }
             }
         }
         idx
+    }
+
+    #[inline]
+    pub(super) fn is_element_cacheable(
+        &self,
+        el: &ElementData,
+        node_id: NodeId,
+        ctx: &StyleContext<'_>,
+    ) -> bool {
+        if self.universal_unsafe || el.id.is_some() || el.tag == "input" {
+            return false;
+        }
+        if ctx.focused == Some(node_id)
+            || ctx.checked.contains(&node_id)
+            || ctx.hovered_chain.contains(&node_id)
+        {
+            return false;
+        }
+        for (k, _) in &el.attrs {
+            if k.eq_ignore_ascii_case("class") {
+                continue;
+            }
+            if el.tag == "a" && k.eq_ignore_ascii_case("href") {
+                continue;
+            }
+            if k.eq_ignore_ascii_case("id")
+                || k.eq_ignore_ascii_case("style")
+                || k.eq_ignore_ascii_case("hidden")
+                || k.eq_ignore_ascii_case("align")
+                || (el.tag == "table" && k.eq_ignore_ascii_case("border"))
+            {
+                return false;
+            }
+        }
+        if self.unsafe_tags.contains(el.tag.as_str()) {
+            return false;
+        }
+        for cls in &el.classes {
+            if self.unsafe_classes.contains(cls.as_str()) {
+                return false;
+            }
+        }
+        true
     }
 
     pub(super) fn collect_candidates<'b>(&'b self, el: &ElementData, out: &mut Vec<&'b IndexedSelector<'a>>) {
@@ -113,6 +187,78 @@ impl<'a> RuleIndex<'a> {
         }
         out.extend(self.universal.iter());
     }
+}
+
+fn compound_is_cache_safe_subject(comp: &CompoundSelector) -> bool {
+    if !comp.attrs.is_empty() {
+        return false;
+    }
+    comp.pseudos.iter().all(|p| match p {
+        PseudoClass::Root | PseudoClass::Link | PseudoClass::NeverMatch => true,
+        PseudoClass::Is(sels) | PseudoClass::Where(sels) | PseudoClass::Not(sels) => {
+            sels.iter().all(|s| {
+                !selector_has_sibling_combinator(s)
+                    && s.subject()
+                        .is_some_and(|sub| sub.id.is_none() && compound_is_cache_safe_subject(sub))
+            })
+        }
+        PseudoClass::FirstChild
+        | PseudoClass::LastChild
+        | PseudoClass::NthChild(_, _)
+        | PseudoClass::Hover
+        | PseudoClass::Focus
+        | PseudoClass::Checked => false,
+    })
+}
+
+fn selector_has_sibling_combinator(sel: &Selector) -> bool {
+    sel.segments.iter().any(|(comb, comp)| {
+        matches!(
+            comb,
+            Some(Combinator::AdjacentSibling | Combinator::GeneralSibling)
+        ) || comp.pseudos.iter().any(|p| match p {
+            PseudoClass::Is(sels) | PseudoClass::Where(sels) | PseudoClass::Not(sels) => {
+                sels.iter().any(selector_has_sibling_combinator)
+            }
+            _ => false,
+        })
+    })
+}
+
+fn compound_has_sensitive_ancestor_cond(comp: &CompoundSelector) -> bool {
+    if comp.id.is_some() || !comp.attrs.is_empty() {
+        return true;
+    }
+    comp.pseudos.iter().any(|p| match p {
+        PseudoClass::FirstChild
+        | PseudoClass::LastChild
+        | PseudoClass::NthChild(_, _)
+        | PseudoClass::Hover
+        | PseudoClass::Focus
+        | PseudoClass::Checked => true,
+        PseudoClass::Is(sels) | PseudoClass::Where(sels) | PseudoClass::Not(sels) => sels.iter().any(|s| {
+            selector_has_sibling_combinator(s)
+                || s.segments.iter().any(|(_, c)| compound_has_sensitive_ancestor_cond(c))
+        }),
+        PseudoClass::Root | PseudoClass::Link | PseudoClass::NeverMatch => false,
+    })
+}
+
+fn selector_has_sensitive_nested_ancestor(sel: &Selector) -> bool {
+    let Some(subj) = sel.subject() else {
+        return false;
+    };
+    subj.pseudos.iter().any(|p| match p {
+        PseudoClass::Is(sels) | PseudoClass::Where(sels) | PseudoClass::Not(sels) => {
+            sels.iter().any(|s| {
+                s.segments.len() > 1
+                    && s.segments[..s.segments.len() - 1]
+                        .iter()
+                        .any(|(_, c)| compound_has_sensitive_ancestor_cond(c))
+            })
+        }
+        _ => false,
+    })
 }
 
 /// Returns `true` if `node` or any of its element ancestors matches any `:hover` selector
