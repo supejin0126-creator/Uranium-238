@@ -200,7 +200,7 @@ cargo test --all-targets
 
 ## 라이선스
 
-TODO: 아직 라이선스를 정하지 않았습니다.
+[GNU General Public License v3.0](LICENSE) 라이선스를 따릅니다.
 
 ---
 

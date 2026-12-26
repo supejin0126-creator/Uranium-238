@@ -200,7 +200,7 @@ Verified baseline: `0` clippy warnings · **`220 passed, 0 failed, 0 ignored`** 
 
 ## License
 
-TODO: no license has been chosen yet.
+Licensed under the [GNU General Public License v3.0](LICENSE).
 
 ---
 

@@ -3,6 +3,7 @@ name = "uranium-238"
 version = "0.1.0"
 edition = "2021"
 description = "Uranium-238 — 초고속 순수 Rust 웹 브라우저 엔진"
+license = "GPL-3.0-only"
 
 [dependencies]
 winit = "0.29"
